@@ -8,7 +8,8 @@ declare global {
 
 const params = new URLSearchParams(location.search);
 const req: BenchRequest = {
-  engine: (['sqlite', 'sqlite-cache', 'dexie'] as const).find((e) => e === params.get('engine')) ?? 'sqlite',
+  engine: (['sqlite', 'sqlite-cache', 'sqlite-bulk', 'dexie'] as const).find((e) => e === params.get('engine')) ?? 'sqlite',
+  reuse: params.get('reuse') === '1',
   size: params.get('size') ?? 'small',
   runs: Number(params.get('runs') ?? 20),
   budgetMs: Number(params.get('budget') ?? 120_000),

@@ -1,7 +1,7 @@
 // Pilote des bancs P0 : npm run bench -- --size small --engines sqlite,dexie --browsers chromium,firefox
 // Écrit un fichier par (taille, moteur, navigateur) dans bench/results/, plus une comparaison des moteurs.
 
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { cpus, platform, release, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -16,6 +16,8 @@ const { values } = parseArgs({
     browsers: { type: 'string', default: 'chromium' },
     runs: { type: 'string', default: '20' },
     budget: { type: 'string', default: '120' },
+    // Rejoue requêtes et opérations sur les bases déjà importées ; garde les mesures d'import existantes.
+    reuse: { type: 'boolean', default: false },
   },
 });
 
@@ -48,14 +50,14 @@ try {
     for (const engine of values.engines.split(',')) {
       // Profil persistant et neuf : OPFS et IndexedDB sur disque, comme pour un utilisateur.
       const profile = join(profilesDir, `${browserName}-${engine}`);
-      await rm(profile, { recursive: true, force: true });
+      if (!values.reuse) await rm(profile, { recursive: true, force: true });
       const ctx = await type.launchPersistentContext(profile, { headless: true });
       const page = await ctx.newPage();
       page.on('console', (m) => {
         if (m.text().startsWith('[bench]')) process.stdout.write(`${browserName} ${m.text()}\n`);
       });
       page.on('pageerror', (err) => process.stderr.write(`${browserName} erreur de page : ${err.message}\n`));
-      const url = `http://localhost:5179/bench/index.html?engine=${engine}&size=${values.size}&runs=${values.runs}&budget=${Number(values.budget) * 1000}`;
+      const url = `http://localhost:5179/bench/index.html?engine=${engine}&size=${values.size}&runs=${values.runs}&budget=${Number(values.budget) * 1000}${values.reuse ? '&reuse=1' : ''}`;
       let outcome: NonNullable<Window['__benchResult']>;
       try {
         await page.goto(url);
@@ -75,7 +77,12 @@ try {
 
       byEngine.set(engine, outcome.result);
       const file = join(resultsDir, `${date}-${values.size}-${engine}-${browserName}.json`);
-      const record = { date, browser: { name: browserName, version: browserVersion }, machine, ...outcome.result };
+      let record: Record<string, unknown> = { date, browser: { name: browserName, version: browserVersion }, machine, ...outcome.result };
+      if (values.reuse) {
+        // Les mesures d'import viennent du passage qui a créé la base ; seules requêtes et opérations sont remplacées.
+        const previous = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
+        record = { ...previous, queries: outcome.result.queries, ops: outcome.result.ops, queriesReplayedOn: date, queriesBrowserVersion: browserVersion };
+      }
       await writeFile(file, JSON.stringify(record, null, 2) + '\n');
       process.stdout.write(`résultats : ${file}\n`);
     }

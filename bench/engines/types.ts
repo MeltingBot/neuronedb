@@ -41,7 +41,7 @@ export type RecordOf<K extends Kind> = K extends 'calls'
     : MessageRecord;
 
 export interface Engine {
-  readonly name: 'sqlite' | 'sqlite-cache' | 'dexie';
+  readonly name: 'sqlite' | 'sqlite-cache' | 'sqlite-bulk' | 'dexie';
   /** Charge le moteur (module WASM, VFS…) sans ouvrir de base. */
   init(): Promise<void>;
   /** Supprime la base si elle existe, puis la crée avec son schéma et ses index. */
@@ -60,8 +60,8 @@ export interface Engine {
 
   /** Arêtes (nœud du front, voisin) des appels dans la fenêtre, dans les deux sens. */
   expand(frontier: string[], window: Window): Promise<[string, string][]>;
-  /** Positions dont les coordonnées tombent dans la boîte, filtre exact compris. */
-  positionsInBox(box: Box, window: Window | null): Promise<PositionRow[]>;
+  /** Positions dont les coordonnées tombent dans la boîte, filtre exact compris ; `limit` borne le résultat (ordre libre). */
+  positionsInBox(box: Box, window: Window | null, limit?: number): Promise<PositionRow[]>;
   positionsOf(msisdn: string, window: Window): Promise<PositionRow[]>;
   histogram(msisdn: string, periodStart: number): Promise<Histogram>;
   /** Messages contenant au moins un des termes, émis par un des expéditeurs, dans la fenêtre. */

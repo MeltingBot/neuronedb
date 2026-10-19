@@ -155,36 +155,38 @@ Règle : on ne passe à la phase suivante que si la précédente justifie de con
 - Les algorithmes de Q1 à Q8 sont communs aux moteurs (`bench/queries.ts`). Chaque moteur ne fournit que des accès élémentaires avec ses propres index. Parcours de graphe niveau par niveau, front découpé en paquets de 2 000.
 - 1 cas de chauffe, puis 20 cas aux paramètres tirés avec une graine fixe (5 pour Q3). Budget de 120 s par requête : au-delà, la série s'arrête et le nombre de cas est noté.
 - **Justesse** : chaque requête vérifie un fait de la vérité de terrain, et les empreintes des résultats sont comparées entre moteurs. Sur small, medium et large, **les trois configurations donnent les mêmes résultats et tous les contrôles passent.**
-- Configurations : **Dexie** 4.4.6, avec index composés `[caller+ts]`, `[callee+ts]`, `[msisdn+ts]`, un index multiEntry de mots et aucun index spatial ; **SQLite WASM seul** 3.53.4, avec `opfs-sahpool`, index B-tree, R*Tree, FTS5, `ANALYZE` après import, `temp_store = MEMORY` et `CROSS JOIN` (§5), dans ses réglages par défaut (cache de 2 Mo) ; **SQLite avec un cache de 64 Mo**.
-- Limites : Q2 porte sur une fenêtre de 30 jours (le cas difficile, 2 sauts sur toute l'année depuis un nœud très connecté, reste à ajouter) ; Q8 n'est pas paginé et renvoie de 2 400 à 35 000 positions par fenêtre ; Q7 ne mesure que le plein texte.
+- Configurations : **Dexie** 4.4.6, avec index composés `[caller+ts]`, `[callee+ts]`, `[msisdn+ts]`, un index multiEntry de mots et aucun index spatial ; **SQLite WASM seul** 3.53.4, avec `opfs-sahpool`, index B-tree, R*Tree, FTS5, `ANALYZE` après import, `temp_store = MEMORY` et `CROSS JOIN` (§5), dans ses réglages par défaut (cache de 2 Mo) ; **SQLite avec un cache de 64 Mo** ; **SQLite en import en masse** (cache de 64 Mo, tables chargées sans index secondaires, puis index, R*Tree et FTS5 construits en une transaction).
+- Q2 est mesuré sur 30 jours et sur toute l'année (seuil de référence), avec les mêmes 20 départs (le membre 0 et 19 personnes tirées au hasard). Q8 est mesuré sans limite et paginé à 1 000 résultats. Q7 ne mesure que le plein texte.
 
-**Résultats de référence, jeu large** (5 M d'appels, 2 M de positions, 1 M de messages). Chromium 156.0.8078.4 (Playwright 1.64.1), Linux 7.0, 2026-10-19, fichiers `bench/results/2026-10-19-large-*`. p95 en ms, sauf mention.
+**Résultats de référence, jeu large** (5 M d'appels, 2 M de positions, 1 M de messages), 2026-10-19, Linux 7.0, Playwright 1.64.1 : Chromium 156.0.8078.4 et Firefox 157.0. Fichiers `bench/results/2026-10-19-large-*`. p95 en ms sauf mention. « Masse » = SQLite avec cache de 64 Mo et import en masse (index construits après le chargement), requêtes mesurées dans une session neuve. Les requêtes de Chromium ont été rejouées sur les bases déjà importées (`--reuse`), avec le même code pour toutes les configurations.
 
-| Mesure | Dexie | SQLite (défaut) | SQLite (cache 64 Mo) |
-|---|---|---|---|
-| Import des 5 M d'appels | 983 s | 2 015 s | 1 457 s |
-| Import complet | 1 626 s | 2 631 s | 1 969 s |
-| Taille sur disque | 1 669 Mo (estimation) | 1 503 Mo (fichier) | 1 503 Mo (fichier) |
-| Écriture de 20 000 documents en 1 lot (p50) | 8 223 | 3 632 | 2 474 |
-| Ouverture + première lecture (p50) | 1,6 | 1,2 | 1,1 |
-| Mise à jour de 500 par id (p50) | 183 | 5,8 | 7,3 |
-| Suppression de 500 par id (p50) | 77 | 71 | 70 |
-| Q1 voisins communs, toute l'année | 38 | 17 | 12 |
-| Q2 2 sauts, 30 jours | 31 | 17 | 15 |
-| Q2 3 sauts, 30 jours | 420 | 50 | 38 |
-| Q3 plus court chemin, 4 sauts au plus | 11 451 | 2 915 | 2 941 |
-| Q4 co-présence | 30 | 1,3 | 1,6 |
-| Q5 zone et créneau | 11 | 0,5 | 0,6 |
-| Q6 histogramme | 6,4 | 0,3 | 0,6 |
-| Q7 plein texte, 2 sauts, 30 jours | 1 640 | 69 | 81 |
-| Q8 fenêtre 2D, toute l'année | 18 846 (6 cas sur 20) | 251 | 203 |
+| Mesure | Dexie Chr. | Dexie Fx | SQLite défaut Chr. | SQLite cache Chr. | SQLite cache Fx | **Masse Chr.** | **Masse Fx** |
+|---|---|---|---|---|---|---|---|
+| Import complet, index compris | 1 626 s | 933 s | 2 634 s | 1 972 s | 3 563 s | **179 s** | **157 s** |
+| Taille de la base | 1 669 Mo (est.) | 3 591 Mo (est.) | 1 503 Mo | 1 503 Mo | 1 503 Mo | 1 520 Mo | 1 520 Mo |
+| Q1 voisins communs, toute l'année | 40 | 3 | 20 | 27 | 19 | 16 | 3 |
+| Q2 2 sauts, 30 jours | 36 | 4 | 21 | 26 | 21 | 18 | 8 |
+| Q2 3 sauts, 30 jours | 459 | 66 | 52 | 51 | 48 | 109 | 43 |
+| **Q2 2 sauts, toute l'année (seuil de référence)** | 312 | 218 | 198 | 232 | 528 | **164** | 388 |
+| Q3 plus court chemin, 4 sauts au plus | 10 223 | 2 202 | 3 132 | 3 173 | 11 510 | 3 694 | 10 128 |
+| Q4 co-présence | 24 | 14 | 3,3 | 3,1 | 4 | 2,9 | 3 |
+| Q5 zone et créneau | 11 | 10 | 2,7 | 2,1 | 2 | 2,1 | 1 |
+| Q6 histogramme | 7,7 | 2 | 0,5 | 0,3 | 1 | 0,4 | 1 |
+| Q7 plein texte, 2 sauts, 30 jours | 1 558 | 1 104 | 66 | 61 | 244 | 58 | 256 |
+| Q8 fenêtre 2D, toute l'année, sans limite | 20 361 (6 cas) | 14 870 (9 cas) | 317 | 308 | 495 | 281 | 558 |
+| Q8 fenêtre 2D, 1 000 premiers résultats | 2 958 | 1 745 | 15 | 6,4 | 17 | 5,3 | 25 |
+
+Toutes les requêtes sont justes (vérité de terrain), et les configurations d'un même navigateur donnent les mêmes résultats. Les opérations courantes (écriture de 20 000 documents, mises à jour, suppressions) varient d'un facteur 3 à 5 d'un passage à l'autre sur le jeu large : elles sont dans les fichiers mais ne sont pas assez stables pour être comparées. Il faudra plus de répétitions.
 
 **Constats.**
-- **Import : IndexedDB (Chromium, LevelDB) est le plus rapide à cette taille.** SQLite avec ses index maintenus ligne par ligne s'effondre quand les index dépassent le cache : de 9 000 lignes/s au premier million d'appels à moins de 2 700 lignes/s ensuite. Le cache de 64 Mo repousse le mur sans le supprimer. Sur medium (500 000 appels), SQLite importait au contraire plus vite que Dexie. L'import en masse (index créés après le chargement) n'a pas encore été mesuré : c'est le premier point à mesurer pour la P1.
-- **Requêtes : SQLite est de 2 à 80 fois plus rapide que Dexie**, et l'écart grandit avec ce que Dexie doit filtrer en JavaScript : espace sans index (Q8 ×80), texte filtré après coup (Q7 ×20), front de graphe interrogé nœud par nœud (Q2 à 3 sauts ×8).
-- **Au-dessus des seuils proposés, même avec SQLite** : Q3 (2,9 s pour 500 ms), à cause de la croissance du front à 4 sauts sur toute l'année, ce qui plaide pour le cache de voisinage en mémoire (P2) et un parcours bidirectionnel ; Q8 (200 à 250 ms pour 100 ms), qui renvoie un volume non borné et doit être paginé avant d'être jugé.
-- **Les estimations de stockage du navigateur ne sont pas fiables pour OPFS** : Chromium annonce 2 432 Mo pour un fichier de 1 503 Mo (inventaire OPFS dans les résultats), Firefox annonce moins que le fichier sur medium. On compare la taille réelle des fichiers.
-- **Firefox** : medium mesuré (`bench/results/2026-10-19-medium-*-firefox.json`), large pas encore. Firefox arrondit `performance.now()` à la milliseconde sans isolation cross-origin : ses chiffres de moins de quelques ms ne sont pas exploitables.
+- **L'import en masse règle l'import.** Index construits après le chargement : 2 min 40 à 3 min pour tout le jeu large (55 000 à 98 000 lignes/s au chargement), contre 15 à 27 min pour Dexie et 33 à 59 min pour SQLite avec index maintenus ligne par ligne. Avec ces index maintenus, SQLite s'effondre quand ils dépassent le cache (de 9 000 lignes/s au premier million d'appels à moins de 2 700 ensuite), et IndexedDB est alors plus rapide sur les deux navigateurs. Le critère « import de 5 M en quelques minutes » est atteint par l'import en masse.
+- **Il faut rouvrir la connexion après la construction des index.** Mesurées dans la session qui vient de les construire (tri de 5 M d'entrées avec `temp_store = MEMORY`), les requêtes sont 1,5 à 7 fois plus lentes : Q2 sur l'année à 1 170 ms au lieu de 164, Q7 à 177 ms au lieu de 58 (`bench/results/meme-session-2026-10-19-large-sqlite-bulk-chromium.json`). Dans une session neuve, la même base est la plus rapide des configurations SQLite.
+- **Le seuil de référence n'est atteint par aucune référence.** Q2 à 2 sauts sur toute l'année : 164 ms au mieux (SQLite en masse, Chromium), 198 à 528 ms pour les autres SQLite, 218 à 312 ms pour Dexie. C'est l'objectif de la P2 : cache de voisinage en mémoire (CSR), plutôt que des lectures d'index nœud par nœud.
+- **Q3 dépasse largement le seuil** (2,2 à 11,5 s pour 500 ms) : un parcours en largeur à 4 sauts sur toute l'année touche une grande partie du graphe. Il faut un parcours bidirectionnel et le cache de voisinage.
+- **Q8 tient le seuil dès qu'il est paginé** : 5 à 25 ms avec SQLite pour 1 000 résultats, contre 280 à 560 ms sans limite (2 400 à 35 000 positions par fenêtre). Dexie, sans index spatial, reste à 1,7 à 3 s même paginé.
+- **SQLite est 5 à 30 fois plus rapide que Dexie sur l'espace et le texte** (Q4, Q5, Q7, Q8). Sur le graphe, l'écart est faible, et **Dexie sous Firefox est même le plus rapide** sur Q1, Q2 et Q3 (Q3 : 2,2 s contre 10 s pour SQLite). Ce n'est pas encore expliqué : soit IndexedDB parallélise mieux les petites lectures par nœud sous Firefox, soit SQLite WASM y est plus lent en général (toutes ses requêtes le sont 2 à 4 fois, par rapport à Chromium).
+- **Les estimations de stockage du navigateur ne sont pas fiables** : Chromium annonce 2 432 Mo pour un fichier OPFS de 1 503 Mo, Firefox annonce 3 591 Mo pour Dexie. On compare la taille réelle des fichiers (inventaire OPFS dans les résultats).
+- Firefox arrondit `performance.now()` à la milliseconde sans isolation cross-origin : ses chiffres de quelques ms ne sont pas exploitables.
 
 ## 8. Critères de validation
 
@@ -199,7 +201,7 @@ Règle : on ne passe à la phase suivante que si la précédente justifie de con
 | Mémoire du Worker | < 500 Mo (proposé) |
 | Surcoût du chiffrement | < 30 % (proposé) |
 
-Seul le seuil de référence est validé. Les autres sont à ajuster après la P0. Mesures de référence (Dexie et SQLite seul) : §7.1. Le seuil de référence de Q2 n'est pas encore testé dans son cas difficile (toute l'année, nœud très connecté). **Non mesurés** : mémoire du Worker, surcoût du chiffrement, Q7 sémantique, import en masse.
+Seul le seuil de référence est validé. Les autres sont à ajuster après la P0. Mesures de référence (Dexie et SQLite seul) : §7.1. **Aucune référence n'atteint le seuil de Q2 sur toute l'année (164 ms au mieux).** **Non mesurés** : mémoire du Worker, surcoût du chiffrement, Q7 sémantique.
 
 ## 9. Risques
 

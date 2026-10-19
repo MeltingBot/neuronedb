@@ -10,6 +10,8 @@ import type { Box, Engine, PositionRow, Window } from './engines/types';
 export const ALL_TIME: Window = [0, 8.64e15];
 /** Au-delà, une requête échoue au lieu d'épuiser la mémoire du Worker. */
 export const RESULT_CAP = 1_000_000;
+/** Taille de page de Q8 paginé : ce qu'une vue affiche à la fois. */
+export const VIEWPORT_LIMIT = 1_000;
 /** Vocabulaire des messages de rendez-vous et de logistique, déjà tokenisé. */
 export const TERMS = ['rendez', 'retrouve', 'endroit', 'prevu', 'decale', 'colis', 'cartons', 'marchandise', 'camion', 'materiel'];
 
@@ -300,6 +302,24 @@ export async function runQueries(e: Engine, p: Params, n: number, budgetMs: numb
     );
   }
 
+  // Q2, cas du seuil de référence : 2 sauts sur toute la période (5 M d'événements), mêmes départs.
+  {
+    const everInvited = new Set(gt.network.meetings.flatMap((m) => [...m.attendees, ...m.absent]));
+    everInvited.delete(p.member0);
+    await add(
+      measure(
+        'Q2',
+        '2 sauts, toute la période',
+        starts.map((s, i) => ({
+          run: () => neighborhood(e, s, 2, ALL_TIME),
+          check: i === 0 ? (r: Set<string>) => [...everInvited].every((x) => r.has(x)) : undefined,
+        })),
+        ids,
+        budgetMs,
+      ),
+    );
+  }
+
   // Q3 : plus court chemin (4 sauts au plus). Les membres ne s'appellent jamais directement : 2 sauts attendus.
   const q3Pairs: [string, string][] = [[p.member0, p.member1], ...randomPersons(Math.min(n, 5) - 1).map((a) => [a, pick(rng, p.persons)] as [string, string])];
   await add(
@@ -397,6 +417,21 @@ export async function runQueries(e: Engine, p: Params, n: number, budgetMs: numb
         check: i === 0 ? (r: PositionRow[]) => [...attendeesEver].every((x) => r.some((pos) => pos.msisdn === x)) : undefined,
       })),
       positionIds,
+      budgetMs,
+    ),
+  );
+
+  // Q8 paginé : la même fenêtre, limitée à ce qu'une vue affiche. L'ordre est libre, donc seule la taille
+  // du résultat est comparée entre moteurs.
+  await add(
+    measure(
+      'Q8',
+      `rectangle de 2 km × 2 km, ${VIEWPORT_LIMIT} premiers résultats`,
+      views.map((v) => ({
+        run: () => e.positionsInBox(boxAround(v, 1000), null, VIEWPORT_LIMIT),
+        check: (r: PositionRow[]) => r.length <= VIEWPORT_LIMIT,
+      })),
+      (r) => ({ count: r.length, hash: String(r.length) }),
       budgetMs,
     ),
   );

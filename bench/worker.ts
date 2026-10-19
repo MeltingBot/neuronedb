@@ -15,6 +15,8 @@ export interface BenchRequest {
   size: string;
   runs: number;
   budgetMs: number;
+  /** Rejoue requêtes et opérations sur la base déjà importée, sans la recréer. */
+  reuse: boolean;
 }
 
 export interface OpMeasure {
@@ -33,6 +35,8 @@ export interface BenchResult {
   engine: ReturnType<Engine['info']>;
   dataset: { size: string; seed: string; counts: Manifest['counts'] };
   runsPerQuery: number;
+  /** Vrai si la base existante a été réutilisée : import, stockage et OPFS ne sont alors pas mesurés. */
+  reused: boolean;
   initMs: number;
   import: { kind: Kind; rows: number; ms: number; rowsPerSecond: number }[];
   afterImportMs: number;
@@ -45,6 +49,10 @@ export interface BenchResult {
 }
 
 const BATCH = 10_000;
+const OPS_REPS = 3;
+const OPS_DOCS = 20_000;
+const opsId = (rep: number, i: number) => `x${rep}-${String(i).padStart(6, '0')}`;
+const allOpsIds = () => Array.from({ length: OPS_REPS * OPS_DOCS }, (_, k) => opsId(Math.floor(k / OPS_DOCS), k % OPS_DOCS));
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const post = (m: WorkerMessage) => scope.postMessage(m);
 const log = (text: string) => post({ type: 'log', text });
@@ -71,13 +79,27 @@ async function run(req: BenchRequest): Promise<BenchResult> {
   const engine: Engine =
     req.engine === 'dexie'
       ? new DexieEngine()
-      : new SqliteEngine(req.engine === 'sqlite-cache' ? TUNED_CACHE_KIB : null);
+      : new SqliteEngine({
+          cacheKiB: req.engine === 'sqlite' ? null : TUNED_CACHE_KIB,
+          bulk: req.engine === 'sqlite-bulk',
+        });
   const initMs = await timed(() => engine.init());
-  await engine.recreate();
-  log(`${req.engine} prêt en ${initMs.toFixed(0)} ms, import de ${req.size}`);
+  if (req.reuse) {
+    await engine.open();
+    // Les documents d'un ancien passage des opérations courantes ne doivent pas fausser les requêtes.
+    await engine.deleteCalls(allOpsIds());
+    for (const kind of ['calls', 'positions', 'messages'] as const) {
+      const stored = await engine.count(kind);
+      if (stored !== manifest.counts[kind]) throw new Error(`Base réutilisée : ${kind} contient ${stored} lignes, ${manifest.counts[kind]} attendues`);
+    }
+    log(`${req.engine} : base ${req.size} existante réutilisée`);
+  } else {
+    await engine.recreate();
+    log(`${req.engine} prêt en ${initMs.toFixed(0)} ms, import de ${req.size}`);
+  }
 
   const imports: BenchResult['import'] = [];
-  for (const kind of ['calls', 'positions', 'messages'] as const) {
+  for (const kind of req.reuse ? [] : (['calls', 'positions', 'messages'] as const)) {
     let rows = 0;
     const t0 = performance.now();
     for (const f of manifest.files[kind]) {
@@ -93,9 +115,10 @@ async function run(req: BenchRequest): Promise<BenchResult> {
     const stored = await engine.count(kind);
     if (stored !== manifest.counts[kind]) throw new Error(`${kind} : ${stored} lignes stockées, ${manifest.counts[kind]} attendues`);
   }
-  const afterImportMs = await timed(() => engine.afterImport());
-  const storageBytes = (await navigator.storage.estimate()).usage ?? null;
-  const opfs = await opfsInventory();
+  const afterImportMs = req.reuse ? 0 : await timed(() => engine.afterImport());
+  if (!req.reuse) log(`  index et statistiques après import : ${(afterImportMs / 1000).toFixed(1)} s`);
+  const storageBytes = req.reuse ? null : ((await navigator.storage.estimate()).usage ?? null);
+  const opfs = req.reuse ? [] : await opfsInventory();
 
   const params = buildParams(gt, identifiers);
   const queries = await runQueries(engine, params, req.runs, req.budgetMs, log);
@@ -108,6 +131,7 @@ async function run(req: BenchRequest): Promise<BenchResult> {
     engine: info,
     dataset: { size: manifest.size, seed: manifest.seed, counts: manifest.counts },
     runsPerQuery: req.runs,
+    reused: req.reuse,
     initMs,
     import: imports,
     afterImportMs,
@@ -139,9 +163,9 @@ async function runOps(engine: Engine, persons: string[]): Promise<OpMeasure[]> {
   const update: number[] = [];
   const del: number[] = [];
   const open: number[] = [];
-  for (let rep = 0; rep < 3; rep++) {
-    const docs: CallRecord[] = Array.from({ length: 20_000 }, (_, i) => ({
-      id: `x${rep}-${String(i).padStart(6, '0')}`,
+  for (let rep = 0; rep < OPS_REPS; rep++) {
+    const docs: CallRecord[] = Array.from({ length: OPS_DOCS }, (_, i) => ({
+      id: opsId(rep, i),
       type: 'voice',
       caller: pick(rng, persons),
       callee: pick(rng, persons),
@@ -163,6 +187,8 @@ async function runOps(engine: Engine, persons: string[]): Promise<OpMeasure[]> {
       }),
     );
   }
+  // La base retrouve son contenu d'origine, pour pouvoir être réutilisée.
+  await engine.deleteCalls(allOpsIds());
   return [
     { op: 'écriture 20 000 documents (1 lot)', ms: write, p50: median(write) },
     { op: 'ouverture + première lecture par id', ms: open, p50: median(open), notes: 'module déjà chargé ; voir initMs' },

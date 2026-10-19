@@ -15,18 +15,25 @@ import type { Box, Engine, EngineInfo, Histogram, Kind, PositionRow, RecordOf, W
 
 const DB_NAME = '/bench.sqlite3';
 
-const SCHEMA = `
+const TABLES = `
 CREATE TABLE calls(id TEXT PRIMARY KEY, type TEXT NOT NULL, caller TEXT NOT NULL, callee TEXT NOT NULL,
   ts INTEGER NOT NULL, duration INTEGER NOT NULL, cell TEXT, imei TEXT);
+CREATE TABLE positions(id TEXT PRIMARY KEY, msisdn TEXT NOT NULL, ts INTEGER NOT NULL, lat REAL NOT NULL,
+  lon REAL NOT NULL, acc INTEGER, source TEXT NOT NULL, cell TEXT);
+CREATE TABLE messages(id TEXT PRIMARY KEY, sender TEXT NOT NULL, recipient TEXT NOT NULL, ts INTEGER NOT NULL,
+  app TEXT, text TEXT NOT NULL);
+`;
+
+/** Index secondaires, R*Tree, FTS5 et déclencheurs qui les tiennent à jour. */
+const INDEXES = `
 CREATE INDEX calls_caller_ts ON calls(caller, ts);
 CREATE INDEX calls_callee_ts ON calls(callee, ts);
 CREATE INDEX calls_ts ON calls(ts);
 
-CREATE TABLE positions(id TEXT PRIMARY KEY, msisdn TEXT NOT NULL, ts INTEGER NOT NULL, lat REAL NOT NULL,
-  lon REAL NOT NULL, acc INTEGER, source TEXT NOT NULL, cell TEXT);
 CREATE INDEX positions_msisdn_ts ON positions(msisdn, ts);
 CREATE INDEX positions_ts ON positions(ts);
 CREATE VIRTUAL TABLE positions_rt USING rtree(rid, minLat, maxLat, minLon, maxLon);
+INSERT INTO positions_rt SELECT rowid, lat, lat, lon, lon FROM positions;
 CREATE TRIGGER positions_ai AFTER INSERT ON positions BEGIN
   INSERT INTO positions_rt VALUES (new.rowid, new.lat, new.lat, new.lon, new.lon);
 END;
@@ -34,11 +41,10 @@ CREATE TRIGGER positions_ad AFTER DELETE ON positions BEGIN
   DELETE FROM positions_rt WHERE rid = old.rowid;
 END;
 
-CREATE TABLE messages(id TEXT PRIMARY KEY, sender TEXT NOT NULL, recipient TEXT NOT NULL, ts INTEGER NOT NULL,
-  app TEXT, text TEXT NOT NULL);
 CREATE INDEX messages_sender_ts ON messages(sender, ts);
 CREATE INDEX messages_ts ON messages(ts);
 CREATE VIRTUAL TABLE messages_fts USING fts5(text, content='messages', content_rowid='rowid');
+INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');
 CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
   INSERT INTO messages_fts(rowid, text) VALUES (new.rowid, new.text);
 END;
@@ -73,19 +79,30 @@ function toPosition(r: SqlValue[]): PositionRow {
   };
 }
 
-/** Taille du cache de pages de la variante « sqlite-cache », en Kio (le défaut de SQLite est 2 000 Kio). */
+/** Taille du cache de pages des variantes réglées, en Kio (le défaut de SQLite est 2 000 Kio). */
 export const TUNED_CACHE_KIB = 65_536;
 
+export interface SqliteOptions {
+  /** Taille du cache de pages ; null garde le réglage par défaut de SQLite. */
+  cacheKiB: number | null;
+  /** Import en masse : index, R*Tree et FTS5 construits en une passe après le chargement. */
+  bulk: boolean;
+}
+
 export class SqliteEngine implements Engine {
-  readonly name: 'sqlite' | 'sqlite-cache';
+  readonly name: 'sqlite' | 'sqlite-cache' | 'sqlite-bulk';
   private sqlite3: Sqlite3Static | null = null;
   private pool: SAHPoolUtil | null = null;
   private db: Database | null = null;
   private readonly statements = new Map<string, PreparedStatement>();
 
-  /** @param cacheKiB taille du cache de pages ; null garde le réglage par défaut de SQLite. */
-  constructor(private readonly cacheKiB: number | null = null) {
-    this.name = cacheKiB === null ? 'sqlite' : 'sqlite-cache';
+  private readonly cacheKiB: number | null;
+  private readonly bulk: boolean;
+
+  constructor(opts: SqliteOptions = { cacheKiB: null, bulk: false }) {
+    this.cacheKiB = opts.cacheKiB;
+    this.bulk = opts.bulk;
+    this.name = opts.bulk ? 'sqlite-bulk' : opts.cacheKiB === null ? 'sqlite' : 'sqlite-cache';
   }
 
   async init(): Promise<void> {
@@ -98,7 +115,8 @@ export class SqliteEngine implements Engine {
     this.requirePool().unlink(DB_NAME);
     this.db = new (this.requirePool().OpfsSAHPoolDb)(DB_NAME);
     this.setupConnection();
-    this.db.exec(SCHEMA);
+    this.db.exec(TABLES);
+    if (!this.bulk) this.db.exec(INDEXES);
   }
 
   async open(): Promise<void> {
@@ -131,9 +149,11 @@ export class SqliteEngine implements Engine {
     });
   }
 
-  /** Statistiques pour le planificateur, comme le ferait une application après un gros import. */
+  /** Construit les index en mode masse, puis calcule les statistiques du planificateur. */
   async afterImport(): Promise<void> {
-    this.requireDb().exec('ANALYZE');
+    const db = this.requireDb();
+    if (this.bulk) this.transaction(() => db.exec(INDEXES));
+    db.exec('ANALYZE');
   }
 
   async count(kind: Kind): Promise<number> {
@@ -176,16 +196,17 @@ export class SqliteEngine implements Engine {
     return rows.map((r) => [r[0] as string, r[1] as string]);
   }
 
-  async positionsInBox(box: Box, window: Window | null): Promise<PositionRow[]> {
+  async positionsInBox(box: Box, window: Window | null, limit?: number): Promise<PositionRow[]> {
     // Le R*Tree stocke des flottants 32 bits arrondis vers l'extérieur : il donne des candidats,
     // et le filtre exact se fait sur les colonnes de la table.
     const time = window === null ? '' : 'AND p.ts BETWEEN ?5 AND ?6';
     const bind: BindableValue[] = [box.minLat, box.maxLat, box.minLon, box.maxLon];
     if (window !== null) bind.push(window[0], window[1]);
+    const page = limit === undefined ? '' : `LIMIT ${Math.floor(limit)}`;
     return this.all(
       `SELECT ${POSITION_COLUMNS} FROM positions_rt r JOIN positions p ON p.rowid = r.rid
        WHERE r.maxLat >= ?1 AND r.minLat <= ?2 AND r.maxLon >= ?3 AND r.minLon <= ?4
-         AND p.lat BETWEEN ?1 AND ?2 AND p.lon BETWEEN ?3 AND ?4 ${time}`,
+         AND p.lat BETWEEN ?1 AND ?2 AND p.lon BETWEEN ?3 AND ?4 ${time} ${page}`,
       bind,
     ).map(toPosition);
   }
@@ -227,7 +248,7 @@ export class SqliteEngine implements Engine {
     const pragma = (name: string) => this.all(`PRAGMA ${name}`)[0]?.[0] ?? null;
     const pageSize = pragma('page_size') as number;
     return {
-      name: this.cacheKiB === null ? 'sqlite-wasm' : `sqlite-wasm cache ${this.cacheKiB / 1024} Mo`,
+      name: `sqlite-wasm${this.cacheKiB === null ? '' : ` cache ${this.cacheKiB / 1024} Mo`}${this.bulk ? ' import en masse' : ''}`,
       version: this.sqlite3?.version.libVersion ?? 'inconnue',
       notes: {
         vfs: 'opfs-sahpool',
@@ -238,9 +259,10 @@ export class SqliteEngine implements Engine {
         db_bytes: (pragma('page_count') as number) * pageSize,
         freelist_bytes: (pragma('freelist_count') as number) * pageSize,
         temp_store: pragma('temp_store'),
-        afterImport: 'ANALYZE',
+        import: this.bulk ? 'tables seules, puis index, R*Tree et FTS5 en une passe' : 'index maintenus ligne par ligne',
+        afterImport: this.bulk ? 'construction des index + ANALYZE' : 'ANALYZE',
         graph: 'parcours niveau par niveau : table temporaire du front, CROSS JOIN sur (caller, ts) et (callee, ts)',
-        schema: SCHEMA.trim(),
+        schema: (TABLES + INDEXES).trim(),
       },
     };
   }

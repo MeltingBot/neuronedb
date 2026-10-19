@@ -122,10 +122,11 @@ export class DexieEngine implements Engine {
     return out;
   }
 
-  async positionsInBox(box: Box, window: Window | null): Promise<PositionRow[]> {
+  async positionsInBox(box: Box, window: Window | null, limit?: number): Promise<PositionRow[]> {
     const t = this.requireDb().positions;
     const coll = window === null ? t.toCollection() : t.where('ts').between(window[0], window[1], true, true);
-    return (await coll.filter(inBox(box)).toArray()).map(toPosition);
+    const filtered = coll.filter(inBox(box));
+    return (await (limit === undefined ? filtered : filtered.limit(limit)).toArray()).map(toPosition);
   }
 
   async positionsOf(msisdn: string, window: Window): Promise<PositionRow[]> {
