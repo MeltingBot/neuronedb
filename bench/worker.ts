@@ -37,6 +37,8 @@ export interface BenchResult {
   import: { kind: Kind; rows: number; ms: number; rowsPerSecond: number }[];
   afterImportMs: number;
   storageBytes: number | null;
+  /** Fichiers présents dans OPFS après l'import, avec leur taille en octets. */
+  opfs: { path: string; bytes: number }[];
   queries: Measure[];
   ops: OpMeasure[];
   env: { userAgent: string; hardwareConcurrency: number; deviceMemory: number | null };
@@ -93,6 +95,7 @@ async function run(req: BenchRequest): Promise<BenchResult> {
   }
   const afterImportMs = await timed(() => engine.afterImport());
   const storageBytes = (await navigator.storage.estimate()).usage ?? null;
+  const opfs = await opfsInventory();
 
   const params = buildParams(gt, identifiers);
   const queries = await runQueries(engine, params, req.runs, req.budgetMs, log);
@@ -109,10 +112,24 @@ async function run(req: BenchRequest): Promise<BenchResult> {
     import: imports,
     afterImportMs,
     storageBytes,
+    opfs,
     queries,
     ops,
     env: { userAgent: nav.userAgent, hardwareConcurrency: nav.hardwareConcurrency, deviceMemory: nav.deviceMemory ?? null },
   };
+}
+
+async function opfsInventory(): Promise<{ path: string; bytes: number }[]> {
+  const out: { path: string; bytes: number }[] = [];
+  const walk = async (dir: FileSystemDirectoryHandle, prefix: string): Promise<void> => {
+    for await (const [name, handle] of (dir as unknown as AsyncIterable<[string, FileSystemHandle]>)) {
+      const path = `${prefix}/${name}`;
+      if (handle.kind === 'directory') await walk(handle as FileSystemDirectoryHandle, path);
+      else out.push({ path, bytes: (await (handle as FileSystemFileHandle).getFile()).size });
+    }
+  };
+  await walk(await navigator.storage.getDirectory(), '');
+  return out;
 }
 
 /** Opérations courantes (DESIGN §7, P0) : écriture de 20 000 documents en un lot, ouverture, 500 mises à jour, 500 suppressions. */

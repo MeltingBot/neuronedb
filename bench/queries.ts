@@ -13,6 +13,15 @@ export const RESULT_CAP = 1_000_000;
 /** Vocabulaire des messages de rendez-vous et de logistique, déjà tokenisé. */
 export const TERMS = ['rendez', 'retrouve', 'endroit', 'prevu', 'decale', 'colis', 'cartons', 'marchandise', 'camion', 'materiel'];
 
+export class BudgetExceeded extends Error {
+  constructor() {
+    super('budget de temps dépassé pendant un cas');
+  }
+}
+
+/** Échéance du cas en cours, vérifiée entre deux paquets du front (même règle pour tous les moteurs). */
+let deadline = Infinity;
+
 export class CapExceeded extends Error {
   constructor(size: number) {
     super(`Plus de ${RESULT_CAP} résultats (${size}) : requête interrompue`);
@@ -43,6 +52,7 @@ export const FRONTIER_BATCH = 2_000;
 /** Parcourt les arêtes du front paquet par paquet ; `visit` renvoie true pour arrêter. */
 async function expandBatched(e: Engine, frontier: string[], w: Window, visit: (a: string, b: string) => boolean): Promise<boolean> {
   for (let i = 0; i < frontier.length; i += FRONTIER_BATCH) {
+    if (performance.now() > deadline) throw new BudgetExceeded();
     for (const [a, b] of await e.expand(frontier.slice(i, i + FRONTIER_BATCH), w)) if (visit(a, b)) return true;
   }
   return false;
@@ -202,9 +212,10 @@ export async function measure<T>(
   budgetMs: number,
 ): Promise<Measure> {
   const m: Measure = { query, label, runs: 0, ms: [], p50: null, p95: null, max: null, counts: [], hashes: [], correct: null, notes: [] };
+  const started = performance.now();
+  deadline = started + budgetMs;
   try {
     await cases[0]!.run(); // chauffe, non chronométrée
-    const started = performance.now();
     for (const c of cases) {
       const t0 = performance.now();
       const result = await c.run();
@@ -219,7 +230,10 @@ export async function measure<T>(
       }
     }
   } catch (err) {
-    m.error = err instanceof Error ? err.message : String(err);
+    if (err instanceof BudgetExceeded) m.notes.push(`budget de ${budgetMs / 1000} s dépassé pendant un cas : ${m.ms.length} cas sur ${cases.length}`);
+    else m.error = err instanceof Error ? err.message : String(err);
+  } finally {
+    deadline = Infinity;
   }
   const sorted = [...m.ms].sort((a, b) => a - b);
   m.runs = sorted.length;

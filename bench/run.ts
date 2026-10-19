@@ -56,11 +56,22 @@ try {
       });
       page.on('pageerror', (err) => process.stderr.write(`${browserName} erreur de page : ${err.message}\n`));
       const url = `http://localhost:5179/bench/index.html?engine=${engine}&size=${values.size}&runs=${values.runs}&budget=${Number(values.budget) * 1000}`;
-      await page.goto(url);
-      await page.waitForFunction(() => window.__benchResult !== undefined, null, { timeout: 0, polling: 1000 });
-      const outcome = (await page.evaluate(() => window.__benchResult))!;
-      await ctx.close();
-      if (!outcome.ok) throw new Error(`${engine} sur ${browserName} : ${outcome.message}\n${outcome.stack ?? ''}`);
+      let outcome: NonNullable<Window['__benchResult']>;
+      try {
+        await page.goto(url);
+        await page.waitForFunction(() => window.__benchResult !== undefined, null, { timeout: 0, polling: 1000 });
+        outcome = (await page.evaluate(() => window.__benchResult))!;
+      } catch (err) {
+        // Onglet ou navigateur tombé (mémoire, par exemple) : on le note et on passe au moteur suivant.
+        outcome = { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
+      await ctx.close().catch(() => {});
+      if (!outcome.ok) {
+        const file = join(resultsDir, `${date}-${values.size}-${engine}-${browserName}-echec.json`);
+        await writeFile(file, JSON.stringify({ date, browser: { name: browserName, version: browserVersion }, machine, engine, ...outcome }, null, 2) + '\n');
+        process.stdout.write(`échec : ${engine} sur ${browserName} : ${outcome.message}\n`);
+        continue;
+      }
 
       byEngine.set(engine, outcome.result);
       const file = join(resultsDir, `${date}-${values.size}-${engine}-${browserName}.json`);
