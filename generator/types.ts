@@ -19,7 +19,10 @@ export interface CellRecord {
   radius: number;
 }
 
-/** Relevé d'appel de type opérateur (cellule et IMEI de l'appelant). */
+/**
+ * Relevé d'appel de type opérateur. `cell` et `imei` sont ceux de l'abonné suivi : l'appelant,
+ * sauf pour un SMS émis par un numéro de service, où ce sont ceux du destinataire.
+ */
 export interface CallRecord {
   id: string;
   type: 'voice' | 'sms';

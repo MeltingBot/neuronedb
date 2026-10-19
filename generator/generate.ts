@@ -191,6 +191,8 @@ class Scenario {
       const p = randInt(rng, world.relay);
       const community = Math.floor(p / COMMUNITY_SIZE);
       if (world.degree[p]! < 5 || world.degree[p]! > 40 || used.has(community)) continue;
+      // Un membre qui habiterait près du lieu y serait localisé même les jeudis où il est absent.
+      if (haversineMeters(world.homePt[p]!, MEETING_SPOT) < 1000) continue;
       used.add(community);
       members.push(p);
     }
