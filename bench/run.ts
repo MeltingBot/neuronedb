@@ -1,0 +1,93 @@
+// Pilote des bancs P0 : npm run bench -- --size small --engines sqlite,dexie --browsers chromium,firefox
+// Écrit un fichier par (taille, moteur, navigateur) dans bench/results/, plus une comparaison des moteurs.
+
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { cpus, platform, release, totalmem } from 'node:os';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { chromium, firefox, type BrowserType } from 'playwright';
+import { createServer } from 'vite';
+import type { BenchResult } from './worker';
+
+const { values } = parseArgs({
+  options: {
+    size: { type: 'string', default: 'small' },
+    engines: { type: 'string', default: 'sqlite,dexie' },
+    browsers: { type: 'string', default: 'chromium' },
+    runs: { type: 'string', default: '20' },
+    budget: { type: 'string', default: '120' },
+  },
+});
+
+const BROWSERS: Record<string, BrowserType> = { chromium, firefox };
+const root = resolve(import.meta.dirname, '..');
+const resultsDir = join(root, 'bench', 'results');
+const profilesDir = join(root, 'data', '.profiles');
+const date = new Date().toISOString().slice(0, 10);
+const machine = {
+  cpu: cpus()[0]?.model ?? 'inconnu',
+  cores: cpus().length,
+  memoryGiB: Math.round(totalmem() / 2 ** 30),
+  os: `${platform()} ${release()}`,
+  node: process.version,
+};
+
+const server = await createServer({ root, configFile: join(root, 'vite.config.ts'), logLevel: 'warn' });
+await server.listen();
+await mkdir(resultsDir, { recursive: true });
+
+try {
+  for (const browserName of values.browsers.split(',')) {
+    const type = BROWSERS[browserName];
+    if (type === undefined) throw new Error(`Navigateur inconnu : ${browserName}`);
+    const probe = await type.launch();
+    const browserVersion = probe.version();
+    await probe.close();
+
+    const byEngine = new Map<string, BenchResult>();
+    for (const engine of values.engines.split(',')) {
+      // Profil persistant et neuf : OPFS et IndexedDB sur disque, comme pour un utilisateur.
+      const profile = join(profilesDir, `${browserName}-${engine}`);
+      await rm(profile, { recursive: true, force: true });
+      const ctx = await type.launchPersistentContext(profile, { headless: true });
+      const page = await ctx.newPage();
+      page.on('console', (m) => {
+        if (m.text().startsWith('[bench]')) process.stdout.write(`${browserName} ${m.text()}\n`);
+      });
+      page.on('pageerror', (err) => process.stderr.write(`${browserName} erreur de page : ${err.message}\n`));
+      const url = `http://localhost:5179/bench/index.html?engine=${engine}&size=${values.size}&runs=${values.runs}&budget=${Number(values.budget) * 1000}`;
+      await page.goto(url);
+      await page.waitForFunction(() => window.__benchResult !== undefined, null, { timeout: 0, polling: 1000 });
+      const outcome = (await page.evaluate(() => window.__benchResult))!;
+      await ctx.close();
+      if (!outcome.ok) throw new Error(`${engine} sur ${browserName} : ${outcome.message}\n${outcome.stack ?? ''}`);
+
+      byEngine.set(engine, outcome.result);
+      const file = join(resultsDir, `${date}-${values.size}-${engine}-${browserName}.json`);
+      const record = { date, browser: { name: browserName, version: browserVersion }, machine, ...outcome.result };
+      await writeFile(file, JSON.stringify(record, null, 2) + '\n');
+      process.stdout.write(`résultats : ${file}\n`);
+    }
+
+    if (byEngine.size > 1) {
+      const [first, ...others] = [...byEngine];
+      const mismatches: { query: string; label: string; engine: string; cases: number[] }[] = [];
+      for (const [name, res] of others) {
+        res.queries.forEach((q, qi) => {
+          const ref = first![1].queries[qi]!;
+          const cases = q.hashes.flatMap((h, i) => (ref.hashes[i] !== undefined && ref.hashes[i] !== h ? [i] : []));
+          if (cases.length > 0) mismatches.push({ query: q.query, label: q.label, engine: name, cases });
+        });
+      }
+      const file = join(resultsDir, `${date}-${values.size}-${browserName}-comparaison.json`);
+      await writeFile(file, JSON.stringify({ date, reference: first![0], mismatches }, null, 2) + '\n');
+      process.stdout.write(
+        mismatches.length === 0
+          ? `${browserName} : mêmes résultats pour tous les moteurs\n`
+          : `${browserName} : résultats différents : ${JSON.stringify(mismatches)}\n`,
+      );
+    }
+  }
+} finally {
+  await server.close();
+}
