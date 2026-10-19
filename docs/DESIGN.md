@@ -1,0 +1,160 @@
+# NeuroneDB — Conception
+
+Statut : POC, phase P0. Rien n'est implémenté. Dernière mise à jour : 2026-10-19.
+
+## 1. Objectif
+
+NeuroneDB est une base de données **NoSQL embarquée dans le navigateur**, dont les index sont pensés pour des données qui combinent trois dimensions :
+- **le graphe** : qui est lié à qui ;
+- **l'espace** : où ;
+- **le temps** : quand.
+
+S'y ajoutent le **texte** et les **vecteurs** (recherche sémantique).
+
+Les moteurs généralistes traitent bien une seule de ces dimensions à la fois. Une base relationnelle peine sur les parcours à plusieurs sauts, une base graphe sur l'espace et le temps, une base analytique sur le graphe. Or les questions d'analyse (enquête, renseignement, forensique, fraude) croisent presque toujours les trois.
+
+Contraintes de conception :
+- **Local d'abord.** Il fonctionne hors ligne, les données restent sur le poste, il est chiffré au repos quand une clé est fournie.
+- **Sans schéma imposé.** Documents JSON à propriétés libres. Les index se déclarent à l'exécution.
+- **Volumes visés.** Des millions d'événements (dizaines de millions à terme) sur un poste standard, sans jamais tout charger en mémoire.
+- **Générique.** Aucune notion métier propre à une application.
+
+Faisabilité : WASM, OPFS (Origin Private File System) et les Workers permettent aujourd'hui des moteurs lourds dans le navigateur. Des modèles d'IA y tournent déjà. Les vraies limites sont la mémoire par onglet et les quotas de stockage, pas la puissance de calcul.
+
+## 2. Requêtes de référence
+
+| # | Requête | Dimensions |
+|---|---|---|
+| Q1 | Qui a été en contact avec A **et** avec B ? (voisins communs) | graphe |
+| Q2 | Voisins à 2 et 3 sauts de A, entre deux dates | graphe + temps |
+| Q3 | Plus court chemin entre A et B | graphe |
+| Q4 | **Co-présence** : qui était à moins de 500 m de A entre 22 h et 23 h, et a été en contact avec B dans la semaine ? | espace + temps + graphe |
+| Q5 | Tout ce qui s'est passé dans cette zone (polygone) pendant ce créneau | espace + temps |
+| Q6 | Histogramme d'activité d'un identifiant, par heure et par jour | temps (agrégat) |
+| Q7 | Messages sur le même sujet que celui-ci, envoyés par les voisins à 2 sauts de A le mois dernier | texte (sémantique) + graphe + temps |
+| Q8 | Documents dont la position 2D tombe dans un rectangle donné (fenêtre d'affichage d'un canvas) | 2D |
+
+Q4 est la requête de référence : en SQL, elle enchaîne une jointure spatiale, une jointure temporelle et une requête récursive.
+
+Q8 montre que l'index 2D ne sert pas qu'à la géographie. Toute application qui affiche un espace 2D (canvas, plan, schéma) peut ne charger que ce qui est visible.
+
+## 3. État de l'art (au 2026-10-19)
+
+| Option | Statut | Ce qu'on en retient |
+|---|---|---|
+| **Kùzu** (base graphe embarquée, Cypher, WASM) | Dépôt archivé le 2025-10-10 (dernière version 0.11.3), après un rachat révélé en février 2026. Forks RyuGraph et LadybugDB ; build WASM maintenu non confirmé. | Écarté. **Leçon : ne pas dépendre d'un tiers pour le cœur.** |
+| **SQLite WASM** (VFS `opfs-sahpool`) | Stable, maintenu par l'équipe SQLite. FTS5 et R*Tree à confirmer dans le build officiel. | **Socle de stockage de la v0.** |
+| **DuckDB-WASM + spatial** | Extension spatial disponible en WASM. Extension graphe DuckPGQ en WASM non confirmée. | Analytique uniquement. Pas un moteur transactionnel. |
+| **RxDB, PouchDB** | NoSQL orienté documents | Aucun index graphe, géographique ou temporel natif. |
+| **SurrealDB WASM** | Multi-modèle | Écarté : il dépend d'un moteur tiers. |
+
+## 4. Principe : NeuroneDB se définit par son API, pas par son stockage
+
+- **v0 = surcouche de SQLite WASM.** SQLite stocke les données et garantit leur durabilité (journal, reprise après crash), c'est-à-dire la partie la plus risquée d'un moteur. NeuroneDB y ajoute les index spécialisés, le planificateur et l'API.
+- **Plus tard, et seulement si les mesures le montrent**, un noyau de stockage maison (arbre LSM sur OPFS) pourra remplacer SQLite **derrière la même API**. Les applications clientes n'auront rien à changer.
+- **Points de comparaison** pour vérifier le gain à chaque phase : IndexedDB (via Dexie), et SQLite WASM utilisé seul.
+
+## 5. Architecture v0
+
+### Exécution
+- **Tout le moteur tourne dans un Worker.** `FileSystemSyncAccessHandle`, l'accès synchrone à OPFS, n'existe que là.
+- Côté thread principal, un client léger (proxy RPC) envoie les requêtes, reçoit les résultats et gère les abonnements.
+- Le package ne charge rien au moment de l'import : SQLite WASM (environ 1 Mo) n'est téléchargé qu'à l'appel de `open()`.
+
+### Modèle de données
+- **Collections de documents JSON** sans schéma imposé.
+- **Arêtes** : un document peut être déclaré comme arête (`from`, `to`, `type`, dates). Il est alors indexé aussi dans l'index de voisinage.
+- **Événement** : document horodaté de la forme `(src, dst?, type, t_début, t_fin?, position?)`. Exemples : un appel, un bornage, une transaction, une connexion.
+- **Normalisation des identifiants** (E.164, e-mail, IMEI, IBAN, IP…). Des fonctions utilitaires sont exportées, que l'appelant applique avant d'écrire.
+
+### Stockage
+- **SQLite WASM sur OPFS.** Le VFS est à choisir en P1 : `opfs-sahpool` du build officiel, ou celui de wa-sqlite.
+- **Documents** : une table par collection, avec `id`, le corps JSON et des colonnes extraites pour les champs indexés. Les propriétés libres peuvent être indexées à la demande grâce aux index sur expression (`json_extract`).
+- **Chiffrement par page** avec une **clé brute fournie par l'hôte** (32 octets). NeuroneDB ne dérive jamais de clé et ne gère aucun mot de passe. Deux pistes, à comparer en P1 :
+  - un VFS qui chiffre chaque page en AEAD, en utilisant les octets réservés par page (« reserved bytes ») pour le nonce et le tag, comme SQLCipher ;
+  - un build WASM de SQLite3MultipleCiphers.
+  
+  Le chiffrement par page couvre **aussi les index et le journal**.
+- Écritures dans des transactions. **Schéma versionné** dès la v0, avec des migrations explicites. Une version plus ancienne de NeuroneDB refuse d'ouvrir en écriture une base plus récente.
+
+### Index
+1. **Primaires et secondaires** : clé primaire, et index sur expression déclarés à l'exécution (`ensureIndex`).
+2. **Voisinage** : table `edges(src, dst, type, t, id)` sans rowid, indexée sur `(src, type, t)` et `(dst, type, t)`. Requêtes Q1 à Q3.
+   - **Apport propre de NeuroneDB** : un cache de voisinage compact (format CSR) en mémoire dans le Worker. Il sert les parcours à plusieurs sauts et les nœuds très connectés (standards, antennes, comptes collecteurs), sur lesquels les requêtes SQL récursives s'effondrent.
+3. **2D** : tables virtuelles R*Tree, une pour la géographie et une pour les coordonnées arbitraires (canvas). Repli : une colonne de cellule H3, indexée. Requêtes Q4, Q5 et Q8.
+4. **Temps** : index sur l'instant, plus un R*Tree à une dimension `(début, fin)` pour les intervalles. Il répond directement à « quels intervalles recoupent cette fenêtre ». Requêtes Q2 et Q4 à Q6.
+5. **Plein texte** : FTS5.
+6. **Vectoriel** : `sqlite-vec` si son build WASM convient, sinon un index HNSW en Rust/WASM dont les données sont stockées dans une table SQLite. Les vecteurs sont quantifiés (int8 ou binaires).
+   - Les embeddings sont calculés par un **`EmbeddingProvider` injecté par l'hôte**. NeuroneDB n'embarque aucun modèle. Sans fournisseur, l'index vectoriel reste inactif.
+   - Requête Q7.
+
+### Requêtes
+- **Une API de composition, pas un langage de requête** :
+  - accès aux documents : `get`, `find` ;
+  - graphe : `neighbors`, `commonNeighbors`, `path` ;
+  - espace et temps : `inArea`, `inViewport`, `inWindow`, `coPresence`, `histogram` ;
+  - sémantique : `similar`.
+- **Planificateur** : il estime la sélectivité de chaque contrainte (taille de la fenêtre temporelle, surface de la zone, degré du nœud). Il part de l'index le plus sélectif, puis filtre avec les autres. Pour Q7, il réduit d'abord les candidats par le graphe et le temps, puis lance la recherche vectorielle sur ce sous-ensemble.
+- **Requêtes réactives** : `subscribe(query, callback)`. Les notifications sont groupées par lot. L'hôte peut s'en servir comme cache d'affichage.
+- **Pagination et limites** systématiques. Aucune requête ne renvoie un volume non borné.
+- **Export en flux** d'une collection, pour que l'hôte puisse produire ses propres archives sans dépendre du format interne.
+
+### Langage
+La v0 est écrite surtout en **TypeScript**, au-dessus de SQLite. Rust/WASM n'est utilisé que pour un module dont le besoin est **mesuré** : parcours de graphe sur les nœuds très connectés, HNSW, FST pour un dictionnaire d'identifiants (crates candidates `fst`, `h3o`, une implémentation HNSW ; compilation `wasm32` à vérifier).
+
+## 6. Jeu de données de test : entièrement simulé
+
+- **Volumes** : environ 200k identifiants, 5 M d'événements, 2 M de positions, sur un an. Trois tailles paramétrables (petit, moyen, 5 M).
+- **Structure réaliste** : degrés en loi de puissance, positions d'antennes, rythmes jour/nuit.
+- **Formats réalistes** :
+  - **relevés d'appels** de type opérateur : appelant, appelé, horodatage, durée, type, cellule, IMEI ;
+  - **points GPS** de type extraction de téléphone : EXIF, historiques de localisation, bornages.
+- **Texte** : environ 1 M de messages courts, générés à partir de modèles de phrases par thème (logistique, rendez-vous, argent, banal).
+- **Vérité de terrain injectée** : un réseau caché de 8 personnes qui se retrouvent chaque jeudi soir, un numéro-relais, un changement de téléphone. Les bancs vérifient que les résultats sont **justes**, et pas seulement qu'ils sont rapides.
+- **Graine fixe**, pour que chaque tirage soit reproductible.
+- **Aucune donnée réelle**, jamais.
+
+## 7. Phases
+
+Règle : on ne passe à la phase suivante que si la précédente justifie de continuer.
+
+| Phase | Contenu | Condition pour continuer |
+|---|---|---|
+| **P0** | Générateur de données + bancs de référence : IndexedDB (Dexie) et SQLite WASM seul, sur les opérations courantes (écriture en lot de 20k documents, ouverture, mise à jour et suppression de 500) et sur Q1 à Q8 | Chiffres de référence obtenus |
+| **P1** | Stockage v0 : VFS OPFS, chiffrement par page, schéma, API de base, **tests de crash** (fermeture pendant une transaction, quota atteint, mauvaise clé, réouverture) | Gain net par rapport à IndexedDB chiffré |
+| **P2** | Index voisinage, temps et 2D, planificateur, cache de voisinage | Seuil de référence Q2 atteint |
+| **P3** | FTS5, vecteurs, `EmbeddingProvider` | Seuils de Q7 atteints |
+| **P4** | Intégration dans une première application hôte | Usage de l'hôte inchangé, base de 5 M d'événements navigable |
+| P5 | Noyau de stockage maison (LSM sur OPFS) | Uniquement si SQLite est mesuré comme le facteur limitant |
+| P6 | Réplication par journal d'opérations | Recherche |
+
+## 8. Critères de validation
+
+| Critère | Seuil |
+|---|---|
+| **Q2, 2 sauts sur 5 M d'événements (seuil de référence, validé)** | **p95 < 100 ms** |
+| Q1, Q5, Q8 | p95 < 100 ms (proposé) |
+| Q3, Q4 | p95 < 500 ms (proposé) |
+| Q7 après filtrage par le graphe et le temps | p95 < 300 ms, et les scénarios injectés dans les 20 premiers résultats (proposé) |
+| Opérations courantes (P1, chiffré contre IndexedDB chiffré) | meilleures qu'IndexedDB (proposé) |
+| Import de 5 M d'événements, index compris | quelques minutes, dans le Worker (proposé) |
+| Mémoire du Worker | < 500 Mo (proposé) |
+| Surcoût du chiffrement | < 30 % (proposé) |
+
+Seul le seuil de référence est validé. Les autres sont à ajuster après la P0. **Rien n'a encore été mesuré.**
+
+## 9. Risques
+
+- **Fiabilité des données.** SQLite garantit la durabilité, mais **le VFS de chiffrement est notre code**, et un bug à cet endroit peut corrompre des pages. Les tests de crash sont donc obligatoires dès la P1. Ce risque devient majeur si la P5 est lancée.
+- **Mémoire par onglet.** Les moteurs embarqués plantent quand ils dépassent les limites du navigateur. Il faut lire par blocs et ne jamais tout charger.
+- **Quotas OPFS, Safari.** Les quotas varient selon les navigateurs, et les données peuvent être évincées sans `navigator.storage.persist()`.
+- **Compatibilité entre versions.** Format versionné, et une version ancienne ne doit jamais corrompre une base plus récente.
+- **Effort.** La v0 est surtout du code bien spécifié et mesurable. Un noyau maison (P5) resterait long, parce que valider la durabilité demande du temps réel d'exécution. Aucune durée n'est chiffrée avant la P0.
+- **Compatibilité des navigateurs.** OPFS et `SyncAccessHandle` ne se comportent pas de la même façon sous Chrome, Firefox et Safari. Il faut mesurer sur chacun.
+
+## Sources
+
+- Kùzu : [README kuzudb/kuzu](https://cdn.jsdelivr.net/gh/kuzudb/kuzu@master/README.md), [PyPI kuzu](https://pypi.org/project/kuzu/), [RyuGraph](https://blog.ryugraph.io/posts/introducing-predictable-labs-and-ryugraph)
+- DuckDB-WASM : [Extensions for DuckDB-Wasm](https://duckdb.org/2023/12/18/duckdb-extensions-in-wasm.html), [doc des extensions WASM](https://www.duckdb.org/docs/current/clients/wasm/extensions.html)
+- SQLite WASM : [building.md](https://sqlite.org/wasm/doc/trunk/building.md)
+- IA dans le navigateur : [guide Intel](https://www.intel.com/content/www/us/en/developer/articles/technical/web-developers-guide-to-in-browser-llms.html)
