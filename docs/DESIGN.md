@@ -1,6 +1,6 @@
 # NeuroneDB — Conception
 
-Statut : POC, phase P0. Rien n'est implémenté. Dernière mise à jour : 2026-10-19.
+Statut : POC, phase P0. Le générateur de données est en place (§6). Les bancs ne sont pas encore écrits. Dernière mise à jour : 2026-10-19.
 
 ## 1. Objectif
 
@@ -43,7 +43,7 @@ Q8 montre que l'index 2D ne sert pas qu'à la géographie. Toute application qui
 | Option | Statut | Ce qu'on en retient |
 |---|---|---|
 | **Kùzu** (base graphe embarquée, Cypher, WASM) | Dépôt archivé le 2025-10-10 (dernière version 0.11.3), après un rachat révélé en février 2026. Forks RyuGraph et LadybugDB ; build WASM maintenu non confirmé. | Écarté. **Leçon : ne pas dépendre d'un tiers pour le cœur.** |
-| **SQLite WASM** (VFS `opfs-sahpool`) | Stable, maintenu par l'équipe SQLite. FTS5 et R*Tree à confirmer dans le build officiel. | **Socle de stockage de la v0.** |
+| **SQLite WASM** (VFS `opfs-sahpool`) | Stable, maintenu par l'équipe SQLite. Build officiel `@sqlite.org/sqlite-wasm` 3.53.4 (`3.53.4-build2`, vérifié le 2026-10-19 avec `PRAGMA compile_options`) : **FTS5, R*Tree, JSON, fonctions mathématiques, `dbstat` et `sqlite_dbpage` présents**, taille de page par défaut 8192. | **Socle de stockage de la v0.** |
 | **DuckDB-WASM + spatial** | Extension spatial disponible en WASM. Extension graphe DuckPGQ en WASM non confirmée. | Analytique uniquement. Pas un moteur transactionnel. |
 | **RxDB, PouchDB** | NoSQL orienté documents | Aucun index graphe, géographique ou temporel natif. |
 | **SurrealDB WASM** | Multi-modèle | Écarté : il dépend d'un moteur tiers. |
@@ -83,6 +83,8 @@ Q8 montre que l'index 2D ne sert pas qu'à la géographie. Toute application qui
    - **Apport propre de NeuroneDB** : un cache de voisinage compact (format CSR) en mémoire dans le Worker. Il sert les parcours à plusieurs sauts et les nœuds très connectés (standards, antennes, comptes collecteurs), sur lesquels les requêtes SQL récursives s'effondrent.
 3. **2D** : tables virtuelles R*Tree, une pour la géographie et une pour les coordonnées arbitraires (canvas). Repli : une colonne de cellule H3, indexée. Requêtes Q4, Q5 et Q8.
 4. **Temps** : index sur l'instant, plus un R*Tree à une dimension `(début, fin)` pour les intervalles. Il répond directement à « quels intervalles recoupent cette fenêtre ». Requêtes Q2 et Q4 à Q6.
+   - **Précision** : le R*Tree standard stocke des flottants 32 bits. Un horodatage en millisecondes y est décalé de près d'une minute (mesuré : 54 s d'écart). On utilise donc `rtree_i32` avec des **secondes** (exact jusqu'en 2038, ou avec un décalage d'origine au-delà), et on refiltre sur la valeur exacte de la table principale.
+   - Même chose pour l'espace : le R*Tree arrondit vers l'extérieur, il donne des **candidats**, et le filtre exact (distance, polygone) s'applique ensuite.
 5. **Plein texte** : FTS5.
 6. **Vectoriel** : `sqlite-vec` si son build WASM convient, sinon un index HNSW en Rust/WASM dont les données sont stockées dans une table SQLite. Les vecteurs sont quantifiés (int8 ou binaires).
    - Les embeddings sont calculés par un **`EmbeddingProvider` injecté par l'hôte**. NeuroneDB n'embarque aucun modèle. Sans fournisseur, l'index vectoriel reste inactif.
@@ -114,13 +116,30 @@ La v0 est écrite surtout en **TypeScript**, au-dessus de SQLite. Rust/WASM n'es
 - **Graine fixe**, pour que chaque tirage soit reproductible.
 - **Aucune donnée réelle**, jamais.
 
+### Implémentation (`generator/`, `npm run generate -- --size small|medium|large [--seed …] [--out …]`)
+
+- **Format de sortie : NDJSON découpé en fichiers de 500 000 lignes** (`calls-0000.ndjson`…), plus `manifest.json` (graine, période, compteurs, liste des fichiers) et `ground-truth.json`. Un banc peut ainsi importer en flux sans jamais tout charger. Les types sont dans `generator/types.ts`.
+- **Plages d'identifiants qui ne peuvent pas être réelles** : MSISDN sous l'indicatif `+999` (réservé par l'UIT, attribué à aucun pays), IMEI de 15 chiffres avec clé de Luhn et TAC commençant par `00` (terminaux de test), cellules sous MCC/MNC `001-01` (réseau de test).
+- **Période** : l'année 2025, horodatages en millisecondes UTC.
+- **Volumes** (fond, le scénario caché ajoute quelques centaines d'enregistrements) :
+
+  | Taille | Identifiants | Cellules | Appels | Positions | Messages |
+  |---|---|---|---|---|---|
+  | small | 2 000 | 450 | 50 000 | 20 000 | 10 000 |
+  | medium | 20 000 | 1 800 | 500 000 | 200 000 | 100 000 |
+  | large | 200 000 | 9 000 | 5 000 000 | 2 000 000 | 1 000 000 |
+
+- **Structure** : communautés de 30 personnes (60 % des contacts), attachement préférentiel pour le reste (degrés entrants en loi de puissance), 5 à 20 numéros de service très connectés, domicile et travail rattachés à des sites d'antennes, rythme horaire et hebdomadaire.
+- **Vérité de terrain** : 8 membres sans aucun appel direct entre eux, qui passent par un numéro-relais ; 48 rendez-vous le jeudi soir (21 h 15 à 23 h 10 UTC) au même endroit, avec des présents et des absents connus ; un membre change de numéro le 2025-07-14 en gardant son IMEI et ses contacts ; les identifiants des messages du réseau. Les tests `tests/unit/generator.test.ts` vérifient chacun de ces faits sur le jeu small, ainsi que la reproductibilité (même graine → mêmes octets).
+- **Mesures du générateur** (Node 24.21, Linux, 2026-10-19) : small 0,2 s, medium 2 s, large 26 s pour 1,2 Go sur disque et 500 Mo de mémoire au maximum. Sur le jeu large : degré médian d'une personne 11, p99 74, maximum 8 467 ; services autour de 6 400 ; voisinage à 2 sauts p50 6 730 nœuds, p95 28 422, maximum 105 333 (échantillon de 200 nœuds).
+
 ## 7. Phases
 
 Règle : on ne passe à la phase suivante que si la précédente justifie de continuer.
 
 | Phase | Contenu | Condition pour continuer |
 |---|---|---|
-| **P0** | Générateur de données + bancs de référence : IndexedDB (Dexie) et SQLite WASM seul, sur les opérations courantes (écriture en lot de 20k documents, ouverture, mise à jour et suppression de 500) et sur Q1 à Q8 | Chiffres de référence obtenus |
+| **P0** | Générateur de données + bancs de référence : IndexedDB (Dexie) et SQLite WASM seul, sur les opérations courantes (écriture en lot de 20k documents, ouverture, mise à jour et suppression de 500) et sur Q1 à Q8. Pour Q7, sans fournisseur d'embeddings, la P0 mesure seulement la partie plein texte (FTS5) combinée au graphe et au temps ; la partie sémantique est mesurée en P3. | Chiffres de référence obtenus |
 | **P1** | Stockage v0 : VFS OPFS, chiffrement par page, schéma, API de base, **tests de crash** (fermeture pendant une transaction, quota atteint, mauvaise clé, réouverture) | Gain net par rapport à IndexedDB chiffré |
 | **P2** | Index voisinage, temps et 2D, planificateur, cache de voisinage | Seuil de référence Q2 atteint |
 | **P3** | FTS5, vecteurs, `EmbeddingProvider` | Seuils de Q7 atteints |
@@ -141,7 +160,7 @@ Règle : on ne passe à la phase suivante que si la précédente justifie de con
 | Mémoire du Worker | < 500 Mo (proposé) |
 | Surcoût du chiffrement | < 30 % (proposé) |
 
-Seul le seuil de référence est validé. Les autres sont à ajuster après la P0. **Rien n'a encore été mesuré.**
+Seul le seuil de référence est validé. Les autres sont à ajuster après la P0. **Aucune requête n'a encore été mesurée** (seul le générateur l'a été, §6).
 
 ## 9. Risques
 
