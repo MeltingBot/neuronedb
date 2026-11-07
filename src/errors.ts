@@ -6,14 +6,19 @@ export type ErrorCode =
   | 'WRONG_KEY'
   /** Les fichiers de la base sont encore pris (autre onglet, ou Worker terminé pas encore libéré). */
   | 'BUSY'
-  /** Données illisibles : bloc refusé, manifeste invalide, segment incohérent. */
+  /**
+   * Données illisibles sur le disque : bloc refusé, manifeste invalide, valeur lue incohérente. Rendu
+   * seulement quand une donnée lue a été vérifiée et refusée ; une erreur du moteur est INTERNAL.
+   */
   | 'CORRUPT'
-  /** Format plus récent que cette version de NeuroneDB : ouverture refusée. */
+  /** Format plus récent (ou antérieur, sans migration) que cette version de NeuroneDB : ouverture refusée. */
   | 'FORMAT'
   /** Base fermée, ou opération appelée hors de son ordre. */
   | 'CLOSED'
-  /** Argument invalide. */
-  | 'INVALID';
+  /** Argument invalide, ou limite du format dépassée. */
+  | 'INVALID'
+  /** Erreur du moteur lui-même (bug) : les données ne sont pas en cause. Le message garde le détail. */
+  | 'INTERNAL';
 
 export class NeuroneDBError extends Error {
   override readonly name: string = 'NeuroneDBError';
@@ -42,7 +47,7 @@ export interface ErrorShape {
 export function toShape(err: unknown): ErrorShape {
   if (err instanceof NeuroneDBError) return { name: err.name, code: err.code, message: err.message };
   const e = err instanceof Error ? err : new Error(String(err));
-  return { name: 'NeuroneDBError', code: 'INVALID', message: `${e.name}: ${e.message}` };
+  return { name: 'NeuroneDBError', code: 'INTERNAL', message: `${e.name}: ${e.message}` };
 }
 
 export function fromShape(s: ErrorShape): NeuroneDBError {

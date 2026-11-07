@@ -29,6 +29,36 @@ import { writeAll, type Dir, type SyncFile } from './fs';
 /** Taille d'un groupe de l'index trié : une chaîne sur FENCE reste en mémoire. */
 export const FENCE = 64;
 
+/**
+ * Offsets des blocs de chaînes (dictionnaire, ids, corps, index triés) : entiers rangés en f64, exacts
+ * jusqu'à 2^53 octets. Des offsets u32 déborderaient en silence au-delà de 4 Gio par fichier (corps de
+ * millions de documents, index plein texte), après compaction.
+ */
+export const OFFSET_BYTES = 8;
+
+/**
+ * Plus grand nombre de documents, de nœuds ou d'arêtes d'un segment. Positions, ids denses et
+ * entrées du CSR (2 par arête) sont rangés en u32 : en deçà, aucun ne déborde. Vérifié avant d'écrire.
+ */
+export const MAX_ROWS = 2 ** 31 - 1;
+
+export function checkRows(docs: number, nodes: number): void {
+  if (docs > MAX_ROWS || nodes > MAX_ROWS) throw new NeuroneDBError('INVALID', `Segment trop grand : ${docs} documents et ${nodes} nœuds (au plus ${MAX_ROWS} chacun)`);
+}
+
+/**
+ * Vérifie des offsets lus sur le disque : entiers, croissants (`pairs` : par paires [début, fin]) et
+ * dans le fichier de `limit` octets. Une valeur altérée donne CORRUPT, jamais une lecture absurde.
+ */
+export function checkOffsets(offs: Float64Array, limit: number, pairs = false): void {
+  const step = pairs ? 2 : 1;
+  for (let i = 0; i < offs.length; i += step) {
+    const a = offs[i]!;
+    const b = pairs ? offs[i + 1]! : (offs[i + 1] ?? a);
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < a || b > limit) throw new NeuroneDBError('CORRUPT', 'Offsets de chaînes incohérents');
+  }
+}
+
 /** Entrées au plus du cache d'identifiants (nom ↔ id dense), par segment, par défaut : du clair borné en mémoire. */
 export const NAME_CACHE_ENTRIES = 1 << 16;
 
@@ -96,14 +126,41 @@ function utf8(b: Uint8Array): string {
 }
 const bytesOf = (v: ArrayBufferView) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
 
+/** Liste résidente d'une chaîne sur FENCE, pour `count` chaînes ; CORRUPT si elle ne l'est pas. */
+function parseFence(bytes: Uint8Array, count: number): string[] {
+  let v: unknown;
+  try {
+    v = JSON.parse(decoder.decode(bytes));
+  } catch {
+    throw new NeuroneDBError('CORRUPT', 'Bornes d’index illisibles');
+  }
+  if (!Array.isArray(v) || v.length !== Math.ceil(count / FENCE) || v.some((x) => typeof x !== 'string')) throw new NeuroneDBError('CORRUPT', 'Bornes d’index incohérentes');
+  for (let i = 1; i < v.length; i++) if ((v[i - 1] as string) > (v[i] as string)) throw new NeuroneDBError('CORRUPT', 'Bornes d’index non triées');
+  return v as string[];
+}
+
+/** Masques portés par un segment ; CORRUPT s'ils sont illisibles. */
+function parseMasks(bytes: Uint8Array): SegmentMask[] {
+  let v: unknown;
+  try {
+    v = JSON.parse(decoder.decode(bytes));
+  } catch {
+    throw new NeuroneDBError('CORRUPT', 'Masques du segment illisibles');
+  }
+  const ok = (x: unknown): x is [string, string, number, number, number] =>
+    Array.isArray(x) && x.length === 5 && typeof x[0] === 'string' && typeof x[1] === 'string' && x.slice(2).every((y) => Number.isSafeInteger(y) && (y as number) >= -1);
+  if (!Array.isArray(v) || !v.every(ok)) throw new NeuroneDBError('CORRUPT', 'Masques du segment incohérents');
+  return v.map(([seg, id, u, v2, at]) => ({ seg, id, u, v: v2, at }));
+}
+
 /** Nom de fichier opaque : 16 caractères hexadécimaux aléatoires. */
 export function opaqueName(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /** Chaînes bout à bout en UTF-8 et leurs offsets, en une passe dans un seul tampon (pas d'allocation par chaîne). */
-function stringBlock(values: readonly string[]): { bytes: Uint8Array; offsets: Uint32Array } {
-  const offsets = new Uint32Array(values.length + 1);
+function stringBlock(values: readonly string[]): { bytes: Uint8Array; offsets: Float64Array } {
+  const offsets = new Float64Array(values.length + 1);
   let chars = 0;
   for (const v of values) chars += v.length;
   let bytes = new Uint8Array(chars);
@@ -202,10 +259,10 @@ export class SortedIndex {
         paged.push(cache.add(f, ring === null ? null : await ring.cipher(name), name));
       }
       const [bytes, offsets, fenceFile] = paged as [PagedFile, PagedFile, PagedFile];
-      if (offsets.bytes !== (files.count + 1) * 4) throw new NeuroneDBError('CORRUPT', 'Index incohérent avec le manifeste');
+      if (!Number.isInteger(files.count) || files.count < 0 || offsets.bytes !== (files.count + 1) * OFFSET_BYTES) throw new NeuroneDBError('CORRUPT', 'Index incohérent avec le manifeste');
       const fenceBytes = new Uint8Array(fenceFile.bytes);
       await cache.read([{ file: fenceFile, from: 0, to: fenceFile.bytes, out: fenceBytes, outAt: 0 }]);
-      const fence = JSON.parse(decoder.decode(fenceBytes)) as string[];
+      const fence = parseFence(fenceBytes, files.count);
       fenceBytes.fill(0);
       return new SortedIndex(cache, bytes, offsets, fence, files.count, handles);
     } catch (err) {
@@ -218,8 +275,9 @@ export class SortedIndex {
   async read(from: number, to: number): Promise<string[]> {
     to = Math.min(to, this.count);
     if (to <= from) return [];
-    const offs = new Uint32Array(to - from + 1);
-    await this.cache.read([{ file: this.offsets, from: from * 4, to: (to + 1) * 4, out: bytesOf(offs), outAt: 0 }]);
+    const offs = new Float64Array(to - from + 1);
+    await this.cache.read([{ file: this.offsets, from: from * OFFSET_BYTES, to: (to + 1) * OFFSET_BYTES, out: bytesOf(offs), outAt: 0 }]);
+    checkOffsets(offs, this.bytes.bytes);
     const text = new Uint8Array(offs[to - from]! - offs[0]!);
     await this.cache.read([{ file: this.bytes, from: offs[0]!, to: offs[to - from]!, out: text, outAt: 0 }]);
     const out = Array.from({ length: to - from }, (_, i) => decoder.decode(text.subarray(offs[i]! - offs[0]!, offs[i + 1]! - offs[0]!)));
@@ -289,6 +347,7 @@ export async function writeSegment(dir: Dir, ring: KeyRing | null, blockBytes: n
   const m = edges.length;
   const d = docIds.length;
   if ((m !== 0 && m !== d) || bodies.length !== d) throw new Error('Une arête (ou aucune) et un corps par document attendus');
+  checkRows(d, n);
   const byString = (values: readonly string[]) => (a: number, b: number) => (values[a]! < values[b]! ? -1 : values[a]! > values[b]! ? 1 : 0);
   // Arêtes dans l'ordre de leurs ids (tri évité s'ils arrivent déjà croissants) ; deux arêtes de même id sont refusées.
   let docOrder = Uint32Array.from({ length: d }, (_, i) => i);
@@ -400,15 +459,21 @@ export class Segment {
         offsets[meta.n] !== 2 * e ||
         paged.nbr.bytes !== 8 * e ||
         (e !== 0 && e !== meta.docs) ||
-        paged.docOffsets.bytes !== (meta.docs + 1) * 4 ||
+        paged.docOffsets.bytes !== (meta.docs + 1) * OFFSET_BYTES ||
         paged.docPos.bytes !== 4 * e ||
-        paged.bodyOffsets.bytes !== (meta.hasBodies ? (meta.docs + 1) * 4 : 0)
+        paged.bodyOffsets.bytes !== (meta.hasBodies ? (meta.docs + 1) * OFFSET_BYTES : 0) ||
+        paged.dictOffsets.bytes !== (meta.n + 1) * OFFSET_BYTES ||
+        paged.sortedOffsets.bytes !== paged.dictOffsets.bytes ||
+        paged.sortedIds.bytes !== 4 * meta.n ||
+        paged.sec.bytes !== paged.nbr.bytes ||
+        paged.ms.bytes !== 4 * e
       ) {
         throw new NeuroneDBError('CORRUPT', 'Segment incohérent avec le manifeste');
       }
-      const fence = JSON.parse(decoder.decode(fenceBytes)) as string[];
-      const docFence = JSON.parse(decoder.decode(docFenceBytes)) as string[];
-      const masks = (JSON.parse(decoder.decode(maskBytes)) as [string, string, number, number, number][]).map(([seg, id, u, v, at]) => ({ seg, id, u, v, at }));
+      for (let u = 0; u < meta.n; u++) if (offsets[u]! > offsets[u + 1]!) throw new NeuroneDBError('CORRUPT', 'Offsets du CSR non croissants');
+      const fence = parseFence(fenceBytes, meta.n);
+      const docFence = parseFence(docFenceBytes, meta.docs);
+      const masks = parseMasks(maskBytes);
       fenceBytes.fill(0);
       docFenceBytes.fill(0);
       maskBytes.fill(0);
@@ -551,15 +616,18 @@ export class Segment {
     const spans = runs(gs, 4).map(([g0, g1]) => {
       const p0 = g0 * FENCE;
       const p1 = Math.min(count, (g1 + 1) * FENCE);
-      return { p0, p1, offs: new Uint32Array(p1 - p0 + 1), vals: new Uint32Array(payloadFile === undefined ? 0 : p1 - p0), text: new Uint8Array(0) };
+      return { p0, p1, offs: new Float64Array(p1 - p0 + 1), vals: new Uint32Array(payloadFile === undefined ? 0 : p1 - p0), text: new Uint8Array(0) };
     });
     await this.cache.read(
       spans.flatMap((sp) => [
-        { file: offsetsFile, from: sp.p0 * 4, to: (sp.p1 + 1) * 4, out: bytesOf(sp.offs), outAt: 0 },
+        { file: offsetsFile, from: sp.p0 * OFFSET_BYTES, to: (sp.p1 + 1) * OFFSET_BYTES, out: bytesOf(sp.offs), outAt: 0 },
         ...(payloadFile === undefined ? [] : [{ file: payloadFile, from: sp.p0 * 4, to: sp.p1 * 4, out: bytesOf(sp.vals), outAt: 0 }]),
       ]),
     );
-    for (const sp of spans) sp.text = new Uint8Array(sp.offs[sp.offs.length - 1]! - sp.offs[0]!);
+    for (const sp of spans) {
+      checkOffsets(sp.offs, bytesFile.bytes);
+      sp.text = new Uint8Array(sp.offs[sp.offs.length - 1]! - sp.offs[0]!);
+    }
     await this.cache.read(spans.map((sp) => ({ file: bytesFile, from: sp.offs[0]!, to: sp.offs[sp.offs.length - 1]!, out: sp.text, outAt: 0 })));
     const spanOf = new Map<number, (typeof spans)[number]>();
     for (const sp of spans) for (let g = sp.p0 / FENCE; g * FENCE < sp.p1; g++) spanOf.set(g, sp);
@@ -617,8 +685,9 @@ export class Segment {
   /** Ids des documents à ces positions (ordre des ids du segment). */
   async idsAtPositions(positions: ArrayLike<number>): Promise<string[]> {
     const k = positions.length;
-    const offs = new Uint32Array(2 * k);
-    await this.cache.read(Array.from({ length: k }, (_, i) => ({ file: this.paged.docOffsets, from: positions[i]! * 4, to: positions[i]! * 4 + 8, out: bytesOf(offs), outAt: i * 8 })));
+    const offs = new Float64Array(2 * k);
+    await this.cache.read(Array.from({ length: k }, (_, i) => ({ file: this.paged.docOffsets, from: positions[i]! * OFFSET_BYTES, to: (positions[i]! + 2) * OFFSET_BYTES, out: bytesOf(offs), outAt: i * 2 * OFFSET_BYTES })));
+    checkOffsets(offs, this.paged.docBytes.bytes, true);
     const texts = Array.from({ length: k }, (_, i) => new Uint8Array(offs[2 * i + 1]! - offs[2 * i]!));
     await this.cache.read(texts.map((t, i) => ({ file: this.paged.docBytes, from: offs[2 * i]!, to: offs[2 * i + 1]!, out: t, outAt: 0 })));
     return texts.map((t) => utf8(t));
@@ -628,8 +697,9 @@ export class Segment {
   async bodies(positions: ArrayLike<number>): Promise<string[]> {
     const k = positions.length;
     if (!this.meta.hasBodies) return new Array<string>(k).fill('');
-    const offs = new Uint32Array(2 * k);
-    await this.cache.read(Array.from({ length: k }, (_, i) => ({ file: this.paged.bodyOffsets, from: positions[i]! * 4, to: positions[i]! * 4 + 8, out: bytesOf(offs), outAt: i * 8 })));
+    const offs = new Float64Array(2 * k);
+    await this.cache.read(Array.from({ length: k }, (_, i) => ({ file: this.paged.bodyOffsets, from: positions[i]! * OFFSET_BYTES, to: (positions[i]! + 2) * OFFSET_BYTES, out: bytesOf(offs), outAt: i * 2 * OFFSET_BYTES })));
+    checkOffsets(offs, this.paged.bodyBytes.bytes, true);
     const texts = Array.from({ length: k }, (_, i) => new Uint8Array(offs[2 * i + 1]! - offs[2 * i]!));
     await this.cache.read(texts.map((t, i) => ({ file: this.paged.bodyBytes, from: offs[2 * i]!, to: offs[2 * i + 1]!, out: t, outAt: 0 })));
     return texts.map((t) => {
@@ -644,8 +714,9 @@ export class Segment {
   /** Chaînes [from, to) d'un fichier de chaînes et de son fichier d'offsets. */
   private async stringsAt(bytes: PagedFile, offsets: PagedFile, from: number, to: number): Promise<string[]> {
     if (to <= from) return [];
-    const offs = new Uint32Array(to - from + 1);
-    await this.cache.read([{ file: offsets, from: from * 4, to: (to + 1) * 4, out: bytesOf(offs), outAt: 0 }]);
+    const offs = new Float64Array(to - from + 1);
+    await this.cache.read([{ file: offsets, from: from * OFFSET_BYTES, to: (to + 1) * OFFSET_BYTES, out: bytesOf(offs), outAt: 0 }]);
+    checkOffsets(offs, bytes.bytes);
     const text = new Uint8Array(offs[to - from]! - offs[0]!);
     await this.cache.read([{ file: bytes, from: offs[0]!, to: offs[to - from]!, out: text, outAt: 0 }]);
     const out = Array.from({ length: to - from }, (_, i) => decoder.decode(text.subarray(offs[i]! - offs[0]!, offs[i + 1]! - offs[0]!)));
@@ -683,8 +754,9 @@ export class Segment {
   /** Ids des documents dans [from, to) de l'ordre des ids (lecture séquentielle, pour un index ou un vidage). */
   async idsAt(from: number, to: number): Promise<string[]> {
     if (to <= from) return [];
-    const offs = new Uint32Array(to - from + 1);
-    await this.cache.read([{ file: this.paged.docOffsets, from: from * 4, to: (to + 1) * 4, out: bytesOf(offs), outAt: 0 }]);
+    const offs = new Float64Array(to - from + 1);
+    await this.cache.read([{ file: this.paged.docOffsets, from: from * OFFSET_BYTES, to: (to + 1) * OFFSET_BYTES, out: bytesOf(offs), outAt: 0 }]);
+    checkOffsets(offs, this.paged.docBytes.bytes);
     const text = new Uint8Array(offs[to - from]! - offs[0]!);
     await this.cache.read([{ file: this.paged.docBytes, from: offs[0]!, to: offs[to - from]!, out: text, outAt: 0 }]);
     const out = Array.from({ length: to - from }, (_, i) => utf8(text.subarray(offs[i]! - offs[0]!, offs[i + 1]! - offs[0]!)));
@@ -712,17 +784,18 @@ export class Segment {
     for (let k = 0; k < sorted.length; k++) if (k === 0 || sorted[k] !== sorted[m - 1]) sorted[m++] = sorted[k]!;
     const uniq = sorted.subarray(0, m);
     // Offsets : une lecture par plage d'ids voisins (écart d'au plus 256 ids, soit 1 Kio).
-    const spans: { a: number; b: number; first: number; offs: Uint32Array }[] = [];
+    const spans: { a: number; b: number; first: number; offs: Float64Array }[] = [];
     for (let k = 0; k < m; k++) {
       const id = uniq[k]!;
       const last = spans[spans.length - 1];
       if (last !== undefined && id - last.b <= 256) last.b = id;
-      else spans.push({ a: id, b: id, first: k, offs: new Uint32Array(0) });
+      else spans.push({ a: id, b: id, first: k, offs: new Float64Array(0) });
     }
-    for (const sp of spans) sp.offs = new Uint32Array(sp.b - sp.a + 2);
-    await this.cache.read(spans.map((sp) => ({ file: this.paged.dictOffsets, from: sp.a * 4, to: (sp.b + 2) * 4, out: bytesOf(sp.offs), outAt: 0 })));
-    const from = new Uint32Array(m);
-    const to = new Uint32Array(m);
+    for (const sp of spans) sp.offs = new Float64Array(sp.b - sp.a + 2);
+    await this.cache.read(spans.map((sp) => ({ file: this.paged.dictOffsets, from: sp.a * OFFSET_BYTES, to: (sp.b + 2) * OFFSET_BYTES, out: bytesOf(sp.offs), outAt: 0 })));
+    for (const sp of spans) checkOffsets(sp.offs, this.paged.dictBytes.bytes);
+    const from = new Float64Array(m);
+    const to = new Float64Array(m);
     spans.forEach((sp, s2) => {
       const end = s2 + 1 < spans.length ? spans[s2 + 1]!.first : m;
       for (let k = sp.first; k < end; k++) {

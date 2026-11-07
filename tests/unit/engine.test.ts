@@ -110,7 +110,7 @@ describe('Manifest', () => {
     await (await Manifest.create(dir, null)).publish({});
     const raw = dir.bytes('manifest-1');
     const text = new TextDecoder().decode(raw);
-    dir.store('manifest-1', new TextEncoder().encode(text.replace('"formatVersion":1', '"formatVersion":9')));
+    dir.store('manifest-1', new TextEncoder().encode(text.replace('"formatVersion":2', '"formatVersion":9')));
     await expect(Manifest.open(dir, null)).rejects.toMatchObject({ code: 'FORMAT' });
   });
 });

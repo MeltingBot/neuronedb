@@ -2,6 +2,8 @@
 // position. Dans le navigateur, c'est OPFS avec `FileSystemSyncAccessHandle` (Worker seulement) ;
 // sous Node (tests), un répertoire en mémoire, qui sait aussi simuler une écriture interrompue.
 
+import { NeuroneDBError } from '../errors';
+
 export interface SyncFile {
   readonly name: string;
   size(): number;
@@ -201,7 +203,7 @@ export class OpfsDir implements Dir {
 /** Lit un fichier entier. */
 export function readAll(f: SyncFile): Uint8Array {
   const buf = new Uint8Array(f.size());
-  if (f.read(buf, 0) !== buf.length) throw new Error(`${f.name} : lecture courte`);
+  if (f.read(buf, 0) !== buf.length) throw new NeuroneDBError('CORRUPT', `${f.name} : lecture courte`);
   return buf;
 }
 

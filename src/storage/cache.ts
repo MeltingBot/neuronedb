@@ -53,6 +53,8 @@ export interface CacheStats {
 /** Emplacements par tranche de l'arène (1 Mio pour des blocs de 64 Kio). */
 const SLOTS_SHIFT = 4;
 const SLOTS_PER_CHUNK = 1 << SLOTS_SHIFT;
+/** Blocs d'un fichier au plus (1 Tio en blocs de 64 Kio) ; la clé (fichier, bloc) reste un entier exact. */
+const MAX_BLOCKS = 2 ** 24 - 1;
 
 export class BlockCache {
   readonly slots: number;
@@ -113,7 +115,7 @@ export class BlockCache {
     const layout = cipher === null ? null : sealedLayout(cipher, this.blockBytes, size);
     const bytes = layout === null ? size : layout.plainBytes;
     const blocks = Math.max(1, Math.ceil(bytes / this.blockBytes));
-    if (blocks >= 0x100000) throw new RangeError(`Fichier trop grand pour le cache : ${blocks} blocs`);
+    if (blocks > MAX_BLOCKS) throw new NeuroneDBError('CORRUPT', `Fichier trop grand pour le cache : ${blocks} blocs`);
     const src: Source = { id: this.sources.length, file, bytes, blocks, cipher, aadId, layout, slotOf: new Int32Array(blocks).fill(-1) };
     this.sources.push(src);
     return src;
@@ -126,7 +128,12 @@ export class BlockCache {
     const pieces: Piece[] = [];
     for (const r of reads) {
       const src = r.file as Source;
-      if (r.from < 0 || r.to > src.bytes || r.to < r.from) throw new RangeError(`Lecture hors du fichier : [${r.from}, ${r.to}) sur ${src.bytes}`);
+      // Les décodeurs vérifient les valeurs lues sur le disque avant de s'en servir (CORRUPT) : une plage
+      // hors du fichier ici est une erreur du moteur, pas des données.
+      if (!(r.from >= 0 && r.to <= src.bytes && r.to >= r.from && Number.isInteger(r.from) && Number.isInteger(r.to))) {
+        throw new NeuroneDBError('INTERNAL', `Lecture hors du fichier : [${r.from}, ${r.to}) sur ${src.bytes}`);
+      }
+      if (r.outAt < 0 || r.outAt + (r.to - r.from) > r.out.length) throw new NeuroneDBError('INTERNAL', `Lecture plus longue que son tampon : ${r.to - r.from} octets`);
       let at = r.from;
       let outAt = r.outAt;
       while (at < r.to) {
@@ -151,7 +158,7 @@ export class BlockCache {
         const p = pieces[i]!;
         const slot = p.src.slotOf[p.block]!;
         const pinned = slot >= 0 && this.pin[slot] === epoch;
-        const key = p.src.id * 0x100000 + p.block;
+        const key = p.src.id * (MAX_BLOCKS + 1) + p.block;
         if (!pinned && !pending.has(key)) {
           if (distinct === this.slots) break;
           distinct++;

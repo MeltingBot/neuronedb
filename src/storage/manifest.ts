@@ -13,7 +13,8 @@ import { DecryptError } from '../crypto/cipher';
 import { NeuroneDBError, WrongKeyError } from '../errors';
 import { FileNotFoundError, readAll, writeAll, type Dir } from './fs';
 
-export const FORMAT_VERSION = 1;
+/** 2 : offsets des blocs de chaînes en 64 bits (2026-11-07). */
+export const FORMAT_VERSION = 2;
 const MAGIC = 0x4d42444e; // « NDBM » en petit-boutiste
 const SLOTS = ['manifest-0', 'manifest-1'] as const;
 const encoder = new TextEncoder();
@@ -85,6 +86,7 @@ export class Manifest<T> {
     for (const c of candidates) {
       const h = c.header;
       if (h.formatVersion > FORMAT_VERSION) throw new NeuroneDBError('FORMAT', `Format ${h.formatVersion} plus récent que ${FORMAT_VERSION} : ouverture refusée`);
+      if (h.formatVersion < FORMAT_VERSION) throw new NeuroneDBError('FORMAT', `Format ${h.formatVersion} antérieur à ${FORMAT_VERSION}, sans migration : base à recréer`);
       try {
         if (h.encrypted) {
           if (key === null) throw new WrongKeyError('Base chiffrée ouverte sans clé');

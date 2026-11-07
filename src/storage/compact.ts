@@ -14,7 +14,7 @@ import { IndexBuilder, LongIntervals, specKey, type IndexSpec } from '../indexes
 import { writePointIndex } from './points';
 import { BloomFilter } from './bloom';
 import type { Dir } from './fs';
-import { FENCE, opaqueName, SortedIndex, type FileRole, type IndexFiles, type Segment, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './segment';
+import { checkRows, FENCE, opaqueName, SortedIndex, type FileRole, type IndexFiles, type Segment, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './segment';
 import { StreamWriter } from './writer';
 
 const encoder = new TextEncoder();
@@ -103,8 +103,8 @@ class Writers {
   }
 }
 
-/** Entiers non signés écrits en flux. */
-class NumStream<T extends Uint32Array | Uint16Array> {
+/** Nombres écrits en flux (entiers u32 ou u16, offsets en f64). */
+class NumStream<T extends Uint32Array | Uint16Array | Float64Array> {
   private n = 0;
   constructor(
     readonly w: StreamWriter,
@@ -136,13 +136,13 @@ class StringStream {
   count = 0;
   private parts: Uint8Array[] = [];
   private total = 0;
-  private readonly offs: NumStream<Uint32Array>;
+  private readonly offs: NumStream<Float64Array>;
 
   private constructor(
     private readonly bytes: StreamWriter,
     offsets: StreamWriter,
   ) {
-    this.offs = new NumStream(offsets, new Uint32Array(CHUNK));
+    this.offs = new NumStream(offsets, new Float64Array(CHUNK));
     this.offs.push(0);
   }
 
@@ -211,6 +211,11 @@ export interface MergeOptions {
 
 async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): Promise<SegmentMeta> {
   const k = sources.length;
+  // Bornes hautes (versions masquées comprises), vérifiées avant toute écriture.
+  checkRows(
+    sources.reduce((a, { seg }) => a + seg.meta.docs, 0),
+    sources.reduce((a, { seg }) => a + seg.meta.n, 0),
+  );
   const files = {} as Record<FileRole, string>;
 
   // ---------- 1. dictionnaire des nœuds (fusion des listes triées) ----------

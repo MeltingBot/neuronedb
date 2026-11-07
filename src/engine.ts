@@ -75,6 +75,11 @@ export interface EngineOptions {
    */
   bulkChunkDocs?: number;
   /**
+   * Volume au plus d'un lot du chargement en masse (256 Mio de texte JSON par défaut, en unités
+   * UTF-16) : un lot de gros documents est coupé avant `bulkChunkDocs`, pour que sa mémoire reste bornée.
+   */
+  bulkChunkBytes?: number;
+  /**
    * Compaction par niveaux après un vidage (8 par défaut) : dès que `maxSegments` segments ont le même
    * niveau de taille, eux seuls sont fusionnés. La compaction complète reste à `compact()`.
    */
@@ -87,6 +92,7 @@ export const DEFAULT_CACHE_BYTES = 64 * 2 ** 20;
 export const DEFAULT_SEGMENT_BLOCK_BYTES = DEFAULT_BLOCK_BYTES;
 export const DEFAULT_DELTA_MAX_ROWS = 50_000;
 export const DEFAULT_BULK_CHUNK_DOCS = 500_000;
+export const DEFAULT_BULK_CHUNK_BYTES = 256 * 2 ** 20;
 export const DEFAULT_MAX_SEGMENTS = 8;
 
 /** Déclaration d'une collection, rangée dans le manifeste. */
@@ -338,7 +344,7 @@ export class Engine {
     private readonly nameCap: number,
     private readonly deltaMaxRows: number,
     private readonly afterFlushPublish: (() => void) | undefined,
-    private readonly bulkChunkDocs: number,
+    private readonly bulkChunk: { docs: number; bytes: number },
     private readonly maxSegments: number,
     private journal: Journal | null = null,
   ) {}
@@ -377,10 +383,11 @@ export class Engine {
     }
     const cache = new BlockCache(cacheBytes, body.blockBytes);
     const chunk = opts.bulkChunkDocs ?? DEFAULT_BULK_CHUNK_DOCS;
-    if (!Number.isInteger(chunk) || chunk < 1) throw new NeuroneDBError('INVALID', 'Taille de lot du chargement en masse invalide');
+    const chunkBytes = opts.bulkChunkBytes ?? DEFAULT_BULK_CHUNK_BYTES;
+    if (!Number.isInteger(chunk) || chunk < 1 || !Number.isInteger(chunkBytes) || chunkBytes < 1) throw new NeuroneDBError('INVALID', 'Taille de lot du chargement en masse invalide');
     const maxSegments = opts.maxSegments ?? DEFAULT_MAX_SEGMENTS;
     if (!(maxSegments >= 1)) throw new NeuroneDBError('INVALID', 'Nombre maximal de segments invalide');
-    const engine = new Engine(dir, manifest, body, cache, cacheBytes, opts.nameCacheEntries ?? NAME_CACHE_ENTRIES, deltaMaxRows, opts.afterFlushPublish, chunk, maxSegments);
+    const engine = new Engine(dir, manifest, body, cache, cacheBytes, opts.nameCacheEntries ?? NAME_CACHE_ENTRIES, deltaMaxRows, opts.afterFlushPublish, { docs: chunk, bytes: chunkBytes }, maxSegments);
     try {
       for (const [name, meta] of Object.entries(body.collections)) {
         const c = new Collection(meta);
@@ -506,7 +513,7 @@ export class Engine {
       throw new NeuroneDBError('INVALID', `Collection déjà chargée : ${collection} (les écritures suivantes passent par putMany)`);
     }
     this.loading.add(collection);
-    return new BulkLoader(this, collection, c.edges, c.meta.indexes, this.bulkChunkDocs);
+    return new BulkLoader(this, collection, c.edges, c.meta.indexes, this.bulkChunk);
   }
 
   /** @internal Écrit (sans le publier) un segment d'un chargement en masse, et l'ouvre. */
@@ -1517,6 +1524,8 @@ export class BulkLoader {
   /** Segments déjà écrits (pas encore publiés), avec le filtre et les bornes de leurs ids. */
   private written: { seg: Segment; bloom: BloomFilter; min: string; max: string }[] = [];
   private total = 0;
+  /** Texte du lot en cours (ids et corps, en unités UTF-16). */
+  private chars = 0;
   private done = false;
   private published = false;
 
@@ -1525,12 +1534,12 @@ export class BulkLoader {
     readonly collection: string,
     private readonly fields: EdgeFields | null,
     private readonly indexes: readonly IndexSpec[],
-    private readonly chunkDocs: number,
+    private readonly chunk: { docs: number; bytes: number },
   ) {
     this.builders = indexes.map((spec) => new IndexBuilder(spec));
   }
 
-  /** Ajoute un lot de documents ; un lot invalide est refusé en entier. Un segment est écrit tous les `bulkChunkDocs` documents. */
+  /** Ajoute un lot de documents ; un lot invalide est refusé en entier. Un segment est écrit tous les `bulkChunkDocs` documents (ou `bulkChunkBytes` de texte). */
   async add(batch: readonly Doc[]): Promise<void> {
     if (this.done) throw new NeuroneDBError('CLOSED', 'Chargement déjà terminé');
     for (const d of batch) checkDoc(d, this.fields);
@@ -1539,11 +1548,13 @@ export class BulkLoader {
         const e = edgeOf(d, this.fields);
         this.edges.push(this.names.intern(e.from), this.names.intern(e.to), e.at);
       }
+      const body = segmentBody(d, this.fields);
       this.ids.push(d.id);
-      this.bodies.push(segmentBody(d, this.fields));
+      this.bodies.push(body);
       for (const b of this.builders) b.add(d, this.ids.length - 1); // ligne du document dans le lot
       this.total++;
-      if (this.ids.length >= this.chunkDocs) await this.spill();
+      this.chars += d.id.length + body.length;
+      if (this.ids.length >= this.chunk.docs || this.chars >= this.chunk.bytes) await this.spill();
     }
   }
 
@@ -1571,6 +1582,7 @@ export class BulkLoader {
     }
     const seg = await this.engine.writeBulkSegment(this.names.values, this.edges, ids, this.bodies, this.builders);
     this.written.push({ seg, bloom: BloomFilter.build(ids), min, max });
+    this.chars = 0;
     this.names = new Dictionary();
     this.edges = new EdgeBuffer();
     this.ids = [];
