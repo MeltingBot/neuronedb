@@ -245,9 +245,19 @@ export class Journal {
     const frame = new Uint8Array(4 + body.length);
     new DataView(frame.buffer).setUint32(0, body.length, true);
     frame.set(body, 4);
-    let w = 0;
-    while (w < frame.length) w += this.file.write(frame.subarray(w), this.size + w);
-    this.file.flush();
+    try {
+      let w = 0;
+      while (w < frame.length) w += this.file.write(frame.subarray(w), this.size + w);
+      this.file.flush();
+    } catch (err) {
+      // Trame à moitié écrite (stockage plein) : coupée tout de suite, la suivante s'écrira à sa place.
+      try {
+        this.file.truncate(this.size);
+      } catch {
+        // la relecture coupera de toute façon une fin de fichier invalide
+      }
+      throw err;
+    }
     this.size += frame.length;
     this.seq = seq;
     return seq;

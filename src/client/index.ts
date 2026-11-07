@@ -138,7 +138,7 @@ export class NeuroneDB {
    * Copie brute d'une base fermée sous un autre nom, quel que soit son format (pour la garder avant
    * une migration, par exemple) : la copie s'ouvre avec la même clé, et prend autant de place que la
    * base. La base source doit être fermée partout (sinon BUSY), la cible ne pas être une base (sinon
-   * INVALID), et l'espace libre suffire (vérifié avant de commencer, sinon INVALID). Une copie qui
+   * INVALID), et l'espace libre suffire (vérifié avant de commencer, sinon QUOTA). Une copie qui
    * échoue n'en laisse rien. Rend le nombre de fichiers et d'octets copiés.
    */
   static async copy(name: string, to: string): Promise<{ files: number; bytes: number }> {

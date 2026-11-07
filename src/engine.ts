@@ -11,7 +11,7 @@
 import { EdgeBuffer } from './indexes/adjacency/csr';
 import { DEFAULT_BLOCK_BYTES } from './crypto/blocks';
 import { Journal, type DeltaDoc, type DeltaMask } from './delta/journal';
-import { NeuroneDBError } from './errors';
+import { isQuota, NeuroneDBError, quotaAfterCommit } from './errors';
 import { BlockCache, type CacheStats } from './storage/cache';
 import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
@@ -357,6 +357,8 @@ export class Engine {
   private stampValue = 0;
   private loading = new Set<string>();
   private closed = false;
+  /** Fichiers des segments d'un chargement en masse écrits mais pas encore publiés : épargnés par la purge. */
+  private readonly unpublished = new Set<string>();
 
   private constructor(
     private readonly dir: Dir,
@@ -489,8 +491,21 @@ export class Engine {
   }
 
   /** Supprime les fichiers qu'aucun manifeste ne référence (chargement ou vidage interrompu avant publication). */
+  /**
+   * Après l'échec d'une opération d'écriture (stockage plein, le plus souvent) : supprime tout de suite
+   * les fichiers qu'elle a laissés, au lieu d'attendre la prochaine ouverture.
+   */
+  private async sweep(): Promise<void> {
+    await this.removeOrphans().catch(() => {});
+  }
+
+  /** Fichiers d'un segment et de ses index annexes. */
+  private static segmentFiles(m: SegmentMeta): string[] {
+    return [...FILE_ROLES.map((r) => m.files[r]), ...Object.values(m.indexes ?? {}).flatMap(indexFileNames)];
+  }
+
   private async removeOrphans(): Promise<void> {
-    const live = new Set<string>(['manifest-0', 'manifest-1']);
+    const live = new Set<string>(['manifest-0', 'manifest-1', ...this.unpublished]);
     if (this.body.journal !== null) live.add(this.body.journal);
     for (const { segments } of Object.values(this.body.collections)) {
       for (const meta of segments) {
@@ -558,10 +573,17 @@ export class Engine {
   /** @internal Écrit (sans le publier) un segment d'un chargement en masse, et l'ouvre. */
   async writeBulkSegment(names: string[], edges: EdgeBuffer, ids: readonly string[], bodies: readonly string[], builders: readonly IndexBuilder[]): Promise<Segment> {
     this.check();
-    let positionOf: ArrayLike<number> = [];
-    const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names, edges, docIds: ids, bodies, onPositions: (p) => (positionOf = p) });
-    meta.indexes = await this.writeIndexes(builders, (r) => positionOf[r]!);
-    return Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
+    try {
+      let positionOf: ArrayLike<number> = [];
+      const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names, edges, docIds: ids, bodies, onPositions: (p) => (positionOf = p) });
+      meta.indexes = await this.writeIndexes(builders, (r) => positionOf[r]!);
+      const seg = await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
+      for (const f of Engine.segmentFiles(meta)) this.unpublished.add(f);
+      return seg;
+    } catch (err) {
+      await this.sweep();
+      throw err;
+    }
   }
 
   /** @internal Publie d'un coup les segments d'un chargement en masse. */
@@ -573,6 +595,7 @@ export class Engine {
       await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: cm } });
       c.meta = cm;
       c.segments.push(...segs);
+      for (const s of segs) for (const f of Engine.segmentFiles(s.meta)) this.unpublished.delete(f);
     } finally {
       this.loading.delete(collection);
     }
@@ -581,8 +604,8 @@ export class Engine {
   /** @internal Supprime les fichiers d'un segment jamais publié (chargement abandonné). */
   async discardSegment(seg: Segment): Promise<void> {
     seg.close();
-    const m = seg.meta;
-    for (const name of [...FILE_ROLES.map((r) => m.files[r]), ...Object.values(m.indexes ?? {}).flatMap(indexFileNames)]) {
+    for (const name of Engine.segmentFiles(seg.meta)) {
+      this.unpublished.delete(name);
       await this.dir.remove(name).catch(() => {});
     }
   }
@@ -701,14 +724,18 @@ export class Engine {
       plan.push({ c, masks: m, drops, docs });
     }
     if (puts.length === 0 && deletes.length === 0 && masks.length === 0) return;
-    await journal.append({ puts, deletes, masks });
+    await journal.append({ puts, deletes, masks }); // QUOTA ici : rien n'est écrit (trame coupée)
     // Le miroir ne change qu'une fois la transaction validée.
     for (const p of plan) {
       this.mirrorMasks(p.c, p.masks);
       for (const id of p.drops) p.c.dropDoc(id);
       for (const d of p.docs) p.c.putDoc(d);
     }
-    await this.flushIfFull();
+    try {
+      await this.flushIfFull();
+    } catch (err) {
+      throw isQuota(err) ? quotaAfterCommit(err) : err; // l'écriture est validée ; le vidage se refera
+    }
   }
 
   private mirrorMasks(c: Collection, masks: DeltaMask[]): void {
@@ -734,6 +761,25 @@ export class Engine {
   async flush(): Promise<void> {
     const old = this.needJournal();
     if (this.deltaRows === 0) return;
+    try {
+      await this.flushDelta(old);
+    } catch (err) {
+      await this.sweep();
+      throw err;
+    }
+    try {
+      for (const name of this.lastFlushed) await this.autoCompact(name);
+    } catch (err) {
+      await this.sweep();
+      throw isQuota(err) ? quotaAfterCommit(err) : err; // le vidage est publié ; seule la fusion a échoué
+    }
+  }
+
+  /** Collections touchées par le dernier vidage. */
+  private lastFlushed: string[] = [];
+
+  /** Le vidage lui-même, publié, sans la compaction par niveaux qui le suit. */
+  private async flushDelta(old: Journal): Promise<void> {
     const flushedSeq = old.lastSeq;
     const written = new Map<string, SegmentMeta>();
     for (const [name, c] of this.colls) {
@@ -780,7 +826,7 @@ export class Engine {
       c.adj.clear();
       c.deltaMasks = [];
     }
-    for (const name of written.keys()) await this.autoCompact(name);
+    this.lastFlushed = [...written.keys()];
   }
 
   /**
@@ -850,7 +896,12 @@ export class Engine {
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     if (this.deltaRows > 0) await this.flush();
     if (c.segments.length <= 1 && c.maskCount === 0) return;
-    await this.mergeMembers(collection, c, [...c.segments]);
+    try {
+      await this.mergeMembers(collection, c, [...c.segments]);
+    } catch (err) {
+      await this.sweep();
+      throw err;
+    }
     c.masks = new Map();
   }
 
@@ -1256,14 +1307,20 @@ export class Engine {
       return;
     }
     const files: SegmentIndexFiles[] = [];
-    for (const seg of c.segments) {
-      const b = new IndexBuilder(spec);
-      await this.eachDoc(c, seg, (d, pos) => b.add(d, pos));
-      files.push((await this.writeIndexes([b], (r) => r))[key]!);
-    }
-    const segments = c.segments.map((seg, i) => ({ ...seg.meta, indexes: { ...(seg.meta.indexes ?? {}), [key]: files[i]! } }));
+    const segments = c.segments.map((seg) => ({ ...seg.meta }));
     const meta: CollectionMeta = { ...c.meta, indexes: [...c.meta.indexes, spec], segments };
-    await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: meta } });
+    try {
+      for (const seg of c.segments) {
+        const b = new IndexBuilder(spec);
+        await this.eachDoc(c, seg, (d, pos) => b.add(d, pos));
+        files.push((await this.writeIndexes([b], (r) => r))[key]!);
+      }
+      segments.forEach((m, i) => (m.indexes = { ...(m.indexes ?? {}), [key]: files[i]! }));
+      await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: meta } });
+    } catch (err) {
+      await this.sweep(); // fichiers d'index écrits, jamais publiés
+      throw err;
+    }
     c.meta = meta;
     for (let i = 0; i < c.segments.length; i++) {
       const seg = c.segments[i]!;
@@ -1755,8 +1812,15 @@ export class BulkLoader {
     }
     const chunks = this.written.length;
     this.written = [];
-    // Plusieurs lots : réunis en un seul segment (chemin rapide des parcours).
-    if (chunks > 1) await this.engine.compact(this.collection);
+    // Plusieurs lots : réunis en un seul segment (chemin rapide des parcours). Le chargement est publié :
+    // un stockage plein ici le laisse en plusieurs segments (QUOTA, opération validée).
+    if (chunks > 1) {
+      try {
+        await this.engine.compact(this.collection);
+      } catch (err) {
+        throw isQuota(err) ? quotaAfterCommit(err) : err;
+      }
+    }
     const st = this.engine.stats().collections[this.collection]!;
     return { nodes: this.engine.nodeCount(this.collection), docs: this.total, segments: st.segments };
   }

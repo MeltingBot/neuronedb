@@ -2,7 +2,7 @@
 // position. Dans le navigateur, c'est OPFS avec `FileSystemSyncAccessHandle` (Worker seulement) ;
 // sous Node (tests), un répertoire en mémoire, qui sait aussi simuler une écriture interrompue.
 
-import { NeuroneDBError } from '../errors';
+import { NeuroneDBError, quotaError } from '../errors';
 
 export interface SyncFile {
   readonly name: string;
@@ -59,8 +59,14 @@ class MemoryFile implements SyncFile {
   write(buf: Uint8Array, at: number): number {
     const limit = this.owner.writeBudget;
     // Écriture interrompue simulée : seuls les `limit` premiers octets arrivent, puis tout échoue.
-    const n = limit === null ? buf.length : Math.min(buf.length, limit);
+    let n = limit === null ? buf.length : Math.min(buf.length, limit);
+    // Quota simulé : le fichier ne grandit pas au-delà de la place restante (écriture partielle, puis QUOTA).
+    const room = this.owner.room();
+    const len = this.data.length;
+    const quotaHit = room !== null && at + n > len + room;
+    if (quotaHit) n = Math.max(0, len + room! - at);
     this.owner.writeAt(this.name, buf.subarray(0, n), at);
+    if (quotaHit) throw quotaError(this.name);
     if (limit !== null) {
       this.owner.writeBudget = limit - n;
       if (n < buf.length) throw new Error('Écriture interrompue (simulée)');
@@ -69,6 +75,8 @@ class MemoryFile implements SyncFile {
   }
 
   truncate(size: number): void {
+    const room = this.owner.room();
+    if (room !== null && size > this.data.length + room) throw quotaError(this.name);
     const d = this.data;
     const out = new Uint8Array(size);
     out.set(d.subarray(0, Math.min(size, d.length)));
@@ -86,6 +94,20 @@ export class MemoryDir implements Dir {
   private files = new Map<string, { buf: Uint8Array; len: number }>();
   /** Si non nul : nombre d'octets qu'on peut encore écrire avant une « panne ». */
   writeBudget: number | null = null;
+  /** Si non nul : taille totale au plus des fichiers (quota simulé, QUOTA au-delà). */
+  quotaBytes: number | null = null;
+
+  /** Octets occupés par tous les fichiers. */
+  get usedBytes(): number {
+    let n = 0;
+    for (const f of this.files.values()) n += f.len;
+    return n;
+  }
+
+  /** @internal Place restante sous le quota simulé (null : sans quota). */
+  room(): number | null {
+    return this.quotaBytes === null ? null : Math.max(0, this.quotaBytes - this.usedBytes);
+  }
 
   bytes(name: string): Uint8Array {
     const f = this.files.get(name);
@@ -130,6 +152,11 @@ export class MemoryDir implements Dir {
 
 // ---------- OPFS (navigateur, dans un Worker) ----------
 
+/** QuotaExceededError d'OPFS : erreur typée QUOTA ; toute autre erreur telle quelle. */
+function quota(err: unknown, name: string): unknown {
+  return (err as Error | null)?.name === 'QuotaExceededError' ? quotaError(name) : err;
+}
+
 class OpfsFile implements SyncFile {
   constructor(
     readonly name: string,
@@ -145,15 +172,27 @@ class OpfsFile implements SyncFile {
   }
 
   write(buf: Uint8Array, at: number): number {
-    return this.h.write(buf as Uint8Array<ArrayBuffer>, { at });
+    try {
+      return this.h.write(buf as Uint8Array<ArrayBuffer>, { at });
+    } catch (err) {
+      throw quota(err, this.name);
+    }
   }
 
   truncate(size: number): void {
-    this.h.truncate(size);
+    try {
+      this.h.truncate(size);
+    } catch (err) {
+      throw quota(err, this.name);
+    }
   }
 
   flush(): void {
-    this.h.flush();
+    try {
+      this.h.flush();
+    } catch (err) {
+      throw quota(err, this.name);
+    }
   }
 
   close(): void {

@@ -32,8 +32,13 @@ const bytesOf = (v: ArrayBufferView) => new Uint8Array(v.buffer, v.byteOffset, v
 
 async function whole(dir: Dir, ring: KeyRing | null, blockBytes: number, data: Uint8Array): Promise<string> {
   const w = await StreamWriter.create(dir, ring, blockBytes, opaqueName());
-  await w.write(data);
-  await w.close();
+  try {
+    await w.write(data);
+    await w.close();
+  } catch (err) {
+    w.abort(); // fichier fermé : l'appelant (ou la purge) peut le supprimer
+    throw err;
+  }
   return w.name;
 }
 

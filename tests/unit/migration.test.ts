@@ -163,7 +163,7 @@ describe('Format et migrations', () => {
     expect(new Set(await cut.list())).toEqual(new Set(await src.list()));
     // Espace insuffisant : refus avant d'écrire.
     const small = new MemoryDir();
-    await expect(copyBase(src, small, async () => 1000)).rejects.toMatchObject({ code: 'INVALID', message: expect.stringMatching(/espace insuffisant/) });
+    await expect(copyBase(src, small, async () => 1000)).rejects.toMatchObject({ code: 'QUOTA', info: { committed: false } });
     expect(await small.list()).toEqual([]);
   });
 

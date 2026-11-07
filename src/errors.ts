@@ -17,6 +17,12 @@ export type ErrorCode =
   | 'CLOSED'
   /** Argument invalide, ou limite du format dépassée. */
   | 'INVALID'
+  /**
+   * Stockage du navigateur plein (quota). `info.committed` : l'opération demandée a-t-elle quand même
+   * été gardée (vrai, par exemple, quand l'écriture est validée mais que le vidage qui la suit échoue) ?
+   * Rien d'autre n'est écrit ; la base reste cohérente, et réessayer après avoir libéré de la place suffit.
+   */
+  | 'QUOTA'
   /** Erreur du moteur lui-même (bug) : les données ne sont pas en cause. Le message garde le détail. */
   | 'INTERNAL';
 
@@ -28,13 +34,36 @@ export interface FormatInfo {
   upgradable: boolean;
 }
 
+/** Détail d'une erreur QUOTA. */
+export interface QuotaInfo {
+  /** Vrai : l'opération demandée est gardée (durable) malgré l'erreur ; faux : elle n'a pas eu lieu. */
+  committed: boolean;
+}
+
+export type ErrorInfo = FormatInfo | QuotaInfo;
+
+/** Erreur QUOTA d'une écriture refusée par le stockage du navigateur (opération non gardée). */
+export function quotaError(what: string): NeuroneDBError {
+  return new NeuroneDBError('QUOTA', `Stockage du navigateur plein : ${what}`, { committed: false });
+}
+
+/** Erreur QUOTA d'une opération gardée malgré tout (l'étape qui a échoué venait après sa validation). */
+export function quotaAfterCommit(err: NeuroneDBError): NeuroneDBError {
+  if ((err.info as QuotaInfo | undefined)?.committed === true) return err;
+  return new NeuroneDBError('QUOTA', `${err.message} (opération validée ; vidage ou compaction à refaire)`, { committed: true });
+}
+
+export function isQuota(err: unknown): err is NeuroneDBError {
+  return err instanceof NeuroneDBError && err.code === 'QUOTA';
+}
+
 export class NeuroneDBError extends Error {
   override readonly name: string = 'NeuroneDBError';
   constructor(
     readonly code: ErrorCode,
     message: string,
-    /** Détail structuré (FORMAT : `FormatInfo`). */
-    readonly info?: FormatInfo,
+    /** Détail structuré (FORMAT : `FormatInfo` ; QUOTA : `QuotaInfo`). */
+    readonly info?: ErrorInfo,
   ) {
     super(message);
   }
@@ -52,7 +81,7 @@ export interface ErrorShape {
   name: string;
   code: ErrorCode;
   message: string;
-  info?: FormatInfo;
+  info?: ErrorInfo;
 }
 
 export function toShape(err: unknown): ErrorShape {

@@ -6,7 +6,7 @@
 // qui échoue efface ce qu'elle a écrit ; une cible sans manifeste (copie coupée sans avoir pu nettoyer,
 // onglet fermé) est vidée par la tentative suivante.
 
-import { NeuroneDBError } from '../errors';
+import { NeuroneDBError, quotaError } from '../errors';
 import { FileBusyError, type Dir } from './fs';
 
 /** Espace libre annoncé par le navigateur, en octets (null : inconnu). */
@@ -32,7 +32,7 @@ export async function copyBase(src: Dir, dst: Dir, free: FreeBytes = async () =>
     f.close();
   }
   const avail = await free();
-  if (avail !== null && avail < need) throw new NeuroneDBError('INVALID', `Copie : espace insuffisant (${need} octets nécessaires, ${avail} disponibles)`);
+  if (avail !== null && avail < need) throw quotaError(`copie, ${need} octets nécessaires, ${avail} disponibles`);
   const buf = new Uint8Array(CHUNK);
   const written: string[] = [];
   let bytes = 0;
@@ -64,7 +64,6 @@ export async function copyBase(src: Dir, dst: Dir, free: FreeBytes = async () =>
   } catch (err) {
     for (const n of written) await dst.remove(n).catch(() => {}); // rien d'une copie à moitié faite ne reste
     if (err instanceof FileBusyError) throw new NeuroneDBError('BUSY', `Copie : fichier ${err.message} encore pris`);
-    if ((err as Error)?.name === 'QuotaExceededError') throw new NeuroneDBError('INVALID', 'Copie : espace insuffisant (quota du navigateur atteint)');
     throw err;
   } finally {
     buf.fill(0);
