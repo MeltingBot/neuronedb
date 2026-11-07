@@ -20,11 +20,21 @@ export type ErrorCode =
   /** Erreur du moteur lui-même (bug) : les données ne sont pas en cause. Le message garde le détail. */
   | 'INTERNAL';
 
+/** Détail d'une erreur FORMAT : format trouvé, format de cette version, migration possible ou non. */
+export interface FormatInfo {
+  found: number;
+  current: number;
+  /** Vrai : `open({ upgrade: true })` migre la base (irréversible ; `NeuroneDB.copy` d'abord pour la garder). */
+  upgradable: boolean;
+}
+
 export class NeuroneDBError extends Error {
   override readonly name: string = 'NeuroneDBError';
   constructor(
     readonly code: ErrorCode,
     message: string,
+    /** Détail structuré (FORMAT : `FormatInfo`). */
+    readonly info?: FormatInfo,
   ) {
     super(message);
   }
@@ -42,15 +52,16 @@ export interface ErrorShape {
   name: string;
   code: ErrorCode;
   message: string;
+  info?: FormatInfo;
 }
 
 export function toShape(err: unknown): ErrorShape {
-  if (err instanceof NeuroneDBError) return { name: err.name, code: err.code, message: err.message };
+  if (err instanceof NeuroneDBError) return { name: err.name, code: err.code, message: err.message, ...(err.info === undefined ? {} : { info: err.info }) };
   const e = err instanceof Error ? err : new Error(String(err));
   return { name: 'NeuroneDBError', code: 'INTERNAL', message: `${e.name}: ${e.message}` };
 }
 
 export function fromShape(s: ErrorShape): NeuroneDBError {
   if (s.code === 'WRONG_KEY') return new WrongKeyError(s.message);
-  return new NeuroneDBError(s.code, s.message);
+  return new NeuroneDBError(s.code, s.message, s.info);
 }

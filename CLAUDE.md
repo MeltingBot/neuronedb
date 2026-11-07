@@ -13,7 +13,7 @@ Guide de développement de NeuroneDB, à l'usage de Claude Code.
 
 Il tourne dans un Worker, stocke ses données sur OPFS et les chiffre avec une clé fournie par l'application qui l'utilise.
 
-- **Statut** : version 0.0.0, non diffusée. **P1 terminée** : le moteur de `src/` est écrit (documents JSON, `find`, graphe, `path`, points, périodes, plein texte, journal chiffré, mémoire bornée, compaction), testé sous Node (`npm run test`) et dans les navigateurs (`npm run test:browser`). Limites assumées : `docs/DESIGN.md` §10. Prochaine étape : intégration dans ZN (P4, depuis une session sur ZN), précédée d'une migration de format avant toute diffusion. Prototypes des bancs dans `bench/engines/`.
+- **Statut** : version 0.0.0, non diffusée. **P1 terminée** : le moteur de `src/` est écrit (documents JSON, `find`, graphe, `path`, points, périodes, plein texte, journal chiffré, mémoire bornée, compaction), testé sous Node (`npm run test`) et dans les navigateurs (`npm run test:browser`). Limites assumées : `docs/DESIGN.md` §10. Prochaine étape : intégration dans ZN (P4, depuis une session sur ZN) ; la migration de format est en place (DESIGN, décision 14). Prototypes des bancs dans `bench/engines/`.
 - **Premier consommateur prévu** : ZeroNeurone (ZN), où il remplacera Dexie à terme, sans changer l'usage de ZN.
 - **Licence envisagée** : MIT.
 
@@ -55,7 +55,8 @@ Ces contraintes viennent de l'architecture actuelle de ZN, et il faut les respec
 API publique **implémentée** (P1, `src/index.ts`) :
 
 ```ts
-const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs?, deltaMaxRows?, bulkChunkDocs?, maxSegments? });
+const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs?, deltaMaxRows?, bulkChunkDocs?, maxSegments?, upgrade? });
+await NeuroneDB.copy(name, copie);                   // copie brute d'une base fermée, quel que soit son format (avant une migration)
 await db.ensureCollection('liens', { edges: { from: 'source', to: 'cible', at: 'date' } }); // avant la 1re écriture
 const load = await db.bulkLoad('calls', { edges: DEFAULT_EDGE_FIELDS }); // collection neuve ; documents simples sans `edges`
 await load.add([{ id, from, to, at }]);             // documents JSON `{ id, ... }`, par lots
@@ -83,7 +84,7 @@ await db.close();
 
 Une arête sans date (`at` absent) n'apparaît que dans une requête sans limite de temps (`UNDATED`).
 
-Erreurs typées (`NeuroneDBError.code`) : `WRONG_KEY`, `BUSY`, `CORRUPT` (donnée lue et refusée), `FORMAT`, `CLOSED`, `INVALID` (argument, ou limite du format : 2^31 − 1 documents ou nœuds par segment), `INTERNAL` (erreur du moteur, pas des données).
+Erreurs typées (`NeuroneDBError.code`) : `WRONG_KEY`, `BUSY`, `CORRUPT` (donnée lue et refusée), `FORMAT`, `CLOSED`, `INVALID` (argument, ou limite du format : 2^31 − 1 documents ou nœuds par segment), `INTERNAL` (erreur du moteur, pas des données). `FORMAT` porte `info: { found, current, upgradable }` : une base plus ancienne migrable s'ouvre avec `open({ upgrade: true })` (irréversible).
 
 API publique visée (le reste, à figer pendant la P1 et la P2) :
 
@@ -169,6 +170,7 @@ npm run build         # paquet : dist/index.js, Worker, types (dist/types)
 npm run typecheck     # tsc --noEmit
 npm run test          # vitest (unitaires, Node) ; charge rust/neuronedb-crypto/neuronedb_crypto.wasm
 npm run test:browser  # paquet construit, onglets, coupures courtes, mémoire du Worker (Chromium), dans Chromium et Firefox (sans intervention ; -- --memory-out <fichier> garde les mesures)
+npx tsx tests/fixtures/make-fixture.ts  # fige une base au format courant (tests/fixtures/format-<n>/), une fois par changement de format
 npm run generate      # génération des jeux de données simulés
 npm run bench         # bancs de mesure, résultats dans bench/results/ (--size, --engines, --browsers, --label, --cache, --block, --cleanup)
 npm run bench:summary # synthèse des résultats

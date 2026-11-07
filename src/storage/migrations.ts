@@ -1,0 +1,46 @@
+// Migrations du format (DESIGN, décision 14). Une base d'un format plus ancien ne s'ouvre qu'avec
+// l'accord de l'hôte (`open({ upgrade: true })`) : sans lui, FORMAT avec `{ found, current, upgradable }`.
+//
+// Chaque étape passe la base de `from` à `from + 1` : elle lit l'ancien corps du manifeste, écrit les
+// fichiers nouveaux dont elle a besoin (noms opaques neufs), et rend le nouveau corps ; le moteur le
+// publie aussitôt à la version `from + 1`. La publication du manifeste est atomique (deux
+// emplacements) : un crash avant elle laisse la base à l'ancienne version, encore migrable, et les
+// fichiers écrits deviennent des orphelins supprimés à l'ouverture suivante ; un crash entre deux
+// étapes laisse une base à une version intermédiaire, d'où la migration reprend.
+//
+// Le journal a sa propre version : une étape qui ne change pas son format le garde tel quel ; une étape
+// qui le change le convertit (relecture, puis nouveau journal désigné par le nouveau corps).
+
+import type { KeyRing } from '../crypto/keys';
+import type { Dir } from './fs';
+
+export interface MigrationContext {
+  dir: Dir;
+  ring: KeyRing | null;
+}
+
+export interface Migration {
+  /** Version de départ ; l'étape mène à `from + 1`. */
+  from: number;
+  /** Ce que fait l'étape, en une phrase. */
+  describe: string;
+  run(body: unknown, ctx: MigrationContext): Promise<unknown>;
+}
+
+/** Format le plus ancien qu'une migration sait encore lire : le format 3 est le premier diffusé. */
+export const OLDEST_MIGRATABLE = 3;
+
+/** Étapes du format, dans l'ordre (aucune tant que le format 3 est le seul diffusé). */
+export const MIGRATIONS: readonly Migration[] = [];
+
+/** Étapes de `found` à `current`, ou null s'il en manque une. */
+export function migrationPath(found: number, current: number, list: readonly Migration[], oldest = OLDEST_MIGRATABLE): Migration[] | null {
+  if (found < oldest) return null;
+  const path: Migration[] = [];
+  for (let v = found; v < current; v++) {
+    const step = list.find((m) => m.from === v);
+    if (step === undefined) return null;
+    path.push(step);
+  }
+  return path;
+}

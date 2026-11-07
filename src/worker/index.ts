@@ -5,6 +5,7 @@
 import { BulkLoader, Engine } from '../engine';
 import { NeuroneDBError, toShape } from '../errors';
 import type { Reply, Request } from '../protocol';
+import { copyBase } from '../storage/copy';
 import { OpfsDir } from '../storage/fs';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -25,12 +26,23 @@ function loader(id: number): BulkLoader {
   return l;
 }
 
+function checkName(name: unknown): asserts name is string {
+  if (typeof name !== 'string' || !NAME.test(name) || name === '.' || name === '..') throw new NeuroneDBError('INVALID', `Nom de base invalide : ${String(name)}`);
+}
+
 async function handle(req: Request): Promise<unknown> {
   switch (req.op) {
+    case 'copy': {
+      if (engine !== null) throw new NeuroneDBError('INVALID', 'Copie : une base est ouverte dans ce Worker');
+      checkName(req.from);
+      checkName(req.to);
+      if (req.from === req.to) throw new NeuroneDBError('INVALID', 'Copie : même nom de base');
+      return copyBase(await OpfsDir.at(['neuronedb', req.from]), await OpfsDir.at(['neuronedb', req.to]));
+    }
     case 'open': {
       if (engine !== null) throw new NeuroneDBError('INVALID', 'Base déjà ouverte dans ce Worker');
       const { name, key, ...opts } = req.args;
-      if (typeof name !== 'string' || !NAME.test(name) || name === '.' || name === '..') throw new NeuroneDBError('INVALID', `Nom de base invalide : ${String(name)}`);
+      checkName(name);
       try {
         engine = await Engine.open(await OpfsDir.at(['neuronedb', name]), { ...opts, key });
       } finally {

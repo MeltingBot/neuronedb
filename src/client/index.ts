@@ -25,6 +25,12 @@ export interface OpenOptions {
   bulkChunkDocs?: number;
   /** Compaction par niveaux après un vidage : fusion dès que `maxSegments` segments ont le même niveau de taille (8 par défaut). */
   maxSegments?: number;
+  /**
+   * Accord pour migrer une base d'un format plus ancien. Irréversible : une version plus ancienne de
+   * NeuroneDB ne l'ouvrira plus ; `NeuroneDB.copy` d'abord pour en garder une copie. Sans cet accord,
+   * une telle base est refusée (FORMAT, avec `info: { found, current, upgradable }`).
+   */
+  upgrade?: boolean;
 }
 
 class Rpc {
@@ -128,6 +134,27 @@ export class NeuroneDB {
     };
   }
 
+  /**
+   * Copie brute d'une base fermée sous un autre nom, quel que soit son format (pour la garder avant
+   * une migration, par exemple) : la copie s'ouvre avec la même clé. La base source doit être fermée
+   * partout (sinon BUSY) et la cible absente ou vide (sinon INVALID). Rend le nombre de fichiers et
+   * d'octets copiés.
+   */
+  static async copy(name: string, to: string): Promise<{ files: number; bytes: number }> {
+    const unlockFrom = await NeuroneDB.lockTab(name);
+    let unlockTo: (() => void) | null = null;
+    let worker: Worker | null = null;
+    try {
+      unlockTo = await NeuroneDB.lockTab(to);
+      worker = new Worker(new URL('../worker/index.ts', import.meta.url), { type: 'module', name: `neuronedb:copie:${name}` });
+      return await new Rpc(worker).call<{ files: number; bytes: number }>({ op: 'copy', from: name, to });
+    } finally {
+      worker?.terminate();
+      unlockTo?.();
+      unlockFrom();
+    }
+  }
+
   /** Ouvre (ou crée) une base. Lève une NeuroneDBError typée (WRONG_KEY, BUSY, CORRUPT, FORMAT, INVALID). */
   static async open(opts: OpenOptions): Promise<NeuroneDB> {
     const unlock = await NeuroneDB.lockTab(opts.name);
@@ -143,7 +170,7 @@ export class NeuroneDB {
     const key = opts.key === undefined ? null : new Uint8Array(opts.key);
     try {
       await rpc.call(
-        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows, bulkChunkDocs: opts.bulkChunkDocs, maxSegments: opts.maxSegments } },
+        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows, bulkChunkDocs: opts.bulkChunkDocs, maxSegments: opts.maxSegments, upgrade: opts.upgrade } },
         key === null ? [] : [key.buffer],
       );
     } catch (err) {

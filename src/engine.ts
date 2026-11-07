@@ -14,7 +14,8 @@ import { Journal, type DeltaDoc, type DeltaMask } from './delta/journal';
 import { NeuroneDBError } from './errors';
 import { BlockCache, type CacheStats } from './storage/cache';
 import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
-import { Manifest } from './storage/manifest';
+import { FORMAT_VERSION, Manifest } from './storage/manifest';
+import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { encodeValue, foldCondition, idOfKey, keysOf, matches, numberAt, parsePath, rangeOf, type Condition } from './indexes/fields';
 import { checkName, IndexBuilder, intervalOf, pointOf, sameSpec, specKey, wordsOf, type IndexSpec } from './indexes/specs';
@@ -84,8 +85,15 @@ export interface EngineOptions {
    * niveau de taille, eux seuls sont fusionnés. La compaction complète reste à `compact()`.
    */
   maxSegments?: number;
+  /**
+   * Accord pour migrer une base d'un format plus ancien (irréversible : une version plus ancienne de
+   * NeuroneDB ne l'ouvrira plus). Sans lui, une telle base est refusée (FORMAT, `info.upgradable`).
+   */
+  upgrade?: boolean;
   /** @internal Tests : appelé entre la publication d'un vidage et la suppression de l'ancien journal. */
   afterFlushPublish?: () => void;
+  /** @internal Tests : version courante du format et étapes de migration, à la place de celles du moteur. */
+  formats?: { current: number; migrations: readonly Migration[]; oldest?: number };
 }
 
 export const DEFAULT_CACHE_BYTES = 64 * 2 ** 20;
@@ -349,6 +357,20 @@ export class Engine {
     private journal: Journal | null = null,
   ) {}
 
+  /** Migre le corps du manifeste jusqu'à `current`, étape par étape, chacune publiée aussitôt. */
+  private static async migrate(dir: Dir, manifest: Manifest<Body>, body: unknown, found: number, current: number, opts: EngineOptions): Promise<Body> {
+    const path = migrationPath(found, current, opts.formats?.migrations ?? MIGRATIONS, opts.formats?.oldest);
+    if (path === null) throw new NeuroneDBError('FORMAT', `Format ${found} antérieur à ${current}, sans migration : base à recréer`, { found, current, upgradable: false });
+    if (opts.upgrade !== true) {
+      throw new NeuroneDBError('FORMAT', `Format ${found} antérieur à ${current} : migration requise, à autoriser par open({ upgrade: true })`, { found, current, upgradable: true });
+    }
+    for (const step of path) {
+      body = await step.run(body, { dir, ring: manifest.ring });
+      await manifest.publish(body as Body, step.from + 1);
+    }
+    return body as Body;
+  }
+
   /** Ouvre (ou crée) la base du répertoire. */
   static async open(dir: Dir, opts: EngineOptions = {}): Promise<Engine> {
     const key = opts.key ?? null;
@@ -370,14 +392,16 @@ export class Engine {
   }
 
   private static async tryOpen(dir: Dir, key: Uint8Array | null, cacheBytes: number, opts: EngineOptions, deltaMaxRows: number): Promise<Engine> {
-    const found = await Manifest.open<Body>(dir, key);
+    const current = opts.formats?.current ?? FORMAT_VERSION;
+    const found = await Manifest.open<Body>(dir, key, current);
     let manifest: Manifest<Body>;
     let body: Body;
     if (found === null) {
-      manifest = await Manifest.create<Body>(dir, key);
+      manifest = await Manifest.create<Body>(dir, key, current);
       body = { blockBytes: opts.blockBytes ?? DEFAULT_SEGMENT_BLOCK_BYTES, collections: {}, journal: null, flushedSeq: 0 };
     } else {
       ({ manifest, body } = found);
+      if (found.formatVersion < current) body = await Engine.migrate(dir, manifest, body, found.formatVersion, current, opts);
       const ok = Number.isInteger(body.flushedSeq) && 'journal' in body && typeof body.collections === 'object' && Object.values(body.collections).every((c) => c !== null && 'edges' in c && Array.isArray(c.segments) && Array.isArray(c.indexes) && c.indexes.every((x) => typeof x === 'object' && x !== null && 'kind' in x));
       if (!ok) throw new NeuroneDBError('FORMAT', "Manifeste d'une version antérieure du format, sans migration : base à recréer");
     }

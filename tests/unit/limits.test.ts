@@ -123,14 +123,12 @@ describe('Limites du format', () => {
     db.close();
   });
 
-  it('formats 1 (offsets u32) et 2 (sans CRC en clair) : refusés, FORMAT', async () => {
-    const dir = new MemoryDir();
-    (await Engine.open(dir)).close();
-    const slots = (await dir.list()).filter((n) => n.startsWith('manifest-'));
-    const saved = slots.map((n) => new Uint8Array(dir.bytes(n)));
+  it('formats 1 (offsets u32) et 2 (sans CRC en clair) : refusés, FORMAT, sans migration possible', async () => {
     for (const old of [1, 2]) {
-      slots.forEach((n, i) => dir.store(n, new TextEncoder().encode(new TextDecoder().decode(saved[i]).replace('"formatVersion":3', `"formatVersion":${old}`))));
-      await expect(Engine.open(dir)).rejects.toMatchObject({ code: 'FORMAT' });
+      const dir = new MemoryDir();
+      (await Engine.open(dir, { formats: { current: old, migrations: [], oldest: 1 } })).close(); // base écrite à ce format
+      await expect(Engine.open(dir)).rejects.toMatchObject({ code: 'FORMAT', info: { found: old, current: 3, upgradable: false } });
+      await expect(Engine.open(dir, { upgrade: true })).rejects.toMatchObject({ code: 'FORMAT', info: { upgradable: false } });
     }
   });
 

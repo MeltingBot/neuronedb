@@ -51,17 +51,23 @@ export class Manifest<T> {
     private generation: number,
     readonly ring: KeyRing | null,
     private readonly wrappedKey: Uint8Array | null,
+    /** Version du format écrite par `publish` (celle de la base, jusqu'à sa migration). */
+    private version: number,
   ) {}
 
   /** Nouvelle base : aucune génération publiée ; la clé de données est tirée si une clé est fournie. */
-  static async create<T>(dir: Dir, key: Uint8Array | null): Promise<Manifest<T>> {
-    if (key === null) return new Manifest<T>(dir, 0, null, null);
+  static async create<T>(dir: Dir, key: Uint8Array | null, version = FORMAT_VERSION): Promise<Manifest<T>> {
+    if (key === null) return new Manifest<T>(dir, 0, null, null, version);
     const { ring, wrapped } = await KeyRing.create(key);
-    return new Manifest<T>(dir, 0, ring, wrapped);
+    return new Manifest<T>(dir, 0, ring, wrapped, version);
   }
 
-  /** Lit le manifeste le plus récent et valide ; null si la base n'existe pas encore. */
-  static async open<T>(dir: Dir, key: Uint8Array | null): Promise<{ manifest: Manifest<T>; body: T } | null> {
+  /**
+   * Lit le manifeste le plus récent et valide ; null si la base n'existe pas encore. Un format plus
+   * récent que `current` est refusé (FORMAT) ; un format plus ancien est rendu tel quel, avec sa
+   * version (`formatVersion`) : la décision de migrer revient au moteur.
+   */
+  static async open<T>(dir: Dir, key: Uint8Array | null, current = FORMAT_VERSION): Promise<{ manifest: Manifest<T>; body: T; formatVersion: number } | null> {
     const raws: Uint8Array[] = [];
     for (const name of SLOTS) {
       try {
@@ -85,8 +91,10 @@ export class Manifest<T> {
     let wrongKey: WrongKeyError | null = null;
     for (const c of candidates) {
       const h = c.header;
-      if (h.formatVersion > FORMAT_VERSION) throw new NeuroneDBError('FORMAT', `Format ${h.formatVersion} plus récent que ${FORMAT_VERSION} : ouverture refusée`);
-      if (h.formatVersion < FORMAT_VERSION) throw new NeuroneDBError('FORMAT', `Format ${h.formatVersion} antérieur à ${FORMAT_VERSION}, sans migration : base à recréer`);
+      if (!Number.isSafeInteger(h.formatVersion) || h.formatVersion < 1) continue;
+      if (h.formatVersion > current) {
+        throw new NeuroneDBError('FORMAT', `Format ${h.formatVersion} plus récent que ${current} : ouverture refusée (mettre NeuroneDB à jour)`, { found: h.formatVersion, current, upgradable: false });
+      }
       try {
         if (h.encrypted) {
           if (key === null) throw new WrongKeyError('Base chiffrée ouverte sans clé');
@@ -100,13 +108,13 @@ export class Manifest<T> {
             if (err instanceof DecryptError) continue; // emplacement corrompu : on essaie l'autre
             throw err;
           }
-          return { manifest: new Manifest<T>(dir, h.generation, ring, wrapped), body: JSON.parse(decoder.decode(plain)) as T };
+          return { manifest: new Manifest<T>(dir, h.generation, ring, wrapped, h.formatVersion), body: JSON.parse(decoder.decode(plain)) as T, formatVersion: h.formatVersion };
         }
         if (key !== null) throw new WrongKeyError('Base en clair ouverte avec une clé');
         if (c.body.length < 32) continue;
         const json = c.body.subarray(0, c.body.length - 32);
         if (!equal(await sha256(c.headerBytes, json), c.body.subarray(c.body.length - 32))) continue;
-        return { manifest: new Manifest<T>(dir, h.generation, null, null), body: JSON.parse(decoder.decode(json)) as T };
+        return { manifest: new Manifest<T>(dir, h.generation, null, null, h.formatVersion), body: JSON.parse(decoder.decode(json)) as T, formatVersion: h.formatVersion };
       } catch (err) {
         if (err instanceof WrongKeyError) {
           wrongKey = err;
@@ -123,10 +131,18 @@ export class Manifest<T> {
     return this.generation;
   }
 
-  /** Publie un nouveau corps, sur l'emplacement de la génération suivante, puis le force sur le disque. */
-  async publish(body: T): Promise<void> {
+  /** Version du format de la base. */
+  get formatVersion(): number {
+    return this.version;
+  }
+
+  /**
+   * Publie un nouveau corps, sur l'emplacement de la génération suivante, puis le force sur le disque.
+   * `version` : celle d'une étape de migration (sinon celle de la base, inchangée).
+   */
+  async publish(body: T, version = this.version): Promise<void> {
     const generation = this.generation + 1;
-    const header: Header = { formatVersion: FORMAT_VERSION, generation, encrypted: this.ring !== null };
+    const header: Header = { formatVersion: version, generation, encrypted: this.ring !== null };
     if (this.wrappedKey !== null) header.wrappedKey = b64(this.wrappedKey);
     const headerBytes = encoder.encode(JSON.stringify(header));
     const json = encoder.encode(JSON.stringify(body));
@@ -144,6 +160,7 @@ export class Manifest<T> {
       f.close();
     }
     this.generation = generation;
+    this.version = version;
   }
 }
 

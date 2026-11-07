@@ -50,6 +50,26 @@ try {
     wrong = e.code;
   }
   check(wrong === 'WRONG_KEY', `mauvaise clé : ${wrong}`);
+  // Copie brute sous un autre nom : base fermée exigée, cible neuve, la copie s'ouvre avec la même clé.
+  const copied = await NeuroneDB.copy(name, `${name}-copie`);
+  check(copied.files > 0 && copied.bytes > 0, `copie : ${JSON.stringify(copied)}`);
+  db = await NeuroneDB.open({ name: `${name}-copie`, key });
+  await verify();
+  let code = 'acceptée';
+  try {
+    await NeuroneDB.copy(`${name}-copie`, `${name}-autre`); // source ouverte
+  } catch (e) {
+    code = e.code;
+  }
+  check(code === 'BUSY', `copie d'une base ouverte : ${code}`);
+  await db.close();
+  code = 'acceptée';
+  try {
+    await NeuroneDB.copy(name, `${name}-copie`); // cible existante
+  } catch (e) {
+    code = e.code;
+  }
+  check(code === 'INVALID', `copie sur une base existante : ${code}`);
   window.__result = { ok: true };
 } catch (e) {
   window.__result = { ok: false, message: String(e), stack: e.stack };

@@ -14,10 +14,12 @@ export interface OpenArgs {
   deltaMaxRows?: number;
   bulkChunkDocs?: number;
   maxSegments?: number;
+  upgrade?: boolean;
 }
 
 export type Request =
   | { op: 'open'; args: OpenArgs }
+  | { op: 'copy'; from: string; to: string }
   | { op: 'ensureCollection'; collection: string; edges: EdgeFields | null }
   | { op: 'bulkLoad.begin'; collection: string; edges: EdgeFields | null }
   | { op: 'bulkLoad.add'; loader: number; batch: Doc[] }
