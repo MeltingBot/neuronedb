@@ -87,6 +87,8 @@ async function handle(req: Request): Promise<unknown> {
       return need().search(req.collection, req.name, req.text, { limit: req.limit, after: req.after, prefix: req.prefix });
     case 'inWindow':
       return need().inWindow(req.collection, req.name, req.window, { limit: req.limit, after: req.after });
+    case 'path':
+      return need().path(req.collection, req.a, req.b, { maxDepth: req.maxDepth, window: req.window });
     case 'neighbors':
       return need().neighbors(req.collection, req.id, { depth: req.depth, window: req.window, limit: req.limit });
     case 'stats':

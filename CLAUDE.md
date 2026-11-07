@@ -76,6 +76,7 @@ await db.ensureTextIndex('elements', 'texte', ['label', 'notes']);
 await db.search('elements', 'texte', 'dupont marseil', { limit, after }); // tous les mots, dernier = début ; { docs, next }
 await db.adjacent('calls', ids, { window });        // collection d'arêtes : paires (nœud, voisin)
 await db.neighbors('calls', id, { depth, window, limit });
+await db.path('calls', a, b, { maxDepth, window });  // plus court chemin (nœuds, extrémités comprises) ou null
 await db.stats();                                   // cache, résident, collections, delta
 await db.close();
 ```

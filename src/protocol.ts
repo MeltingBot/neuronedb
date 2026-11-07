@@ -38,6 +38,7 @@ export type Request =
   | { op: 'ensureTextIndex'; collection: string; name: string; paths: string[] }
   | { op: 'search'; collection: string; name: string; text: string; limit?: number; after?: string | null; prefix?: boolean }
   | { op: 'inWindow'; collection: string; name: string; window: TimeWindow; limit?: number; after?: string | null }
+  | { op: 'path'; collection: string; a: string; b: string; maxDepth?: number; window?: TimeWindow }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
   | { op: 'stats' }
   | { op: 'close' };

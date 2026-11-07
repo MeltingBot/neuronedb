@@ -99,9 +99,9 @@ export interface GraphEngine {
  * algorithmes communs de bench/queries.ts : mêmes résultats attendus, vérifiés par empreinte.
  */
 export interface GraphKernel {
-  neighborhood(start: string, depth: number, window: Window): Set<string>;
-  commonNeighbors(a: string, b: string, window: Window): string[];
-  shortestPath(a: string, b: string, maxDepth: number, window: Window): string[] | null;
+  neighborhood(start: string, depth: number, window: Window): Set<string> | Promise<Set<string>>;
+  commonNeighbors(a: string, b: string, window: Window): string[] | Promise<string[]>;
+  shortestPath(a: string, b: string, maxDepth: number, window: Window): string[] | null | Promise<string[] | null>;
 }
 
 /** Moteur qui répond à toutes les requêtes Q1 à Q8 (suite « read »), sans forcément accepter d'écriture après l'import. */

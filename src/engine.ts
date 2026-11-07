@@ -948,6 +948,42 @@ export class Engine {
     return seg.names(found);
   }
 
+  /**
+   * Plus court chemin de `a` à `b` en au plus `maxDepth` sauts (4 par défaut) dans la fenêtre : la
+   * suite des nœuds, extrémités comprises, ou null. Parcours bidirectionnel, niveau par niveau, du
+   * côté dont la frontière a le moins d'arêtes ; seul le chemin trouvé est converti en identifiants.
+   */
+  async path(collection: string, a: string, b: string, opts: { maxDepth?: number; window?: TimeWindow } = {}): Promise<string[] | null> {
+    const c = this.edgeCollection(collection);
+    const maxDepth = opts.maxDepth ?? 4;
+    const window = opts.window ?? ALL_TIME;
+    if (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 64) throw new NeuroneDBError('INVALID', 'path : maxDepth entre 1 et 64');
+    checkWindow(window);
+    if (typeof a !== 'string' || typeof b !== 'string') throw new NeuroneDBError('INVALID', 'path : identifiants attendus');
+    const seg = c.single;
+    if (seg !== null) {
+      const [ua, ub] = await seg.lookup([a, b]);
+      if (ua === undefined || ub === undefined || ua < 0 || ub < 0) return null;
+      if (ua === ub) return [a];
+      const found = await bidirectional<number>(
+        ua,
+        ub,
+        maxDepth,
+        (frontier) => frontier.reduce((n, u) => n + seg.offsets[u + 1]! - seg.offsets[u]!, 0),
+        async (frontier) => this.neighborIds(seg, Int32Array.from(frontier), window),
+      );
+      return found === null ? null : seg.names(found);
+    }
+    if (a === b) return (await this.mergedNeighbors(c, [a], ALL_TIME))[0]!.size > 0 ? [a] : null;
+    return bidirectional<string>(
+      a,
+      b,
+      maxDepth,
+      (frontier) => frontier.length,
+      async (frontier) => (await this.mergedNeighbors(c, frontier, window)).map((set) => [...set]),
+    );
+  }
+
   /** Parcours en largeur par identifiants, sur l'union des segments et du delta. */
   private async mergedBfs(c: Collection, id: string, depth: number, w: TimeWindow, limit: number): Promise<string[]> {
     if (depth === 0) return [];
@@ -1459,6 +1495,48 @@ export class Engine {
   }
 }
 
+
+/**
+ * Parcours bidirectionnel en largeur de `a` vers `b` : à chaque niveau, le côté le moins coûteux
+ * (`cost`) s'étend d'un niveau entier ; parmi les rencontres du niveau, la plus courte l'emporte.
+ */
+async function bidirectional<T>(a: T, b: T, maxDepth: number, cost: (frontier: T[]) => number, expand: (frontier: T[]) => Promise<T[][]>): Promise<T[] | null> {
+  const side = (start: T) => ({ parent: new Map<T, T>([[start, start]]), level: new Map<T, number>([[start, 0]]), frontier: [start], depth: 0 });
+  const A = side(a);
+  const B = side(b);
+  while (A.depth + B.depth < maxDepth && A.frontier.length > 0 && B.frontier.length > 0) {
+    const [s, o] = cost(A.frontier) <= cost(B.frontier) ? [A, B] : [B, A];
+    const lists = await expand(s.frontier);
+    const next: T[] = [];
+    let best: { v: T; total: number } | null = null;
+    s.frontier.forEach((u, k) => {
+      for (const v of lists[k] ?? []) {
+        if (s.parent.has(v)) continue;
+        s.parent.set(v, u);
+        s.level.set(v, s.depth + 1);
+        next.push(v);
+        const lo = o.level.get(v);
+        if (lo !== undefined && (best === null || s.depth + 1 + lo < best.total)) best = { v, total: s.depth + 1 + lo };
+      }
+    });
+    s.depth++;
+    s.frontier = next;
+    if (best !== null) {
+      const meet = (best as { v: T }).v;
+      const left: T[] = [];
+      for (let x = meet; ; x = A.parent.get(x)!) {
+        left.unshift(x);
+        if (x === a) break;
+      }
+      for (let x = meet; x !== b; ) {
+        x = B.parent.get(x)!;
+        left.push(x);
+      }
+      return left;
+    }
+  }
+  return null;
+}
 
 export class BulkLoader {
   private names = new Dictionary();

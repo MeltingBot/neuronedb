@@ -80,6 +80,9 @@ export class BulkLoad {
   }
 }
 
+/** Libérations en cours des verrous d'onglet de ce contexte, par nom de base. */
+const RELEASING = new Map<string, Promise<unknown>>();
+
 export class NeuroneDB {
   private closed = false;
 
@@ -98,18 +101,31 @@ export class NeuroneDB {
   private static async lockTab(name: string): Promise<() => void> {
     const locks = (globalThis.navigator as Navigator | undefined)?.locks;
     if (locks === undefined) return () => {};
+    // Le même onglet vient de fermer la base : la libération du verrou est asynchrone (Firefox ne l'a
+    // pas toujours traitée quand la réouverture arrive) ; on l'attend, sans attendre un autre onglet.
+    await RELEASING.get(name);
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
+    let done!: Promise<unknown>;
     const granted = await new Promise<boolean>((resolve, reject) => {
-      locks
-        .request(`neuronedb:${name}`, { ifAvailable: true }, (lock) => {
-          resolve(lock !== null);
-          return lock === null ? undefined : held;
-        })
-        .catch(reject);
+      done = locks.request(`neuronedb:${name}`, { ifAvailable: true }, (lock) => {
+        resolve(lock !== null);
+        return lock === null ? undefined : held;
+      });
+      done.catch(reject);
     });
     if (!granted) throw new NeuroneDBError('BUSY', `Base ${name} déjà ouverte dans un autre onglet`);
-    return release;
+    return () => {
+      const settled = done.then(
+        () => undefined,
+        () => undefined,
+      );
+      RELEASING.set(name, settled);
+      void settled.then(() => {
+        if (RELEASING.get(name) === settled) RELEASING.delete(name);
+      });
+      release();
+    };
   }
 
   /** Ouvre (ou crée) une base. Lève une NeuroneDBError typée (WRONG_KEY, BUSY, CORRUPT, FORMAT, INVALID). */
@@ -263,6 +279,14 @@ export class NeuroneDB {
   /** Documents de ces ids, dans le même ordre (null pour un id absent). */
   getMany(collection: string, ids: string[]): Promise<(Doc | null)[]> {
     return this.call({ op: 'getMany', collection, ids });
+  }
+
+  /**
+   * Plus court chemin de `a` à `b` en au plus `maxDepth` sauts (4 par défaut) dans la fenêtre : les
+   * nœuds du chemin, extrémités comprises, ou null.
+   */
+  path(collection: string, a: string, b: string, opts: { maxDepth?: number; window?: TimeWindow } = {}): Promise<string[] | null> {
+    return this.call({ op: 'path', collection, a, b, ...opts });
   }
 
   /** Nœuds atteints en au plus `depth` sauts (sans le nœud de départ), par ordre de découverte. */

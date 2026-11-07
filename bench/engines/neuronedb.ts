@@ -4,7 +4,7 @@
 
 import type { CallRecord } from '../../generator/types';
 import { DEFAULT_EDGE_FIELDS, NeuroneDB, type BulkLoad, type EngineStats } from '../../src/index';
-import { type EngineInfo, type GraphEngine, type Kind, type RecordOf, type Window } from './types';
+import { type EngineInfo, type GraphEngine, type GraphKernel, type Kind, type RecordOf, type Window } from './types';
 
 const NAME = 'bench';
 
@@ -22,6 +22,16 @@ export class NeuroneDBEngine implements GraphEngine {
   readonly name: 'neuronedb' | 'neuronedb-key';
   readonly kinds = ['calls'] as const;
   readonly verifyWrongKey?: () => Promise<void>;
+  /** Noyau : parcours du moteur (path, neighbors) sur ses ids denses, sans repasser par les noms à chaque saut. */
+  readonly kernel: GraphKernel = {
+    neighborhood: async (s, d, w) => new Set(await this.need().neighbors('calls', s, { depth: d, window: w })),
+    commonNeighbors: async (a, b, w) => {
+      const [na, nb] = [await this.need().adjacent('calls', [a], { window: w }), await this.need().adjacent('calls', [b], { window: w })];
+      const sb = new Set(nb.map(([, v]) => v));
+      return na.map(([, v]) => v).filter((v) => sb.has(v));
+    },
+    shortestPath: (a, b, max, w) => this.need().path('calls', a, b, { maxDepth: max, window: w }),
+  };
   private db: NeuroneDB | null = null;
   private loader: BulkLoad | null = null;
   private notes: Record<string, unknown> = {};
