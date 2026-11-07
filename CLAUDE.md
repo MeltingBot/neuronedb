@@ -66,6 +66,7 @@ await db.get('calls', id); await db.getMany('calls', ids);
 await db.flush();                                   // sinon automatique au-delà de deltaMaxRows (50 000)
 await db.compact('calls');                          // un seul segment ; automatique au-delà de maxSegments (8)
 await db.ensureIndex('fiches', 'pays');             // index de champ (chemin pointé), requis par find
+await db.ensureIndex('fiches', 'nom', { fold: true }); // textes sans accents ni majuscules (« Émilie » = « emilie »)
 await db.find('fiches', { where: { pays: 'FR' }, limit, after });   // ou { date: { gte, lt } } ; rend { docs, next }
 await db.adjacent('calls', ids, { window });        // collection d'arêtes : paires (nœud, voisin)
 await db.neighbors('calls', id, { depth, window, limit });

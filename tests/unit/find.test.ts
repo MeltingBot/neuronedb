@@ -163,6 +163,49 @@ describe('find', () => {
     db.close();
   });
 
+  it("index replié (fold) : égalité et ordre sans accents ni majuscules, à travers chargement, delta, compaction et réouverture", async () => {
+    const dir = new MemoryDir();
+    const opts: EngineOptions = { key: KEY, bulkChunkDocs: 3, delta: { sqlite3, vfs, filename: freshFile() } };
+    let db = await Engine.open(dir, opts);
+    await db.ensureCollection('personnes');
+    await db.ensureIndex('personnes', 'nom', { fold: true });
+    await db.ensureIndex('personnes', 'brut');
+    const l = await db.bulkLoad('personnes');
+    const gens = [
+      { id: 'p1', nom: 'Zoé', brut: 'Zoé' },
+      { id: 'p2', nom: 'Émilie', brut: 'Émilie' },
+      { id: 'p3', nom: 'emilie', brut: 'emilie' },
+      { id: 'p4', nom: 'DUPONT', brut: 'DUPONT' },
+      { id: 'p5', nom: 'Dupont', brut: 'Dupont' },
+      { id: 'p6', nom: 'Ålesund', brut: 'Ålesund' },
+    ];
+    await l.add(gens);
+    await l.commit(); // deux lots, compactés
+    await db.putMany('personnes', [{ id: 'p7', nom: 'dupont', brut: 'dupont' }]);
+    const all = async (where: Record<string, Condition>) => (await db.find('personnes', { where })).docs.map((d) => d.id);
+    const check = async () => {
+      expect(await all({ nom: 'dupont' })).toEqual(['p4', 'p5', 'p7']);
+      expect(await all({ nom: 'DUPONT' })).toEqual(['p4', 'p5', 'p7']);
+      expect(await all({ nom: 'EMILIE' })).toEqual(['p2', 'p3']);
+      // Ordre alphabétique : alesund, dupont ×3, emilie ×2, zoe.
+      expect(await all({ nom: { gte: '' } })).toEqual(['p6', 'p4', 'p5', 'p7', 'p2', 'p3', 'p1']);
+      expect(await all({ nom: { gte: 'd', lt: 'f' } })).toEqual(['p4', 'p5', 'p7', 'p2', 'p3']);
+      // Index brut : comparaison stricte, inchangée.
+      expect(await all({ brut: 'dupont' })).toEqual(['p7']);
+    };
+    await check();
+    await db.flush();
+    await db.compact('personnes');
+    await check();
+    db.close();
+    db = await Engine.open(dir, opts);
+    await check();
+    await db.ensureIndex('personnes', 'nom', { fold: true }); // sans effet
+    await expect(db.ensureIndex('personnes', 'nom')).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(db.ensureIndex('personnes', 'brut', { fold: true })).rejects.toMatchObject({ code: 'INVALID' });
+    db.close();
+  });
+
   it('index conservé à la réouverture (fichiers annexes hors de la purge) ; erreurs', async () => {
     const dir = new MemoryDir();
     const opts: EngineOptions = { key: KEY, delta: { sqlite3, vfs, filename: freshFile() } };

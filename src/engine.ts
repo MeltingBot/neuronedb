@@ -16,7 +16,7 @@ import { BlockCache, type CacheStats } from './storage/cache';
 import { FileBusyError, type Dir } from './storage/fs';
 import { Manifest } from './storage/manifest';
 import { FILE_ROLES, NAME_CACHE_ENTRIES, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
-import { idOfKey, keysOf, matches, parsePath, rangeOf, type Condition } from './indexes/fields';
+import { foldCondition, idOfKey, keysOf, matches, parsePath, rangeOf, type Condition } from './indexes/fields';
 import { mergeSegments } from './storage/compact';
 import { BloomFilter } from './storage/bloom';
 import { Dictionary } from './storage/columns';
@@ -101,6 +101,8 @@ interface CollectionMeta {
   edges: EdgeFields | null;
   /** Chemins indexés par `ensureIndex`. */
   indexes: string[];
+  /** Parmi eux, ceux dont les textes sont repliés (sans accents ni majuscules). */
+  folded?: string[];
   /** Segments, du plus ancien au plus récent. */
   segments: SegmentMeta[];
 }
@@ -152,6 +154,9 @@ const MAX_COPY_ENTRIES = 1 << 20;
 function checkWindow(w: TimeWindow): void {
   if (!Array.isArray(w) || w.length !== 2 || !(w[0] <= w[1])) throw new NeuroneDBError('INVALID', 'Fenêtre de temps invalide : [début, fin] attendu, début ≤ fin');
 }
+
+/** Vrai si l'index de ce chemin replie les textes. */
+const isFolded = (m: CollectionMeta, path: string) => m.folded?.includes(path) === true;
 
 function checkCollection(name: string): void {
   if (typeof name !== 'string' || name === '') throw new NeuroneDBError('INVALID', 'Nom de collection invalide');
@@ -502,7 +507,7 @@ export class Engine {
       throw new NeuroneDBError('INVALID', `Collection déjà chargée : ${collection} (les écritures suivantes passent par putMany)`);
     }
     this.loading.add(collection);
-    return new BulkLoader(this, collection, c.edges, c.meta.indexes, this.bulkChunkDocs);
+    return new BulkLoader(this, collection, c.edges, c.meta.indexes.map((path) => ({ path, fold: isFolded(c.meta, path) })), this.bulkChunkDocs);
   }
 
   /** @internal Écrit (sans le publier) un segment d'un chargement en masse, et l'ouvre. */
@@ -659,7 +664,7 @@ export class Engine {
       const bodies: string[] = [];
       const keys = new Map(c.meta.indexes.map((path) => [path, [] as string[]]));
       for (const doc of [...c.docs.values()].sort((a, b) => (a.id < b.id ? -1 : 1))) {
-        for (const [path, list] of keys) for (const k of keysOf(doc, parsePath(path))) list.push(k);
+        for (const [path, list] of keys) for (const k of keysOf(doc, parsePath(path), isFolded(c.meta, path))) list.push(k);
         if (c.edges !== null) {
           const e = edgeOf(doc, c.edges);
           edges.push(dict.intern(e.from), dict.intern(e.to), e.at);
@@ -964,7 +969,7 @@ export class Engine {
   }
 
   /** Clés d'index de tous les documents d'un segment (versions masquées comprises : elles sont écartées à la lecture). */
-  private async segmentKeys(c: Collection, seg: Segment, parts: readonly string[]): Promise<string[]> {
+  private async segmentKeys(c: Collection, seg: Segment, parts: readonly string[], fold: boolean): Promise<string[]> {
     const out: string[] = [];
     const STEP = 4096;
     for (let a = 0; a < seg.meta.docs; a += STEP) {
@@ -979,7 +984,7 @@ export class Engine {
         edges = ends.map((e, j) => ({ from: names[2 * j]!, to: names[2 * j + 1]!, at: e.at }));
       }
       ids.forEach((id, i) => {
-        for (const k of keysOf(rebuild(id, bodies[i]!, c.edges, edges[i]!), parts)) out.push(k);
+        for (const k of keysOf(rebuild(id, bodies[i]!, c.edges, edges[i]!), parts, fold)) out.push(k);
       });
     }
     return out;
@@ -989,17 +994,22 @@ export class Engine {
    * Déclare un index sur un champ (chemin pointé, `a.b`) : écrit un index annexe pour chaque segment
    * existant, puis pour chaque nouveau segment. Sans effet s'il existe déjà. Sur un gros segment,
    * l'index est construit en mémoire (comme un chargement en masse) ; indexer les extrémités d'une
-   * collection d'arêtes relit tous ses identifiants.
+   * collection d'arêtes relit tous ses identifiants. `fold` : les textes sont rangés et cherchés sans
+   * accents ni majuscules (« Émilie » avec « emilie », avant « Zoé ») ; il se fixe à la déclaration.
    */
-  async ensureIndex(collection: string, path: string): Promise<void> {
+  async ensureIndex(collection: string, path: string, opts: { fold?: boolean } = {}): Promise<void> {
     const c = this.existing(collection);
     const parts = parsePath(path);
+    const fold = opts.fold === true;
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
-    if (c.meta.indexes.includes(path)) return;
+    if (c.meta.indexes.includes(path)) {
+      if (isFolded(c.meta, path) !== fold) throw new NeuroneDBError('INVALID', `Index ${path} déjà déclaré ${fold ? 'sans' : 'avec'} fold`);
+      return;
+    }
     const files: IndexFiles[] = [];
-    for (const seg of c.segments) files.push(await writeSortedIndex(this.dir, this.manifest.ring, this.body.blockBytes, (await this.segmentKeys(c, seg, parts)).sort()));
+    for (const seg of c.segments) files.push(await writeSortedIndex(this.dir, this.manifest.ring, this.body.blockBytes, (await this.segmentKeys(c, seg, parts, fold)).sort()));
     const segments = c.segments.map((seg, i) => ({ ...seg.meta, indexes: { ...(seg.meta.indexes ?? {}), [path]: files[i]! } }));
-    const meta: CollectionMeta = { ...c.meta, indexes: [...c.meta.indexes, path], segments };
+    const meta: CollectionMeta = { ...c.meta, indexes: [...c.meta.indexes, path], folded: fold ? [...(c.meta.folded ?? []), path] : c.meta.folded, segments };
     await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: meta } });
     c.meta = meta;
     for (let i = 0; i < c.segments.length; i++) {
@@ -1026,8 +1036,9 @@ export class Engine {
     if (!c.meta.indexes.includes(path)) throw new NeuroneDBError('INVALID', `find : champ non indexé ${path} (ensureIndex d'abord)`);
     const limit = q.limit ?? 100;
     if (!Number.isInteger(limit) || limit < 1 || limit > 10_000) throw new NeuroneDBError('INVALID', 'find : limit entre 1 et 10 000');
+    const fold = isFolded(c.meta, path);
     const cond = q.where[path]!;
-    let { lo, hi } = rangeOf(cond);
+    let { lo, hi } = rangeOf(fold ? foldCondition(cond) : cond);
     if (q.after !== undefined && q.after !== null) {
       if (typeof q.after !== 'string') throw new NeuroneDBError('INVALID', 'find : curseur invalide');
       const next = q.after + '\u0000';
@@ -1059,12 +1070,12 @@ export class Engine {
         if (done) break;
       }
     }
-    for (const doc of c.docs.values()) for (const k of keysOf(doc, parts)) if (k >= lo && k < hi) keys.push(k);
+    for (const doc of c.docs.values()) for (const k of keysOf(doc, parts, fold)) if (k >= lo && k < hi) keys.push(k);
     keys.sort();
     const page = keys.slice(0, limit);
     const ids = [...new Set(page.map(idOfKey))];
     const got = await this.getMany(collection, ids);
-    const docs = got.filter((d): d is Doc => d !== null && matches(d, parts, cond));
+    const docs = got.filter((d): d is Doc => d !== null && matches(d, parts, cond, fold));
     return { docs, next: page.length === limit && keys.length >= limit ? page[page.length - 1]! : null };
   }
 
@@ -1139,10 +1150,10 @@ export class BulkLoader {
     private readonly engine: Engine,
     readonly collection: string,
     private readonly fields: EdgeFields | null,
-    private readonly indexes: readonly string[],
+    private readonly indexes: readonly { path: string; fold: boolean }[],
     private readonly chunkDocs: number,
   ) {
-    this.keys = new Map(indexes.map((p) => [p, []]));
+    this.keys = new Map(indexes.map((i) => [i.path, []]));
   }
 
   /** Ajoute un lot de documents ; un lot invalide est refusé en entier. Un segment est écrit tous les `bulkChunkDocs` documents. */
@@ -1156,7 +1167,7 @@ export class BulkLoader {
       }
       this.ids.push(d.id);
       this.bodies.push(segmentBody(d, this.fields));
-      for (const [path, list] of this.keys) for (const k of keysOf(d, parsePath(path))) list.push(k);
+      for (const i of this.indexes) for (const k of keysOf(d, parsePath(i.path), i.fold)) this.keys.get(i.path)!.push(k);
       this.total++;
       if (this.ids.length >= this.chunkDocs) await this.spill();
     }
@@ -1190,7 +1201,7 @@ export class BulkLoader {
     this.edges = new EdgeBuffer();
     this.ids = [];
     this.bodies = [];
-    this.keys = new Map(this.indexes.map((p) => [p, []]));
+    this.keys = new Map(this.indexes.map((i) => [i.path, []]));
   }
 
   /**

@@ -156,9 +156,11 @@ export class NeuroneDB {
   /**
    * Déclare un index sur un champ (chemin pointé `a.b` ; un tableau est indexé élément par élément).
    * Construit l'index des segments existants : sur une grosse collection, c'est une opération longue.
+   * `fold` : textes rangés et cherchés sans accents ni majuscules (« Émilie » avec « emilie », avant
+   * « Zoé ») ; se fixe à la déclaration.
    */
-  ensureIndex(collection: string, path: string): Promise<void> {
-    return this.call({ op: 'ensureIndex', collection, path });
+  ensureIndex(collection: string, path: string, opts: { fold?: boolean } = {}): Promise<void> {
+    return this.call({ op: 'ensureIndex', collection, path, fold: opts.fold });
   }
 
   /**

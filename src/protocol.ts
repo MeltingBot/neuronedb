@@ -29,7 +29,7 @@ export type Request =
   | { op: 'deleteMany'; collection: string; ids: string[] }
   | { op: 'flush' }
   | { op: 'compact'; collection: string }
-  | { op: 'ensureIndex'; collection: string; path: string }
+  | { op: 'ensureIndex'; collection: string; path: string; fold?: boolean }
   | { op: 'find'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
   | { op: 'stats' }
