@@ -82,6 +82,7 @@ await db.path('calls', a, b, { maxDepth, window });  // plus court chemin (nœud
 await db.scan('fiches', { limit, after });          // parcours complet sans index, ordre des ids ; { docs, next }
 for await (const docs of db.exportCollection('fiches', { batch })) {} // export en flux (lots), pour un ZIP
 await db.collections();                             // [{ name, edges, indexes }] : de quoi recréer les collections
+const stop = await db.subscribe({ op: 'inBox', collection, name, rect }, (r) => {}, (err) => {}); // initial, puis à chaque changement (par lot)
 await db.stats();                                   // cache, résident, collections, delta
 await db.close();
 ```
@@ -104,7 +105,6 @@ db.inWindow(range, opts);
 db.coPresence(id, { radius, window });
 db.histogram(id, { bucket });
 db.similar(text | vector, { within });
-db.subscribe(query, cb);   // renvoie une fonction de désabonnement
 await db.close();
 ```
 

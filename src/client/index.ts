@@ -1,12 +1,12 @@
 // Client du thread principal : proxy RPC vers le Worker de la base. Rien n'est chargé à l'import ;
 // le Worker est créé à `open()` et terminé à `close()`.
 
-import type { CollectionInfo, Doc, EdgeFields, EngineStats, TimeWindow, WriteOp } from '../engine';
+import type { CollectionInfo, Doc, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
 import type { Condition } from '../indexes/fields';
 import type { Rect } from '../storage/points';
 import { unpackAdjacent, type PackedAdjacent } from '../shared';
 import { fromShape, NeuroneDBError } from '../errors';
-import type { Reply, Request } from '../protocol';
+import type { LiveEvent, Reply, Request } from '../protocol';
 
 export interface OpenOptions {
   /** Nom de la base (lettres, chiffres, « . », « _ », « - ») : un répertoire OPFS par base. */
@@ -36,9 +36,26 @@ export interface OpenOptions {
 class Rpc {
   private next = 1;
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  /** Abonnements ouverts : rappels de l'hôte, par id d'abonnement. */
+  readonly live = new Map<number, { onResult: (r: unknown) => void; onError?: (e: NeuroneDBError) => void }>();
 
   constructor(readonly worker: Worker) {
-    worker.onmessage = (ev: MessageEvent<Reply>) => {
+    worker.onmessage = (ev: MessageEvent<Reply | LiveEvent>) => {
+      if ('live' in ev.data) {
+        const e = ev.data;
+        const s = this.live.get(e.live);
+        if (s === undefined) return; // désabonné entre-temps
+        // Une exception du rappel de l'hôte ne casse pas le canal : elle est relancée hors du traitement.
+        try {
+          if ('result' in e) s.onResult(e.result);
+          else s.onError?.(fromShape(e.error));
+        } catch (err) {
+          queueMicrotask(() => {
+            throw err;
+          });
+        }
+        return;
+      }
       const m = ev.data;
       const p = this.pending.get(m.id);
       if (p === undefined) return;
@@ -63,6 +80,7 @@ class Rpc {
   failAll(err: Error): void {
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
+    this.live.clear();
   }
 }
 
@@ -90,6 +108,7 @@ export class BulkLoad {
 const RELEASING = new Map<string, Promise<unknown>>();
 
 export class NeuroneDB {
+  private nextLive = 1;
   private closed = false;
 
   private constructor(
@@ -204,6 +223,32 @@ export class NeuroneDB {
   /** Paires (nœud demandé, voisin) des arêtes de la fenêtre, dans les deux sens, chaque voisin une fois par nœud. */
   async adjacent(collection: string, ids: string[], opts: { window?: TimeWindow } = {}): Promise<[string, string][]> {
     return unpackAdjacent(ids, await this.call<PackedAdjacent>({ op: 'adjacent', collection, ids, window: opts.window }));
+  }
+
+  /**
+   * Suit une requête de lecture (get, getMany, find, scan, inBox, inWindow, search, neighbors, path) :
+   * `onResult` reçoit tout de suite le résultat initial, puis le nouveau résultat chaque fois qu'il
+   * change. La réévaluation se fait quand le moteur n'a plus de requête en attente : plusieurs écritures
+   * rapprochées donnent une seule notification. `onError` reçoit une erreur de réévaluation (CORRUPT…).
+   * Une requête invalide est refusée tout de suite (INVALID). Rend la fonction de désabonnement.
+   *
+   *   const stop = await db.subscribe({ op: 'inBox', collection: 'elements', name: 'canevas', rect }, (r) => store.set(r));
+   */
+  async subscribe<T = unknown>(query: LiveQuery, onResult: (result: T) => void, onError?: (err: NeuroneDBError) => void): Promise<() => Promise<void>> {
+    const sub = this.nextLive++;
+    this.rpc.live.set(sub, { onResult: onResult as (r: unknown) => void, onError });
+    let initial: T;
+    try {
+      initial = await this.call<T>({ op: 'subscribe', sub, query });
+    } catch (err) {
+      this.rpc.live.delete(sub);
+      throw err;
+    }
+    onResult(initial);
+    return async () => {
+      if (!this.rpc.live.delete(sub) || this.closed) return;
+      await this.call({ op: 'unsubscribe', sub });
+    };
   }
 
   /**

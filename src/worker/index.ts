@@ -4,7 +4,7 @@
 
 import { BulkLoader, Engine } from '../engine';
 import { NeuroneDBError, toShape } from '../errors';
-import type { Reply, Request } from '../protocol';
+import type { LiveEvent, Reply, Request } from '../protocol';
 import { copyBase } from '../storage/copy';
 import { OpfsDir } from '../storage/fs';
 
@@ -12,6 +12,8 @@ const scope = self as unknown as DedicatedWorkerGlobalScope;
 const NAME = /^[A-Za-z0-9._-]{1,128}$/;
 
 let engine: Engine | null = null;
+/** Abonnements : id choisi par le client → id du moteur. */
+const subs = new Map<number, number>();
 const loaders = new Map<number, BulkLoader>();
 let nextLoader = 1;
 
@@ -79,6 +81,23 @@ async function handle(req: Request): Promise<unknown> {
       return need().get(req.collection, req.id);
     case 'getMany':
       return need().getMany(req.collection, req.ids);
+    case 'subscribe': {
+      const e = need();
+      if (subs.has(req.sub)) throw new NeuroneDBError('INVALID', 'Abonnement déjà ouvert');
+      const live = req.sub;
+      const { id, result } = await e.subscribe(req.query, (u) => {
+        const msg: LiveEvent = 'result' in u ? { live, result: u.result } : { live, error: toShape(u.error) };
+        scope.postMessage(msg);
+      });
+      subs.set(live, id);
+      return result;
+    }
+    case 'unsubscribe': {
+      const id = subs.get(req.sub);
+      if (id !== undefined) engine?.unsubscribe(id);
+      subs.delete(req.sub);
+      return null;
+    }
     case 'writeMany':
       return need().writeMany(req.ops);
     case 'putMany':
@@ -120,14 +139,18 @@ async function handle(req: Request): Promise<unknown> {
       loaders.clear();
       engine?.close();
       engine = null;
+      subs.clear();
       return null;
   }
 }
 
-// Les requêtes sont traitées une à une, dans l'ordre d'arrivée.
+// Les requêtes sont traitées une à une, dans l'ordre d'arrivée. Quand il n'en reste plus en attente,
+// les abonnements des collections modifiées sont réévalués : une notification par lot d'écritures.
 let queue: Promise<void> = Promise.resolve();
+let waiting = 0;
 scope.onmessage = (ev: MessageEvent<{ id: number; req: Request }>) => {
   const { id, req } = ev.data;
+  waiting++;
   queue = queue.then(async () => {
     let reply: Reply;
     try {
@@ -136,5 +159,7 @@ scope.onmessage = (ev: MessageEvent<{ id: number; req: Request }>) => {
       reply = { id, ok: false, error: toShape(err) };
     }
     scope.postMessage(reply);
+    waiting--;
+    if (waiting === 0 && engine?.stale) await engine.refresh().catch(() => {}); // erreurs : envoyées à chaque abonné
   });
 };

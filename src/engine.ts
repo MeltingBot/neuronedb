@@ -111,6 +111,21 @@ export interface CollectionInfo {
   indexes: IndexSpec[];
 }
 
+/** Requête suivie par `subscribe` : une lecture du moteur, avec ses paramètres. */
+export type LiveQuery =
+  | { op: 'get'; collection: string; id: string }
+  | { op: 'getMany'; collection: string; ids: string[] }
+  | { op: 'find'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
+  | { op: 'scan'; collection: string; limit?: number; after?: string | null }
+  | { op: 'inBox'; collection: string; name: string; rect: Rect; limit?: number }
+  | { op: 'inWindow'; collection: string; name: string; window: TimeWindow; limit?: number; after?: string | null }
+  | { op: 'search'; collection: string; name: string; text: string; limit?: number; after?: string | null; prefix?: boolean }
+  | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
+  | { op: 'path'; collection: string; from: string; to: string; maxDepth?: number; window?: TimeWindow };
+
+/** Ce que reçoit un abonné : le nouveau résultat, ou l'erreur de sa réévaluation. */
+export type LiveUpdate = { result: unknown } | { error: unknown };
+
 /** Une entrée de `writeMany` : écritures et suppressions d'une collection. */
 export interface WriteOp {
   collection: string;
@@ -357,6 +372,14 @@ export class Engine {
   private stampValue = 0;
   private loading = new Set<string>();
   private closed = false;
+  /** Abonnements : requête, empreinte du dernier résultat envoyé et ses ids (null : inconnus), rappel. */
+  private readonly subs = new Map<number, { q: LiveQuery; last: string; ids: Set<string> | null; next: string | null; cb: (u: LiveUpdate) => void }>();
+  private nextSub = 1;
+  /**
+   * Changements depuis la dernière réévaluation des abonnements, par collection : ids touchés, nouvelles
+   * versions écrites ; `all` : tout peut avoir changé (chargement en masse).
+   */
+  private readonly dirty = new Map<string, { ids: Set<string>; docs: Doc[]; all: boolean }>();
   /** Fichiers des segments d'un chargement en masse écrits mais pas encore publiés : épargnés par la purge. */
   private readonly unpublished = new Set<string>();
 
@@ -595,6 +618,7 @@ export class Engine {
       await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: cm } });
       c.meta = cm;
       c.segments.push(...segs);
+      this.touch(collection);
       for (const s of segs) for (const f of Engine.segmentFiles(s.meta)) this.unpublished.delete(f);
     } finally {
       this.loading.delete(collection);
@@ -700,7 +724,7 @@ export class Engine {
     const puts: DeltaDoc[] = [];
     const deletes: { coll: string; id: string }[] = [];
     const masks: DeltaMask[] = [];
-    const plan: { c: Collection; masks: DeltaMask[]; drops: string[]; docs: Doc[] }[] = [];
+    const plan: { name: string; c: Collection; masks: DeltaMask[]; drops: string[]; docs: Doc[] }[] = [];
     for (const [name, f] of finals) {
       const c = this.colls.get(name);
       if (c === undefined) continue; // suppressions seules dans une collection inconnue
@@ -721,7 +745,7 @@ export class Engine {
         }
       }
       masks.push(...m);
-      plan.push({ c, masks: m, drops, docs });
+      plan.push({ name, c, masks: m, drops, docs });
     }
     if (puts.length === 0 && deletes.length === 0 && masks.length === 0) return;
     await journal.append({ puts, deletes, masks }); // QUOTA ici : rien n'est écrit (trame coupée)
@@ -730,6 +754,7 @@ export class Engine {
       this.mirrorMasks(p.c, p.masks);
       for (const id of p.drops) p.c.dropDoc(id);
       for (const d of p.docs) p.c.putDoc(d);
+      if (p.drops.length > 0 || p.docs.length > 0 || p.masks.length > 0) this.touch(p.name, [...p.drops, ...p.masks.map((m) => m.id), ...p.docs.map((d) => d.id)], p.docs);
     }
     try {
       await this.flushIfFull();
@@ -1658,10 +1683,198 @@ export class Engine {
     this.journal = null;
   }
 
+  // ---------- abonnements ----------
+
+  /** Exécute une requête suivie. */
+  private run(q: LiveQuery): Promise<unknown> {
+    if (typeof q !== 'object' || q === null) return Promise.reject(new NeuroneDBError('INVALID', 'Requête invalide'));
+    switch (q.op) {
+      case 'get':
+        return this.get(q.collection, q.id);
+      case 'getMany':
+        return this.getMany(q.collection, q.ids);
+      case 'find':
+        return this.find(q.collection, { where: q.where, limit: q.limit, after: q.after });
+      case 'scan':
+        return this.scan(q.collection, { limit: q.limit, after: q.after });
+      case 'inBox':
+        return this.inBox(q.collection, q.name, q.rect, { limit: q.limit });
+      case 'inWindow':
+        return this.inWindow(q.collection, q.name, q.window, { limit: q.limit, after: q.after });
+      case 'search':
+        return this.search(q.collection, q.name, q.text, { limit: q.limit, after: q.after, prefix: q.prefix });
+      case 'neighbors':
+        return this.neighbors(q.collection, q.id, { depth: q.depth, window: q.window, limit: q.limit });
+      case 'path':
+        return this.path(q.collection, q.from, q.to, { maxDepth: q.maxDepth, window: q.window });
+      default:
+        return Promise.reject(new NeuroneDBError('INVALID', `Requête inconnue : ${String((q as { op?: unknown }).op)}`));
+    }
+  }
+
+  /**
+   * Suit une requête : rend son résultat initial (une requête invalide est refusée tout de suite), puis
+   * `cb` reçoit le nouveau résultat chaque fois qu'il change, après des écritures dans sa collection
+   * (réévaluée par `refresh`, une fois par lot d'écritures). Rend aussi l'id de l'abonnement.
+   */
+  async subscribe(q: LiveQuery, cb: (u: LiveUpdate) => void): Promise<{ id: number; result: unknown }> {
+    this.check();
+    const result = await this.run(q);
+    const id = this.nextSub++;
+    this.subs.set(id, { q, last: JSON.stringify(result), ...Engine.resultIds(result), cb });
+    return { id, result };
+  }
+
+  unsubscribe(id: number): void {
+    this.subs.delete(id);
+  }
+
+  /** Nombre d'abonnements en cours. */
+  get subscriptions(): number {
+    return this.subs.size;
+  }
+
+  /** Note un changement (`ids` absent : tout peut avoir changé) pour la prochaine réévaluation. */
+  private touch(collection: string, ids?: readonly string[], docs: readonly Doc[] = []): void {
+    if (this.subs.size === 0) return;
+    let ch = this.dirty.get(collection);
+    if (ch === undefined) this.dirty.set(collection, (ch = { ids: new Set(), docs: [], all: false }));
+    if (ids === undefined) ch.all = true;
+    else {
+      for (const id of ids) ch.ids.add(id);
+      ch.docs.push(...docs);
+    }
+  }
+
+  /** Ids d'un résultat de liste (`docs`), et sa page suivante ; null : résultat sans liste. */
+  private static resultIds(result: unknown): { ids: Set<string> | null; next: string | null } {
+    const r = result as { docs?: { id: string }[]; next?: string | null } | null;
+    if (r === null || typeof r !== 'object' || !Array.isArray(r.docs)) return { ids: null, next: null };
+    return { ids: new Set(r.docs.map((d) => d.id)), next: r.next ?? null };
+  }
+
+  /**
+   * Vrai si le changement peut modifier le résultat de l'abonnement : un id du dernier résultat est
+   * touché (il peut en sortir), ou une nouvelle version satisfait la requête (elle peut y entrer).
+   * Conservateur : un vrai de trop ne coûte qu'une réévaluation, les résultats étant comparés.
+   */
+  private mayAffect(s: { q: LiveQuery; ids: Set<string> | null; next: string | null }, ch: { ids: Set<string>; docs: Doc[]; all: boolean }): boolean {
+    const q = s.q;
+    if (ch.all) return true;
+    switch (q.op) {
+      case 'get':
+        return ch.ids.has(q.id);
+      case 'getMany':
+        return q.ids.some((id) => ch.ids.has(id));
+      case 'neighbors':
+      case 'path':
+        return true;
+    }
+    if (s.ids === null) return true;
+    for (const id of ch.ids) if (s.ids.has(id)) return true;
+    const c = this.colls.get(q.collection);
+    if (c === undefined) return true;
+    let enters: ((d: Doc) => boolean) | null = null;
+    switch (q.op) {
+      case 'find': {
+        const [path] = Object.keys(q.where);
+        const spec = c.meta.indexes.find((x) => x.kind === 'field' && x.path === path);
+        if (path === undefined || spec === undefined || spec.kind !== 'field') return true;
+        const parts = parsePath(path);
+        enters = (d) => matches(d, parts, q.where[path]!, spec.fold);
+        break;
+      }
+      case 'scan': {
+        const after = q.after ?? null;
+        enters = (d) => (after === null || d.id > after) && (s.next === null || d.id <= s.next);
+        break;
+      }
+      case 'inBox': {
+        const spec = c.meta.indexes.find((x) => x.kind === 'point' && x.name === q.name);
+        if (spec === undefined || spec.kind !== 'point') return true;
+        const r = q.rect;
+        enters = (d) => {
+          const p = pointOf(d, spec);
+          return p !== null && p.x >= r.minX && p.x <= r.maxX && p.y >= r.minY && p.y <= r.maxY;
+        };
+        break;
+      }
+      case 'inWindow': {
+        const spec = c.meta.indexes.find((x) => x.kind === 'interval' && x.name === q.name);
+        if (spec === undefined || spec.kind !== 'interval') return true;
+        enters = (d) => {
+          const iv = intervalOf(d, spec);
+          return iv !== null && iv.start <= q.window[1] && iv.end >= q.window[0];
+        };
+        break;
+      }
+      case 'search': {
+        const spec = c.meta.indexes.find((x) => x.kind === 'text' && x.name === q.name);
+        if (spec === undefined || spec.kind !== 'text') return true;
+        const terms = tokenize(q.text);
+        if (terms.length === 0) return false;
+        const last = terms[terms.length - 1]!;
+        const paths = spec.paths.map(parsePath);
+        // Le dernier mot est pris comme un début de mot : ensemble plus large que la recherche, sans risque.
+        enters = (d) => {
+          const words = wordsOf(d, paths);
+          return terms.slice(0, -1).every((t) => words.includes(t)) && words.some((w) => w.startsWith(last));
+        };
+        break;
+      }
+    }
+    return enters === null || ch.docs.some(enters);
+  }
+
+  /** Nombre de réévaluations d'abonnements faites (mesure du coût des abonnements). */
+  reevaluations = 0;
+
+  /** Vrai si des écritures attendent la réévaluation des abonnements. */
+  get stale(): boolean {
+    return this.dirty.size > 0;
+  }
+
+  /** Ce qui reste à réévaluer (tests). */
+  private takeDirty(): Map<string, { ids: Set<string>; docs: Doc[]; all: boolean }> {
+    const d = new Map(this.dirty);
+    this.dirty.clear();
+    return d;
+  }
+
+  /**
+   * Réévalue les abonnements des collections modifiées depuis le dernier appel, et prévient ceux dont
+   * le résultat a changé (comparaison du résultat sérialisé). Le Worker l'appelle quand il n'a plus de
+   * requête en attente : plusieurs écritures rapprochées donnent une seule notification.
+   */
+  async refresh(): Promise<void> {
+    if (this.closed || this.dirty.size === 0) return;
+    const dirty = this.takeDirty();
+    for (const [id, s] of [...this.subs]) {
+      const ch = dirty.get(s.q.collection);
+      if (ch === undefined || !this.subs.has(id)) continue;
+      let update: LiveUpdate | null;
+      try {
+        if (!this.mayAffect(s, ch)) continue;
+        this.reevaluations++;
+        const result = await this.run(s.q);
+        const fp = JSON.stringify(result);
+        update = fp === s.last ? null : { result };
+        s.last = fp;
+        Object.assign(s, Engine.resultIds(result));
+      } catch (error) {
+        update = { error };
+        s.last = '';
+      }
+      if (update !== null) s.cb(update);
+    }
+  }
+
   /** Ferme tous les fichiers (les handles synchrones sont relâchés tout de suite) et efface le cache. */
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.subs.clear();
+    this.dirty.clear();
     this.closeAll();
     this.manifest.ring?.close();
   }

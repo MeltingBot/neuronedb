@@ -50,6 +50,27 @@ try {
     wrong = e.code;
   }
   check(wrong === 'WRONG_KEY', `mauvaise clé : ${wrong}`);
+  // Abonnement : résultat initial, écritures groupées, désabonnement.
+  db = await NeuroneDB.open({ name, key });
+  await db.ensureCollection('suivi');
+  await db.ensureIndex('suivi', 'etat');
+  const seen = [];
+  let wake = () => {};
+  const stop = await db.subscribe({ op: 'find', collection: 'suivi', where: { etat: 'ouvert' } }, (r) => {
+    seen.push(r.docs.map((d) => d.id));
+    wake();
+  });
+  check(seen.length === 1 && seen[0].length === 0, `abonnement initial : ${JSON.stringify(seen)}`);
+  const settled = new Promise((r) => (wake = () => seen[seen.length - 1].length === 3 && r()));
+  await Promise.all([1, 2, 3].map((i) => db.putMany('suivi', [{ id: `s${i}`, etat: 'ouvert' }])));
+  await Promise.race([settled, new Promise((_, no) => setTimeout(() => no(new Error(`abonnement : ${JSON.stringify(seen)}`)), 5000))]);
+  check(seen.length <= 4 && JSON.stringify(seen[seen.length - 1]) === '["s1","s2","s3"]', `abonnement : ${JSON.stringify(seen)}`);
+  await stop();
+  const count = seen.length;
+  await db.putMany('suivi', [{ id: 's4', etat: 'ouvert' }]);
+  await db.find('suivi', { where: { etat: 'ouvert' } }); // laisse passer une éventuelle notification
+  check(seen.length === count, 'désabonné : plus de notification');
+  await db.close();
   // Export en flux et déclarations.
   db = await NeuroneDB.open({ name, key });
   const exported = [];

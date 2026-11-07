@@ -1,6 +1,6 @@
 // Messages entre le client (thread principal) et le Worker.
 
-import type { Doc, EdgeFields, TimeWindow, WriteOp } from './engine';
+import type { Doc, EdgeFields, LiveQuery, TimeWindow, WriteOp } from './engine';
 import type { Condition } from './indexes/fields';
 import type { Rect } from './storage/points';
 import type { ErrorShape } from './errors';
@@ -30,6 +30,8 @@ export type Request =
   | { op: 'getMany'; collection: string; ids: string[] }
   | { op: 'putMany'; collection: string; docs: Doc[] }
   | { op: 'writeMany'; ops: WriteOp[] }
+  | { op: 'subscribe'; sub: number; query: LiveQuery }
+  | { op: 'unsubscribe'; sub: number }
   | { op: 'deleteMany'; collection: string; ids: string[] }
   | { op: 'flush' }
   | { op: 'compact'; collection: string }
@@ -49,3 +51,6 @@ export type Request =
   | { op: 'close' };
 
 export type Reply = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: ErrorShape };
+
+/** Message du Worker sans requête : nouveau résultat (ou erreur) d'un abonnement. */
+export type LiveEvent = { live: number; result: unknown } | { live: number; error: ErrorShape };
