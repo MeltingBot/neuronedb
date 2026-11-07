@@ -307,6 +307,18 @@ describe('Engine', () => {
     }
   });
 
+  it('cache alloué au fur et à mesure : une petite base ne réserve pas tout le budget', async () => {
+    const db = await Engine.open(new MemoryDir(), { key: KEY }); // budget par défaut : 64 Mio
+    const l = await db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS });
+    await l.add(edges.slice(0, 2000));
+    await l.commit();
+    await db.adjacent('c', ['hub', 'n1', 'n2']);
+    const st = db.stats();
+    expect(st.cacheBudgetBytes).toBe(64 * 2 ** 20);
+    expect(st.cacheAllocatedBytes).toBeLessThan(4 * 2 ** 20);
+    db.close();
+  });
+
   it('erreurs typées', async () => {
     const db = await Engine.open(new MemoryDir());
     await expect(db.bulkLoad('')).rejects.toBeInstanceOf(NeuroneDBError);

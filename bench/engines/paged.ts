@@ -13,7 +13,7 @@
 // Clés numériques (id de fichier × 2^20 + bloc) et marquage par époque : pas de chaîne ni d'ensemble
 // alloués par ligne demandée.
 
-import { blockAad, blockRange, DEFAULT_BLOCK_BYTES, sealedLayout, type SealedLayout } from '../../src/crypto/blocks';
+import { blockAad, blockRange, PROTOTYPE_BLOCK_BYTES, sealedLayout, type SealedLayout } from '../../src/crypto/blocks';
 import type { BlockCipher } from '../../src/crypto/cipher';
 
 const KEY_SPAN = 1 << 20;
@@ -90,7 +90,7 @@ export class PagedStore {
     private readonly dir: FileSystemDirectoryHandle,
     private readonly cipher: BlockCipher | null,
     readonly budgetBytes: number,
-    readonly blockBytes = DEFAULT_BLOCK_BYTES,
+    readonly blockBytes = PROTOTYPE_BLOCK_BYTES,
   ) {}
 
   get maxBlocks(): number {

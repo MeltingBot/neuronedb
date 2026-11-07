@@ -9,6 +9,7 @@
 // masques. Lecture = union des segments, moins les masques, plus le miroir du delta.
 
 import { EdgeBuffer } from './indexes/adjacency/csr';
+import { DEFAULT_BLOCK_BYTES } from './crypto/blocks';
 import { Journal, type DeltaDoc, type DeltaMask } from './delta/journal';
 import { NeuroneDBError } from './errors';
 import { BlockCache, type CacheStats } from './storage/cache';
@@ -83,7 +84,7 @@ export interface EngineOptions {
 }
 
 export const DEFAULT_CACHE_BYTES = 64 * 2 ** 20;
-export const DEFAULT_SEGMENT_BLOCK_BYTES = 64 * 1024;
+export const DEFAULT_SEGMENT_BLOCK_BYTES = DEFAULT_BLOCK_BYTES;
 export const DEFAULT_DELTA_MAX_ROWS = 50_000;
 export const DEFAULT_BULK_CHUNK_DOCS = 500_000;
 export const DEFAULT_MAX_SEGMENTS = 8;
@@ -372,7 +373,7 @@ export class Engine {
     } else {
       ({ manifest, body } = found);
       const ok = Number.isInteger(body.flushedSeq) && 'journal' in body && typeof body.collections === 'object' && Object.values(body.collections).every((c) => c !== null && 'edges' in c && Array.isArray(c.segments) && Array.isArray(c.indexes) && c.indexes.every((x) => typeof x === 'object' && x !== null && 'kind' in x));
-      if (!ok) throw new NeuroneDBError('FORMAT', "Manifeste d'une version antérieure (delta SQLite, ou d'avant les documents JSON) : base à recréer");
+      if (!ok) throw new NeuroneDBError('FORMAT', "Manifeste d'une version antérieure du format, sans migration : base à recréer");
     }
     const cache = new BlockCache(cacheBytes, body.blockBytes);
     const chunk = opts.bulkChunkDocs ?? DEFAULT_BULK_CHUNK_DOCS;
@@ -1174,24 +1175,14 @@ export class Engine {
     await this.declareIndex(collection, { kind: 'text', name, paths: [...paths] });
   }
 
-  /** Clés d'un index trié dans [lo, hi). */
-  private async readRange(idx: SortedIndex, lo: string, hi: string, visit: (key: string) => void): Promise<void> {
-    let p = await idx.lowerBound(lo);
-    while (p < idx.count) {
-      const part = await idx.read(p, p + 4096);
-      p += part.length;
-      for (const k of part) {
-        if (k >= hi) return;
-        visit(k);
-      }
-    }
-  }
-
   /**
    * Documents qui contiennent tous les mots du texte (index `name`, `ensureTextIndex`), le dernier
-   * pouvant n'être qu'un début de mot (`prefix`, par défaut ; deux lettres au moins). Triés par id,
-   * sans pertinence (BM25 : P3) ; pagination par `after` ← `next` (`limit` 100 par défaut). Le coût suit
-   * le nombre de documents qui contiennent chaque mot : un mot très fréquent coûte cher.
+   * pouvant n'être qu'un début de mot (`prefix`, par défaut ; deux lettres au moins). Sans pertinence
+   * (BM25 : P3). Le mot le plus rare (compté sans lecture) mène la recherche : sa plage de l'index est
+   * lue en flux et chaque document est revérifié sur tous les mots ; la mémoire est bornée par une page,
+   * un mot fréquent coûte du temps de lecture, pas de mémoire. Ordre : par id si le mot qui mène est
+   * entier ; par (mot trouvé, id) si c'est le début de mot, et un document dont deux mots commencent par
+   * ce début peut alors ressortir d'une page à l'autre. Pagination : `after` ← `next` (`limit` 100).
    */
   async search(collection: string, name: string, text: string, q: { limit?: number; after?: string | null; prefix?: boolean } = {}): Promise<{ docs: Doc[]; next: string | null }> {
     const c = this.existing(collection);
@@ -1210,41 +1201,20 @@ export class Engine {
       return exact.every((t) => set.has(t)) && (!prefix || words.some((w) => w.startsWith(last)));
     };
     const key = specKey(spec);
-    const matches = new Set<string>();
+    // Plages candidates, comptées sur tous les segments (deux recherches dichotomiques chacune).
+    const ranges: { lo: string; hi: string; word: (w: string) => boolean; n: number }[] = exact.map((t) => ({ lo: t + '\u0000', hi: t + '\u0001', word: (w: string) => w === t, n: 0 }));
+    if (prefix) ranges.push({ lo: last, hi: last + '\uffff', word: (w: string) => w.startsWith(last), n: 0 });
     for (const seg of c.segments) {
       const idx = seg.indexes.get(key);
       if (!(idx instanceof SortedIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
-      let cand: Set<string> | null = null;
-      const lists: [string, string][] = exact.map((t) => [t + '\u0000', t + '\u0001']);
-      if (prefix) lists.push([last, last + '\uffff']);
-      for (const [lo, hi] of lists) {
-        const ids = new Set<string>();
-        await this.readRange(idx, lo, hi, (k) => {
-          const id = idOfKey(k);
-          if (cand === null || cand.has(id)) ids.add(id);
-        });
-        cand = ids;
-        if (cand.size === 0) break;
-      }
-      const masks = c.masks.get(seg.meta.id);
-      for (const id of cand ?? []) if (!masks?.has(id)) matches.add(id);
+      for (const r of ranges) r.n += (await idx.lowerBound(r.hi)) - (await idx.lowerBound(r.lo));
     }
-    for (const d of c.docs.values()) if (accept(d)) matches.add(d.id);
-    const after = q.after ?? null;
-    if (after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'search : curseur invalide');
-    const ordered = [...matches].filter((id) => after === null || id > after).sort();
-    const docs: Doc[] = [];
-    for (let i = 0; i < ordered.length; i += limit) {
-      const part = ordered.slice(i, i + limit);
-      const got = await this.getMany(collection, part);
-      for (let j = 0; j < part.length; j++) {
-        const d = got[j];
-        if (d === null || d === undefined || !accept(d)) continue;
-        docs.push(d);
-        if (docs.length >= limit) return { docs, next: i + j + 1 < ordered.length ? part[j]! : null };
-      }
-    }
-    return { docs, next: null };
+    const lead = ranges.reduce((a, b) => (b.n < a.n ? b : a));
+    const deltaKeys = (d: Doc) =>
+      wordsOf(d, paths)
+        .filter(lead.word)
+        .map((w) => w + '\u0000' + d.id);
+    return this.scanRange(collection, c, key, deltaKeys, () => lead.lo, lead.hi, q.after, limit, accept);
   }
 
   private spec<K extends IndexSpec['kind']>(c: Collection, kind: K, match: (s: Extract<IndexSpec, { kind: K }>) => boolean, what: string): Extract<IndexSpec, { kind: K }> {

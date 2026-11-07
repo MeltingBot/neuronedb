@@ -50,9 +50,18 @@ export interface CacheStats {
   decryptMs: number;
 }
 
+/** Emplacements par tranche de l'arène (1 Mio pour des blocs de 64 Kio). */
+const SLOTS_SHIFT = 4;
+const SLOTS_PER_CHUNK = 1 << SLOTS_SHIFT;
+
 export class BlockCache {
   readonly slots: number;
-  private readonly arena: Uint8Array;
+  /**
+   * Arène découpée en tranches de SLOTS_PER_CHUNK emplacements, chacune allouée à sa première
+   * utilisation : une petite base ne réserve que ce qu'elle lit ; le budget est atteint quand tous les
+   * emplacements ont servi (l'éviction ne commence qu'ensuite).
+   */
+  private readonly chunks: (Uint8Array | undefined)[];
   private sealed: Uint8Array;
   private sources: Source[] = [];
   private ownerSrc: Int32Array;
@@ -72,7 +81,7 @@ export class BlockCache {
   ) {
     if (!Number.isInteger(blockBytes) || blockBytes <= 0) throw new RangeError(`Taille de bloc invalide : ${blockBytes}`);
     this.slots = Math.max(2, Math.floor(budgetBytes / blockBytes));
-    this.arena = new Uint8Array(this.slots * blockBytes);
+    this.chunks = new Array(Math.ceil(this.slots / SLOTS_PER_CHUNK));
     this.sealed = new Uint8Array(0);
     this.ownerSrc = new Int32Array(this.slots).fill(-1);
     this.ownerBlock = new Int32Array(this.slots).fill(-1);
@@ -82,9 +91,20 @@ export class BlockCache {
     for (let s = this.slots - 1; s >= 0; s--) this.free.push(s);
   }
 
-  /** Mémoire fixe du cache (arène et zone de travail), en octets. */
+  /** Vue sur l'emplacement `s` (sa tranche est allouée à la première utilisation). */
+  private slotView(s: number): Uint8Array {
+    const c = s >>> SLOTS_SHIFT;
+    let chunk = this.chunks[c];
+    if (chunk === undefined) this.chunks[c] = chunk = new Uint8Array(Math.min(SLOTS_PER_CHUNK, this.slots - c * SLOTS_PER_CHUNK) * this.blockBytes);
+    const at = (s & (SLOTS_PER_CHUNK - 1)) * this.blockBytes;
+    return chunk.subarray(at, at + this.blockBytes);
+  }
+
+  /** Mémoire du cache allouée à ce jour (tranches de l'arène et zone de travail), en octets ; au plus le budget. */
   get allocatedBytes(): number {
-    return this.arena.byteLength + this.sealed.byteLength;
+    let n = this.sealed.byteLength;
+    for (const c of this.chunks) if (c !== undefined) n += c.byteLength;
+    return n;
   }
 
   /** Enregistre un fichier paginé ; `cipher` nul : fichier en clair. */
@@ -151,8 +171,7 @@ export class BlockCache {
       if (missing.length > 0) await this.load(missing);
       for (let k = start; k < i; k++) {
         const p = pieces[k]!;
-        const base = p.src.slotOf[p.block]! * this.blockBytes;
-        p.out.set(this.arena.subarray(base + p.off, base + p.off + p.len), p.outAt);
+        p.out.set(this.slotView(p.src.slotOf[p.block]!).subarray(p.off, p.off + p.len), p.outAt);
       }
     }
   }
@@ -183,7 +202,7 @@ export class BlockCache {
     for (const m of missing) {
       const at = m.block * this.blockBytes;
       const plainLen = Math.min(this.blockBytes, m.src.bytes - at);
-      const out = this.arena.subarray(m.slot * this.blockBytes, m.slot * this.blockBytes + plainLen);
+      const out = this.slotView(m.slot).subarray(0, plainLen);
       if (m.src.layout === null) {
         if (m.src.file.read(out, at) !== plainLen) throw new NeuroneDBError('CORRUPT', `Bloc ${m.block} illisible`);
       } else {
@@ -251,7 +270,7 @@ export class BlockCache {
 
   /** Efface l'arène et oublie les fichiers (ne les ferme pas : ils appartiennent à l'appelant). */
   clear(): void {
-    this.arena.fill(0);
+    for (const c of this.chunks) c?.fill(0);
     this.sealed.fill(0);
     this.sources = [];
   }

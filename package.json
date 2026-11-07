@@ -2,7 +2,7 @@
   "name": "neuronedb",
   "version": "0.0.0",
   "private": true,
-  "description": "Moteur NoSQL embarqué dans le navigateur, avec index graphe, 2D, temps, texte et vecteurs",
+  "description": "Moteur NoSQL embarqué dans le navigateur, chiffré, avec index graphe, 2D, temps et texte (vecteurs prévus en P3)",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -33,7 +33,8 @@
     "build:crypto": "cargo build --release --target wasm32-unknown-unknown --config rust/neuronedb-crypto/.cargo/config.toml --manifest-path rust/neuronedb-crypto/Cargo.toml && cp rust/neuronedb-crypto/target/wasm32-unknown-unknown/release/neuronedb_crypto.wasm rust/neuronedb-crypto/",
     "test:crypto": "cargo test --release --manifest-path rust/neuronedb-crypto/Cargo.toml",
     "bench:crash": "tsx bench/crash-run.ts",
-    "bench:ops": "tsx bench/ops-run.ts"
+    "bench:ops": "tsx bench/ops-run.ts",
+    "test:browser": "npm run build && tsx tests/browser/run.ts"
   },
   "devDependencies": {
     "@sqlite.org/sqlite-wasm": "3.53.4-build2",

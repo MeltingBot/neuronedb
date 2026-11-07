@@ -36,7 +36,7 @@ import {
   type NumberCodec,
   type NumberColumn,
 } from '../../src/storage/columns';
-import { blockAad, blockRange, DEFAULT_BLOCK_BYTES, openFile, sealedLayout, sealFile, type SealedLayout } from '../../src/crypto/blocks';
+import { blockAad, blockRange, PROTOTYPE_BLOCK_BYTES, openFile, sealedLayout, sealFile, type SealedLayout } from '../../src/crypto/blocks';
 import { aesGcm, DecryptError, xchacha, type BlockCipher } from '../../src/crypto/cipher';
 import { CsrGraph, csrKernel } from './csrGraph';
 import { tokenize, WrongKeyError, type Box, type EngineInfo, type GraphKernel, type Histogram, type Kind, type PositionRow, type QueryEngine, type RecordOf, type Window } from './types';
@@ -57,7 +57,7 @@ export interface Meta {
   ids: Record<Kind, IdMeta>;
   enums: { callType: string[]; source: string[]; app: string[] };
   blockSize: number;
-  /** Taille des blocs de scellement (et de pagination) des fichiers de données ; l'en-tête est toujours en DEFAULT_BLOCK_BYTES. */
+  /** Taille des blocs de scellement (et de pagination) des fichiers de données ; l'en-tête est toujours en PROTOTYPE_BLOCK_BYTES. */
   sealBlockBytes: number;
   /** v3 : lignes des positions rangées dans l'ordre de Hilbert ; `positions.orig.u32` donne la ligne d'import (identifiant). */
   positionsOrder: 'hilbert';
@@ -102,7 +102,7 @@ export class FileStore {
   constructor(
     readonly dir: FileSystemDirectoryHandle,
     private readonly cipher: BlockCipher | null,
-    readonly blockBytes = DEFAULT_BLOCK_BYTES,
+    readonly blockBytes = PROTOTYPE_BLOCK_BYTES,
   ) {}
 
   async write(name: string, data: ArrayBufferView): Promise<number> {
@@ -118,7 +118,7 @@ export class FileStore {
   }
 }
 
-/** Lit et authentifie l'en-tête (témoin de clé), toujours scellé en DEFAULT_BLOCK_BYTES. */
+/** Lit et authentifie l'en-tête (témoin de clé), toujours scellé en PROTOTYPE_BLOCK_BYTES. */
 export async function readMeta(dir: FileSystemDirectoryHandle, cipher: BlockCipher | null): Promise<Meta> {
   let meta: Meta;
   try {
@@ -195,7 +195,7 @@ export interface SegmentsOptions {
   key?: Uint8Array;
   /** Mode paginé (segmentsPaged.ts) : budget du cache de blocs en clair, en octets. */
   cacheBytes?: number;
-  /** Taille des blocs de scellement des fichiers de données, choisie à l'import (DEFAULT_BLOCK_BYTES par défaut). */
+  /** Taille des blocs de scellement des fichiers de données, choisie à l'import (PROTOTYPE_BLOCK_BYTES par défaut). */
   blockBytes?: number;
 }
 
@@ -521,7 +521,7 @@ export class SegmentsEngine implements QueryEngine {
 
     t0 = performance.now();
     const dir = await benchDir(true);
-    const blockBytes = this.opts.blockBytes ?? DEFAULT_BLOCK_BYTES;
+    const blockBytes = this.opts.blockBytes ?? PROTOTYPE_BLOCK_BYTES;
     const store = new FileStore(dir, this.cipher, blockBytes);
     const codecs: Record<string, NumberCodec> = {};
     const bytes: Record<Kind | 'graph' | 'dictionaries', number> = { calls: 0, positions: 0, messages: 0, graph: 0, dictionaries: 0 };
@@ -616,7 +616,7 @@ export class SegmentsEngine implements QueryEngine {
       sealBlockBytes: blockBytes,
       positionsOrder: 'hilbert',
     };
-    // L'en-tête est écrit en dernier (toujours en DEFAULT_BLOCK_BYTES) : un segment sans en-tête est incomplet.
+    // L'en-tête est écrit en dernier (toujours en PROTOTYPE_BLOCK_BYTES) : un segment sans en-tête est incomplet.
     await new FileStore(dir, this.cipher).write('meta.json', json(meta));
     this.notes['persistMs'] = Math.round(performance.now() - t0);
     this.notes['bytesOnDisk'] = bytes;
@@ -798,7 +798,7 @@ export class SegmentsEngine implements QueryEngine {
           : {
               cipher: this.cipher.name,
               cipherImpl: this.cipher.name === 'aes-256-gcm' ? 'WebCrypto' : 'Rust/WASM (chacha20poly1305 de RustCrypto, sans SIMD)',
-              blockBytes: DEFAULT_BLOCK_BYTES,
+              blockBytes: PROTOTYPE_BLOCK_BYTES,
               aad: 'version du format, id du fichier, index du bloc, nombre de blocs',
               plaintextInMemory: "tout ce qu'ouvre open() (CSR, colonnes des positions, index et colonnes des messages) ; plus 32 blocs déchiffrés au plus pour les lectures par id",
               randomReadBlocksDecrypted: this.reader?.decryptedBlocks ?? null,

@@ -264,8 +264,8 @@ export class NeuroneDB {
 
   /**
    * Documents qui contiennent tous les mots du texte, le dernier pouvant n'être qu'un début de mot
-   * (`prefix`, par défaut, deux lettres au moins) ; triés par id, sans pertinence ; pagination
-   * `after` ← `next` (`limit` 100 par défaut).
+   * (`prefix`, par défaut, deux lettres au moins) ; sans pertinence ; lu en flux depuis le mot le plus
+   * rare (mémoire bornée par une page) ; pagination `after` ← `next` (`limit` 100 par défaut).
    */
   search(collection: string, name: string, text: string, q: { limit?: number; after?: string | null; prefix?: boolean } = {}): Promise<{ docs: Doc[]; next: string | null }> {
     return this.call({ op: 'search', collection, name, text, limit: q.limit, after: q.after, prefix: q.prefix });

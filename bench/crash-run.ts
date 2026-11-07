@@ -22,6 +22,8 @@ const { values } = parseArgs({
     label: { type: 'string', default: '' },
     // sigkill, onglet, ou les deux au hasard.
     how: { type: 'string', default: 'both' },
+    // Tests automatisés (npm run test:browser) : n'écrit pas de résultats.
+    'no-save': { type: 'boolean', default: false },
   },
 });
 if (!/^[a-z0-9-]*$/.test(values.label)) throw new Error(`Libellé invalide (a-z, 0-9, -) : ${values.label}`);
@@ -134,9 +136,11 @@ try {
       out[key ? 'cle' : 'clair'] = rounds;
       if (rounds.every((r) => r.pass)) await rm(profile, { recursive: true, force: true });
     }
-    const file = join(resultsDir, `${date}-crash-${name}${suffix}.json`);
-    await writeFile(file, JSON.stringify(out, null, 2) + '\n');
-    process.stdout.write(`résultats : ${file}\n`);
+    if (!values['no-save']) {
+      const file = join(resultsDir, `${date}-crash-${name}${suffix}.json`);
+      await writeFile(file, JSON.stringify(out, null, 2) + '\n');
+      process.stdout.write(`résultats : ${file}\n`);
+    }
   }
 } finally {
   await server.close();

@@ -13,7 +13,7 @@ Guide de développement de NeuroneDB, à l'usage de Claude Code.
 
 Il tourne dans un Worker, stocke ses données sur OPFS et les chiffre avec une clé fournie par l'application qui l'utilise.
 
-- **Statut** : POC. P0 et bancs de validation terminés (`docs/DESIGN.md` §7.1, [docs/BIGDATA.md](docs/BIGDATA.md) §9.1 à §9.6). **Architecture figée le 2026-11-07** (décisions en tête du DESIGN) ; le moteur de `src/` n'est pas encore écrit (P1). Code des prototypes dans `bench/engines/` et `src/{storage,indexes,crypto}/`.
+- **Statut** : version 0.0.0, non diffusée. **P1 terminée** : le moteur de `src/` est écrit (documents JSON, `find`, graphe, `path`, points, périodes, plein texte, journal chiffré, mémoire bornée, compaction), testé sous Node (`npm run test`) et dans les navigateurs (`npm run test:browser`). Limites assumées : `docs/DESIGN.md` §10. Prochaine étape : intégration dans ZN (P4, depuis une session sur ZN), précédée d'une migration de format avant toute diffusion. Prototypes des bancs dans `bench/engines/`.
 - **Premier consommateur prévu** : ZeroNeurone (ZN), où il remplacera Dexie à terme, sans changer l'usage de ZN.
 - **Licence envisagée** : MIT.
 
@@ -168,6 +168,7 @@ Seuil de référence validé : **2 sauts en moins de 100 ms (p95) sur 5 M d'év�
 npm run build         # paquet : dist/index.js, Worker, types (dist/types)
 npm run typecheck     # tsc --noEmit
 npm run test          # vitest (unitaires, Node) ; charge rust/neuronedb-crypto/neuronedb_crypto.wasm
+npm run test:browser  # paquet construit, onglets, coupures courtes, dans Chromium et Firefox (sans intervention)
 npm run generate      # génération des jeux de données simulés
 npm run bench         # bancs de mesure, résultats dans bench/results/ (--size, --engines, --browsers, --label, --cache, --block, --cleanup)
 npm run bench:summary # synthèse des résultats
@@ -179,7 +180,7 @@ npm run build:crypto  # recompile le module Rust/WASM (XChaCha20-Poly1305, SIMD1
 npm run test:crypto   # tests natifs du module Rust
 ```
 
-Les tests dans le navigateur passent pour l'instant par les bancs (`bench:crash`, `bench`).
+
 
 - `--label` s'ajoute aux noms des fichiers de résultats : sans lui, deux passages du même jour s'écrasent.
 - `--cache 16,64,256` (moteurs `segments-*-paged`) : budgets du cache de blocs en clair, en Mio ; la base est importée une fois puis réutilisée. `--block 64,256` : tailles des blocs de scellement, en Kio (une base par taille). `--cleanup` supprime le profil du navigateur après chaque moteur : un profil du jeu large pèse de 0,4 à 3 Go.

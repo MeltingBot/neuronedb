@@ -11,7 +11,11 @@
 import { DecryptError, type BlockCipher } from './cipher';
 
 export const SEALED_FORMAT_VERSION = 2;
-export const DEFAULT_BLOCK_BYTES = 256 * 1024;
+/** Taille de bloc par défaut : celle des segments du moteur (DESIGN, décision 2). */
+export const DEFAULT_BLOCK_BYTES = 64 * 1024;
+
+/** Taille de bloc des prototypes du banc (bench/engines), gardée pour que leurs résultats restent comparables. */
+export const PROTOTYPE_BLOCK_BYTES = 256 * 1024;
 
 const encoder = new TextEncoder();
 

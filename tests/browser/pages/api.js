@@ -1,0 +1,56 @@
+// Essai du paquet construit (dist/), comme un hôte l'importerait : toute l'API publique, avec clé.
+import { NeuroneDB } from '/dist/index.js';
+
+const check = (cond, what) => {
+  if (!cond) throw new Error(`échec : ${what}`);
+};
+const key = crypto.getRandomValues(new Uint8Array(32));
+// Comparaison indépendante de l'ordre des champs (non garanti à la relecture).
+const canon = (d) => JSON.stringify(Object.fromEntries(Object.entries(d ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))));
+try {
+  const name = `api-${Date.now()}`;
+  let db = await NeuroneDB.open({ name, key });
+  await db.ensureCollection('liens', { edges: { from: 'source', to: 'cible', at: 'date' } });
+  await db.ensureIndex('liens', 'nature', { fold: true });
+  await db.putMany('liens', [
+    { id: 'l1', source: 'A', cible: 'B', nature: 'Famille', date: 1000 },
+    { id: 'l2', source: 'B', cible: 'C', nature: 'travail' },
+    { id: 'l3', source: 'C', cible: 'D', nature: 'famille', date: 3000 },
+  ]);
+  await db.ensureCollection('elements');
+  await db.ensurePointIndex('elements', 'canevas', { x: 'position.x', y: 'position.y' });
+  await db.ensureIntervalIndex('elements', 'chrono', { start: 'debut', end: 'fin' });
+  await db.ensureTextIndex('elements', 'texte', ['label']);
+  await db.putMany('elements', [
+    { id: 'e1', label: 'Émilie Dupont', position: { x: 10, y: -5 }, debut: 100, fin: 200 },
+    { id: 'e2', label: 'Société Durand', position: { x: 900, y: 900 }, debut: 500 },
+    { id: 'e3', label: 'Zoé' },
+  ]);
+  const verify = async () => {
+    check(canon(await db.get('liens', 'l1')) === canon({ id: 'l1', nature: 'Famille', source: 'A', cible: 'B', date: 1000 }), 'get');
+    check((await db.adjacent('liens', ['B'])).length === 2, 'adjacent');
+    check(JSON.stringify(await db.path('liens', 'A', 'D')) === JSON.stringify(['A', 'B', 'C', 'D']), 'path');
+    check(JSON.stringify((await db.find('liens', { where: { nature: 'FAMILLE' } })).docs.map((d) => d.id)) === '["l1","l3"]', 'find replié');
+    check(JSON.stringify((await db.inBox('elements', 'canevas', { minX: 0, minY: -10, maxX: 100, maxY: 0 })).docs.map((d) => d.id)) === '["e1"]', 'inBox');
+    check(JSON.stringify((await db.inWindow('elements', 'chrono', [150, 600])).docs.map((d) => d.id)) === '["e1","e2"]', 'inWindow');
+    check(JSON.stringify((await db.search('elements', 'texte', 'emilie dup')).docs.map((d) => d.id)) === '["e1"]', 'search');
+  };
+  await verify();
+  await db.flush();
+  await db.compact('liens');
+  await verify();
+  await db.close();
+  db = await NeuroneDB.open({ name, key });
+  await verify();
+  await db.close();
+  let wrong = 'acceptée';
+  try {
+    await NeuroneDB.open({ name, key: new Uint8Array(32) });
+  } catch (e) {
+    wrong = e.code;
+  }
+  check(wrong === 'WRONG_KEY', `mauvaise clé : ${wrong}`);
+  window.__result = { ok: true };
+} catch (e) {
+  window.__result = { ok: false, message: String(e), stack: e.stack };
+}

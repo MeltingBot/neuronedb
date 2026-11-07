@@ -56,7 +56,11 @@ async function expectModel(db: Engine, model: Map<string, Doc>): Promise<void> {
     ['inconnu', true],
     ['   ', true],
   ];
-  for (const [q, prefix] of queries) expect(await searchAll(db, q, 7, prefix), `« ${q} »`).toEqual(modelSearch(model, q, prefix));
+  for (const [q, prefix] of queries) {
+    // Ordre : par id, ou par (mot, id) quand le début de mot mène ; un document peut alors ressortir d'une page à l'autre.
+    const got = await searchAll(db, q, 7, prefix);
+    expect([...new Set(got)].sort(), `« ${q} »`).toEqual(modelSearch(model, q, prefix));
+  }
 }
 
 describe('search', () => {
@@ -107,6 +111,15 @@ describe('search', () => {
     await expect(db.ensureTextIndex('c', 'texte', ['autre'])).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.ensureTextIndex('c', 'x', [])).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.search('c', 'absent', 'a')).rejects.toMatchObject({ code: 'INVALID' });
+    // Un mot très fréquent : lu en flux, page par page (jamais de refus), dans l'ordre des ids.
+    await db.putMany('c', Array.from({ length: 50 }, (_, i) => ({ id: `f${String(i).padStart(2, '0')}`, label: 'fréquent rare' + (i < 3 ? ' unique' : '') })));
+    await db.flush();
+    const p1 = await db.search('c', 'texte', 'frequent', { limit: 20, prefix: false });
+    expect(p1.docs.map((d) => d.id)).toEqual(Array.from({ length: 20 }, (_, i) => `f${String(i).padStart(2, '0')}`));
+    const p2 = await db.search('c', 'texte', 'frequent', { limit: 40, prefix: false, after: p1.next });
+    expect(p2.docs).toHaveLength(30);
+    expect(p2.next).toBeNull();
+    expect((await db.search('c', 'texte', 'frequent unique', { prefix: false })).docs.map((d) => d.id)).toEqual(['f00', 'f01', 'f02']); // le plus rare mène
     db.close();
   });
 });
