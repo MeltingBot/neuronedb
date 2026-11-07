@@ -42,7 +42,7 @@ import { CsrGraph, csrKernel } from './csrGraph';
 import { tokenize, WrongKeyError, type Box, type EngineInfo, type GraphKernel, type Histogram, type Kind, type PositionRow, type QueryEngine, type RecordOf, type Window } from './types';
 
 const DIR = 'segments-bench';
-export const FORMAT_VERSION = 2;
+export const FORMAT_VERSION = 3;
 
 export type IdMeta = { kind: 'implicit'; prefix: string; width: number; length: number } | { kind: 'strings'; length: number };
 
@@ -57,6 +57,10 @@ export interface Meta {
   ids: Record<Kind, IdMeta>;
   enums: { callType: string[]; source: string[]; app: string[] };
   blockSize: number;
+  /** Taille des blocs de scellement (et de pagination) des fichiers de données ; l'en-tête est toujours en DEFAULT_BLOCK_BYTES. */
+  sealBlockBytes: number;
+  /** v3 : lignes des positions rangées dans l'ordre de Hilbert ; `positions.orig.u32` donne la ligne d'import (identifiant). */
+  positionsOrder: 'hilbert';
 }
 
 // ---------- OPFS ----------
@@ -98,19 +102,33 @@ export class FileStore {
   constructor(
     readonly dir: FileSystemDirectoryHandle,
     private readonly cipher: BlockCipher | null,
+    readonly blockBytes = DEFAULT_BLOCK_BYTES,
   ) {}
 
   async write(name: string, data: ArrayBufferView): Promise<number> {
     const plain = bytesOf(data);
-    return writeRaw(this.dir, name, this.cipher === null ? plain : await sealFile(this.cipher, name, plain, DEFAULT_BLOCK_BYTES));
+    return writeRaw(this.dir, name, this.cipher === null ? plain : await sealFile(this.cipher, name, plain, this.blockBytes));
   }
 
   /** Contenu en clair ; l'ArrayBuffer rendu ne contient que ce fichier (utilisable par un tableau typé). */
   async read(name: string): Promise<ArrayBuffer> {
     const raw = await readRaw(this.dir, name);
-    const plain = this.cipher === null ? raw : await openFile(this.cipher, name, raw, DEFAULT_BLOCK_BYTES);
+    const plain = this.cipher === null ? raw : await openFile(this.cipher, name, raw, this.blockBytes);
     return plain.buffer as ArrayBuffer;
   }
+}
+
+/** Lit et authentifie l'en-tête (témoin de clé), toujours scellé en DEFAULT_BLOCK_BYTES. */
+export async function readMeta(dir: FileSystemDirectoryHandle, cipher: BlockCipher | null): Promise<Meta> {
+  let meta: Meta;
+  try {
+    meta = JSON.parse(decoder.decode(await new FileStore(dir, cipher).read('meta.json'))) as Meta;
+  } catch (err) {
+    if (err instanceof DecryptError) throw new WrongKeyError("Clé refusée : l'en-tête du segment ne s'authentifie pas");
+    throw err;
+  }
+  if (meta.formatVersion !== FORMAT_VERSION) throw new Error(`Format de segment inconnu : ${meta.formatVersion}`);
+  return meta;
 }
 
 /** Lecture de quelques octets d'un fichier, par bloc déchiffré mis en cache (lectures par id). */
@@ -123,13 +141,14 @@ class RandomReader {
   constructor(
     private readonly dir: FileSystemDirectoryHandle,
     private readonly cipher: BlockCipher | null,
+    private readonly blockBytes: number,
   ) {}
 
   private async file(name: string) {
     let f = this.handles.get(name);
     if (f === undefined) {
       const h = await (await this.dir.getFileHandle(name)).createSyncAccessHandle();
-      f = { h, layout: this.cipher === null ? null : sealedLayout(this.cipher, DEFAULT_BLOCK_BYTES, h.getSize()) };
+      f = { h, layout: this.cipher === null ? null : sealedLayout(this.cipher, this.blockBytes, h.getSize()) };
       this.handles.set(name, f);
     }
     return f;
@@ -176,6 +195,8 @@ export interface SegmentsOptions {
   key?: Uint8Array;
   /** Mode paginé (segmentsPaged.ts) : budget du cache de blocs en clair, en octets. */
   cacheBytes?: number;
+  /** Taille des blocs de scellement des fichiers de données, choisie à l'import (DEFAULT_BLOCK_BYTES par défaut). */
+  blockBytes?: number;
 }
 
 /** Module WASM du chiffre XChaCha20-Poly1305 (rust/neuronedb-crypto, npm run build:crypto). */
@@ -275,6 +296,8 @@ interface Loaded {
   view: CsrGraph;
   pos: {
     ids: IdColumn;
+    /** Ligne d'import de chaque ligne (rangée dans l'ordre de Hilbert) : sert aux identifiants. */
+    orig: Uint32Array;
     msisdn: Uint32Array;
     sec: Uint32Array;
     ms: Uint16Array;
@@ -381,16 +404,10 @@ export class SegmentsEngine implements QueryEngine {
 
   async open(): Promise<void> {
     const t0 = performance.now();
-    const store = new FileStore(await benchDir(false), this.cipher);
+    const dir = await benchDir(false);
     // L'en-tête est le témoin de clé : il est lu et authentifié avant toute donnée.
-    let meta: Meta;
-    try {
-      meta = JSON.parse(decoder.decode(await store.read('meta.json'))) as Meta;
-    } catch (err) {
-      if (err instanceof DecryptError) throw new WrongKeyError("Clé refusée : l'en-tête du segment ne s'authentifie pas");
-      throw err;
-    }
-    if (meta.formatVersion !== FORMAT_VERSION) throw new Error(`Format de segment inconnu : ${meta.formatVersion}`);
+    const meta = await readMeta(dir, this.cipher);
+    const store = new FileStore(dir, this.cipher, meta.sealBlockBytes);
     let loaded = 0;
     const raw = async (name: string) => {
       const b = await store.read(name);
@@ -430,15 +447,18 @@ export class SegmentsEngine implements QueryEngine {
     };
     const lat = await coords('positions.lat');
     const lon = await coords('positions.lon');
+    const nPos = meta.counts.positions;
     const pos: Loaded['pos'] = {
       ids: await ids('positions'),
+      orig: await u32('positions.orig.u32'),
       msisdn: await u32('positions.msisdn.u32'),
       sec: await u32('positions.sec.u32'),
       ms: await u16('positions.ms.u16'),
       lat,
       lon,
       source: await num('positions.source'),
-      spatial: { order: await u32('positions.hilbert.order.u32'), blockSize: meta.blockSize, bounds: new Float64Array(await raw('positions.hilbert.bounds.f64')) },
+      // Lignes déjà dans l'ordre de Hilbert : l'ordre de l'index est l'identité (non stocké).
+      spatial: { order: Uint32Array.from({ length: nPos }, (_, i) => i), blockSize: meta.blockSize, bounds: new Float64Array(await raw('positions.hilbert.bounds.f64')) },
       byMsisdn: { offsets: await u32('positions.bymsisdn.offsets.u32'), rows: await u32('positions.bymsisdn.rows.u32') },
     };
     const msg: Loaded['msg'] = {
@@ -455,7 +475,7 @@ export class SegmentsEngine implements QueryEngine {
     if (pos.msisdn.length !== meta.counts.positions || msg.from.length !== meta.counts.messages) throw new Error('Segment incohérent avec son en-tête');
 
     this.store = store;
-    this.reader = new RandomReader(store.dir, this.cipher);
+    this.reader = new RandomReader(store.dir, this.cipher, meta.sealBlockBytes);
     this.seg = { meta, view: new CsrGraph(names, g), pos, msg, loadedBytes: loaded };
     this.stamp = new Int32Array(meta.n);
     this.rowStamp = new Int32Array(meta.counts.messages);
@@ -500,7 +520,9 @@ export class SegmentsEngine implements QueryEngine {
     this.notes['buildMs'] = Math.round(performance.now() - t0);
 
     t0 = performance.now();
-    const store = new FileStore(await benchDir(true), this.cipher);
+    const dir = await benchDir(true);
+    const blockBytes = this.opts.blockBytes ?? DEFAULT_BLOCK_BYTES;
+    const store = new FileStore(dir, this.cipher, blockBytes);
     const codecs: Record<string, NumberCodec> = {};
     const bytes: Record<Kind | 'graph' | 'dictionaries', number> = { calls: 0, positions: 0, messages: 0, graph: 0, dictionaries: 0 };
     const put = async (group: keyof typeof bytes, name: string, data: ArrayBufferView) => {
@@ -537,19 +559,32 @@ export class SegmentsEngine implements QueryEngine {
     await put('calls', 'calls.cell.u32', s.callCells.view());
     await put('calls', 'calls.imei.u32', s.callImeis.view());
 
+    // v3 : lignes des positions rangées dans l'ordre de Hilbert (localité des requêtes spatiales).
+    // `perm[nouvelle] = ligne d'import`, `inv[ligne d'import] = nouvelle`. L'index (numéro, temps) est
+    // construit sur les lignes d'import puis renuméroté : même ordre, égalités comprises.
+    const perm = spatial.order;
+    const inv = new Uint32Array(perm.length);
+    for (let k = 0; k < perm.length; k++) inv[perm[k]!] = k;
+    const permute = <A extends Uint32Array | Uint16Array | Float64Array>(src: A): A => {
+      const out = new (src.constructor as new (n: number) => A)(perm.length);
+      for (let k = 0; k < perm.length; k++) out[k] = src[perm[k]!]!;
+      return out;
+    };
+    const byRows = new Uint32Array(byMsisdn.rows.length);
+    for (let k = 0; k < byRows.length; k++) byRows[k] = inv[byMsisdn.rows[k]!]!;
     const posIds = await putIds('positions', s.posIds);
-    await put('positions', 'positions.msisdn.u32', posMsisdn);
-    await put('positions', 'positions.sec.u32', pTs.sec);
-    await put('positions', 'positions.ms.u16', pTs.ms);
-    await putNum('positions', 'positions.lat', lat);
-    await putNum('positions', 'positions.lon', lon);
-    await putNum('positions', 'positions.acc', s.acc.view());
-    await putNum('positions', 'positions.source', s.posSource.view());
-    await put('positions', 'positions.cell.u32', s.posCell.view());
-    await put('positions', 'positions.hilbert.order.u32', spatial.order);
+    await put('positions', 'positions.orig.u32', perm);
+    await put('positions', 'positions.msisdn.u32', permute(posMsisdn));
+    await put('positions', 'positions.sec.u32', permute(pTs.sec));
+    await put('positions', 'positions.ms.u16', permute(pTs.ms));
+    await putNum('positions', 'positions.lat', permute(lat));
+    await putNum('positions', 'positions.lon', permute(lon));
+    await putNum('positions', 'positions.acc', permute(s.acc.view()));
+    await putNum('positions', 'positions.source', permute(s.posSource.view()));
+    await put('positions', 'positions.cell.u32', permute(s.posCell.view()));
     await put('positions', 'positions.hilbert.bounds.f64', spatial.bounds);
     await put('positions', 'positions.bymsisdn.offsets.u32', byMsisdn.offsets);
-    await put('positions', 'positions.bymsisdn.rows.u32', byMsisdn.rows);
+    await put('positions', 'positions.bymsisdn.rows.u32', byRows);
 
     const msgIds = await putIds('messages', s.msgIds);
     const text = s.text.finish();
@@ -578,9 +613,11 @@ export class SegmentsEngine implements QueryEngine {
       ids: { calls: callIds, positions: posIds, messages: msgIds },
       enums: { callType: s.callType.values, source: s.source.values, app: s.app.values },
       blockSize: spatial.blockSize,
+      sealBlockBytes: blockBytes,
+      positionsOrder: 'hilbert',
     };
-    // L'en-tête est écrit en dernier : un segment sans en-tête est incomplet.
-    await store.write('meta.json', json(meta));
+    // L'en-tête est écrit en dernier (toujours en DEFAULT_BLOCK_BYTES) : un segment sans en-tête est incomplet.
+    await new FileStore(dir, this.cipher).write('meta.json', json(meta));
     this.notes['persistMs'] = Math.round(performance.now() - t0);
     this.notes['bytesOnDisk'] = bytes;
     this.notes['idStringFallbackBytes'] = idFallback;
@@ -670,7 +707,7 @@ export class SegmentsEngine implements QueryEngine {
   private positionRow(r: number): PositionRow {
     const { meta, view, pos } = this.open_();
     return {
-      id: idAt(pos.ids, r),
+      id: idAt(pos.ids, pos.orig[r]!),
       msisdn: view.names[pos.msisdn[r]!]!,
       ts: pos.sec[r]! * 1000 + pos.ms[r]!,
       lat: pos.lat[r]!,

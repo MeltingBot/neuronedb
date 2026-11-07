@@ -22,6 +22,8 @@ export interface BenchRequest {
   reuse: boolean;
   /** Moteurs « *-paged » : budget du cache de blocs en clair, en Mio. */
   cacheMiB: number | null;
+  /** Moteurs segments : taille des blocs de scellement à l'import, en Kio (256 par défaut). */
+  blockKiB: number | null;
 }
 
 export interface OpMeasure {
@@ -95,7 +97,7 @@ async function run(req: BenchRequest): Promise<BenchResult> {
   const identifiers: IdentifierRecord[] = [];
   for (const f of manifest.files.identifiers) for await (const b of ndjsonBatches<IdentifierRecord>(`${base}/${f}`, BATCH)) identifiers.push(...b);
 
-  const engine = createEngine(req.engine, req.cacheMiB);
+  const engine = createEngine(req.engine, req.cacheMiB, req.blockKiB);
   const readable = isQueryEngine(engine);
   const mutable = isMutableEngine(engine);
   const initMs = await timed(() => engine.init());
@@ -181,10 +183,11 @@ async function run(req: BenchRequest): Promise<BenchResult> {
 /** Clé de banc (données simulées uniquement). Jamais dérivée ni réutilisée hors des bancs. */
 const BENCH_KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 37 + 11) & 0xff);
 
-function createEngine(name: BenchRequest['engine'], cacheMiB: number | null): GraphEngine {
+function createEngine(name: BenchRequest['engine'], cacheMiB: number | null, blockKiB: number | null): GraphEngine {
+  const blockBytes = blockKiB === null ? undefined : blockKiB * 1024;
   const paged = (cipher: SegmentsCipher) => {
     if (cacheMiB === null) throw new Error(`${name} : budget de cache requis (paramètre cache, en Mio)`);
-    return new PagedSegmentsEngine({ cipher, key: cipher === 'none' ? undefined : BENCH_KEY, cacheBytes: cacheMiB * 2 ** 20 });
+    return new PagedSegmentsEngine({ cipher, key: cipher === 'none' ? undefined : BENCH_KEY, cacheBytes: cacheMiB * 2 ** 20, blockBytes });
   };
   switch (name) {
     case 'segments-paged':
@@ -196,11 +199,11 @@ function createEngine(name: BenchRequest['engine'], cacheMiB: number | null): Gr
     case 'dexie':
       return new DexieEngine();
     case 'segments':
-      return new SegmentsEngine({ cipher: 'none' });
+      return new SegmentsEngine({ cipher: 'none', blockBytes });
     case 'segments-aes':
-      return new SegmentsEngine({ cipher: 'aes-gcm', key: BENCH_KEY });
+      return new SegmentsEngine({ cipher: 'aes-gcm', key: BENCH_KEY, blockBytes });
     case 'segments-xchacha':
-      return new SegmentsEngine({ cipher: 'xchacha20-poly1305', key: BENCH_KEY });
+      return new SegmentsEngine({ cipher: 'xchacha20-poly1305', key: BENCH_KEY, blockBytes });
     case 'sqlite3mc':
     case 'sqlite3mc-key':
       return new SqliteEngine({ cacheKiB: TUNED_CACHE_KIB, bulk: true, csr: true, sqlite3mc: { key: name === 'sqlite3mc' ? null : BENCH_KEY } });

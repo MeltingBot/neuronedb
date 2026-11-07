@@ -711,6 +711,64 @@ Fichiers `bench/results/2026-11-07-large-{segments,segments-paged-c*,segments-ae
 - Le noyau de parcours n'est pas mesuré en mode paginé.
 - La mémoire allouée n'est pas bornée, seul le clair l'est (voir **Montage**).
 
+### 9.6 Banc 1, cinquième étape : ordre de Hilbert, blocs de 64 Kio, cache plus léger (2026-11-07, Chromium 156 et Firefox 157)
+
+**Verdict**
+- **L'ordre de Hilbert et le cache plus léger règlent les requêtes spatiales et le plein texte.** Sans chiffre et à 16 Mio de budget, Q4 passe de 1 715 à 1,6 ms au p95, Q8 de 3 537 à 9 ms, Q7 de 184 à 9 ms (Chromium). Ces gains, de 20 à 1 000 fois, dépassent de loin la variation de la machine d'un passage à l'autre (× 5 au plus, §9.5). Avec AES-GCM, ces requêtes paient 0 à 16 % de déchiffrement dans les deux navigateurs, même à 16 Mio : elles tiennent le critère. Q8 limité à 1 000 résultats fait exception en relatif, mais reste sous 5 ms.
+- **Les blocs de 64 Kio divisent par 2 à 4 le coût des petites requêtes chiffrées.** Avec AES et 64 Mio de cache sous Chromium, Q1 passe de 1,9 à 0,9 ms, Q2 sur 30 jours de 2,7 à 1,1 ms et Q2 sur l'année de 5,5 à 2,6 ms. Les parcours lourds n'en profitent presque pas : Q3 passe de 293 à 253 ms.
+- **Sur Q2 sur l'année, la requête du critère, AES-GCM est au seuil, et XChaCha20 nettement au-dessus** (tableau ci-dessous). Avec des blocs de 64 Kio, selon la méthode, le budget et le navigateur, AES coûte de +18 à +69 %, et XChaCha de +44 à +200 %.
+- **Les parcours de graphe lourds** (Q3, Q2 à 3 sauts, Q2 depuis un numéro de service) **restent au-delà du seuil** : de +67 à +149 % avec AES, de +176 à +365 % avec XChaCha (méthode « déchiffrement », blocs de 64 Kio). Leurs blocs de CSR ne tiennent pas dans 64 Mio et sont redéchiffrés à chaque cas. En absolu, ils restent sous le temps de SQLite3MC chiffré (§9.5) : Q3 prend 253 à 394 ms avec AES, contre 7 241 ms.
+- **Le choix du chiffre compte plus que prévu au §6.** Sous cache borné, XChaCha20 (Rust/WASM, sans cœur vectorisé) coûte 2 à 4 fois plus qu'AES-GCM (WebCrypto, déchiffré en lot). Le §6 retenait XChaCha pour ses nonces de 192 bits et son exécution synchrone. Ici, l'exécution asynchrone d'AES ne gêne pas, puisque `ensure` est déjà asynchrone. **À décider avec l'étape 1 (DESIGN) : AES-GCM comme chiffre principal, ou un cœur ChaCha20 vectorisé.**
+
+Fichiers `bench/results/2026-11-07-large-{segments,segments-paged-b*-c*,segments-aes-paged-b*-c*,segments-xchacha-paged-b*-c*}-{chromium,firefox}-leviers.json`. Comparaisons à `mismatches: []` dans les deux navigateurs, pour les quinze moteurs ou réglages. Sur le jeu small, le format v3 en mémoire donne exactement les mêmes résultats que le format v2 (18 requêtes, mêmes empreintes).
+
+**Ce qui a changé depuis le §9.5**
+- **Format v3** (`FORMAT_VERSION = 3`) : les lignes des positions sont rangées dans l'ordre de Hilbert, et `positions.orig.u32` garde la ligne d'import pour les identifiants implicites. Un bloc spatial de 128 points est donc une plage contiguë de lignes. L'index (numéro, temps) est construit sur les lignes d'import puis renuméroté : même ordre, égalités comprises. Le fichier `positions.hilbert.order.u32` disparaît. La taille des blocs de scellement est fixée à l'import (`sealBlockBytes` dans l'en-tête, qui reste toujours scellé en 256 Kio).
+- **Cache plus léger** (`bench/engines/paged.ts`) : des clés numériques (id de fichier × 2^20 + bloc) remplacent les chaînes, et un marquage par époque remplace les ensembles. Les lots de lignes (`chunkedRows`) ne font aucune allocation par ligne.
+- Pilote : `--block 64,256`. Une base par couple (moteur, taille de bloc), réutilisée pour chaque budget.
+
+**Q2 sur l'année : surcoût du chiffrement, par deux méthodes**
+
+« Différence » : p95 chiffré comparé au p95 du témoin sans chiffre, au même budget. « Déchiffrement » : temps passé à déchiffrer, rapporté au reste du temps de la requête, en moyenne sur les cas. La seconde méthode ne dépend pas du témoin, très bruité sous Firefox (souvent plus lent que les variantes chiffrées). Elle compte le temps d'attente du lot de déchiffrement : c'est un majorant raisonnable.
+
+| Blocs, budget | Chromium, AES : différence / déchiffrement | Chromium, XChaCha | Firefox, AES | Firefox, XChaCha |
+|---|---|---|---|---|
+| 64 Kio, 16 Mio | +22 % / 69 % | +133 % / 200 % | non significatif / 25 % | non significatif / 103 % |
+| 64 Kio, 64 Mio | +18 % / 38 % | +114 % / 128 % | +38 % / 41 % | +12 % / 44 % |
+| 256 Kio, 16 Mio | +172 % / 97 % | +613 % / 191 % | +133 % / 46 % | +289 % / 233 % |
+| 256 Kio, 64 Mio | +72 % / 84 % | +287 % / 265 % | non significatif / 26 % | +12 % / 153 % |
+
+Firefox arrondit à la milliseconde : Q2 sur l'année y dure 8 à 35 ms, et le témoin sans chiffre y est parfois plus lent que les variantes chiffrées, d'où les différences non significatives.
+
+**Requêtes** (p95 en ms, blocs de 64 Kio ; colonnes : sans chiffre / AES-GCM / XChaCha20 ; « mém. » : `segments` tout en mémoire, même passage)
+
+| Requête | Chromium, mém. | Chromium, 16 Mio | Chromium, 64 Mio | Firefox, mém. | Firefox, 16 Mio | Firefox, 64 Mio |
+|---|---|---|---|---|---|---|
+| Q1, voisins communs | 0,1 | 1,3 / 0,6 / 1,1 | 0,3 / 0,9 / 1,3 | 0 | 4 / 2 / 2 | 1 / 3 / 4 |
+| Q2, 2 sauts, 30 jours | 0,2 | 1,1 / 1,1 / 2,1 | 0,5 / 1,1 / 2,4 | 0 | 8 / 1 / 4 | 1 / 4 / 7 |
+| Q2, 3 sauts, 30 jours | 1,8 | 14 / 63 / 144 | 6,4 / 25 / 70 | 3 | 120 / 74 / 151 | 18 / 56 / 65 |
+| Q2, 2 sauts, l'année | 1,4 | 3,6 / 4,4 / 8,4 | 2,2 / 2,6 / 4,7 | 4 | 18 / 10 / 15 | 8 / 11 / 9 |
+| Q3, plus court chemin | 19 | 84 / 394 / 712 | 57 / 253 / 466 | 102 | 460 / 353 / 720 | 174 / 391 / 509 |
+| Q2 depuis un numéro de service | 17 | 86 / 472 / 894 | 57 / 248 / 471 | 43 | 395 / 903 / 911 | 239 / 433 / 478 |
+| Q4, co-présence | 0,8 | 1,6 / 1,7 / 2,5 | 2,1 / 2,4 / 2,7 | 2 | 7 / 13 / 4 | 5 / 6 / 6 |
+| Q5, hexagone | 0,4 | 0,7 / 1,1 / 0,9 | 1,0 / 1,1 / 1,0 | 1 | 4 / 4 / 2 | 3 / 5 / 3 |
+| Q6, histogramme | 0,1 | 0,1 / 0,2 / 0,4 | 0,1 / 0,2 / 0,2 | 0 | 1 / 1 / 1 | 0 / 1 / 0 |
+| Q7, plein texte | 2,3 | 8,9 / 10 / 10 | 8,8 / 9,1 / 11 | 3 | 28 / 33 / 15 | 26 / 23 / 19 |
+| Q8, rectangle de 2 km | 2,3 | 9,1 / 11 / 13 | 11 / 11 / 14 | 7 | 22 / 22 / 19 | 23 / 19 / 18 |
+| Q8, 1 000 premiers | 0,2 | 0,6 / 4,8 / 2,9 | 1,1 / 0,5 / 0,4 | 1 | 1 / 2 / 4 | 1 / 1 / 2 |
+
+Aucun budget de temps n'a été dépassé. Avec des blocs de 256 Kio, les chiffres sont ceux des fichiers `*-b256-*`. Les requêtes spatiales y sont du même ordre ; les petites requêtes chiffrées sont 2 à 4 fois plus lentes.
+
+**Ouverture, import et mémoire en clair** (format v3)
+- Ouverture du moteur paginé : 44 à 108 ms sous Chromium et 117 à 659 ms sous Firefox, contre 264 et 266 ms tout en mémoire.
+- Import complet, index et persistance compris : 18 à 21 s sous Chromium, comme au §9.3 (17,5 à 27 s). Sous Firefox, 26 à 50 s, contre 21 à 26 s au §9.3 : non expliqué, le réordonnancement de Hilbert ou la variation de la machine.
+- Clair résident en permanence : 5,1 Mo. Pic pendant les requêtes : 32 Mo à 16 Mio de budget, 92 à 95 Mo à 64 Mio.
+
+**Limites**
+- Les mêmes que le §9.5 : seul le clair est borné, pas la mémoire allouée ; un seul segment ; cas successifs à cache chaud ; pas de noyau en mode paginé.
+- Les deux méthodes de surcoût ne coïncident pas. La différence de p95 est bruitée, surtout sous Firefox. La part de déchiffrement compte l'attente du lot, qui peut chevaucher la lecture OPFS.
+- Une seule machine. La référence en mémoire varie d'un passage à l'autre (×1,2 à 5 entre le §9.3 et le §9.5) : seules les colonnes d'un même passage se comparent finement.
+
 ## 10. Questions ouvertes
 
 - **Segments et compaction** : la granularité des partitions (semaine, mois) et la politique de compaction (par niveaux, par paliers).
