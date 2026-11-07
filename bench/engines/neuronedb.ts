@@ -57,6 +57,12 @@ export class NeuroneDBEngine implements GraphEngine {
     this.last = await this.db.stats();
   }
 
+  /** Ferme puis rouvre la base : caches du moteur vides (mesure à froid). */
+  async reopen(): Promise<void> {
+    await this.close();
+    this.db = await this.connect();
+  }
+
   /** Sonde du banc : la base répond-elle encore ? */
   async probe(): Promise<string> {
     const s = await this.need().stats();

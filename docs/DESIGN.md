@@ -191,8 +191,20 @@ Règle : on ne passe à la phase suivante que si la précédente justifie de con
   | Q3, cas par cas | 2, 27, 72, 151, 340 | 2, 53, 141, 214, 498 | |
   | Q2 depuis un numéro de service, p50 | 333 ms (130) | 505 ms (259) | 43 ms |
 
-  Q3 tient le seuil proposé de 500 ms, mais sans marge sous Firefox avec clé. Le banc ne tire que 5 chemins pour Q3 (`drawGraphCases`) : son « p95 » est le pire des 5, et le seuil se juge cas par cas. Le coût restant des parcours lourds vient de la matérialisation des identifiants (recherche dans le dictionnaire paginé et déchiffrement), pas du CSR.
+  Le banc ne tire que 5 chemins pour Q3 (`drawGraphCases`) : son « p95 » est le pire des 5, et le seuil se juge cas par cas. Ces mesures sont faites **à chaud** : Q1 et Q2 tournent avant Q3 sur la même base ouverte et remplissent les caches. Un second passage (`*-p1-froid.json`) mesure aussi Q3 **à froid**, base fermée puis rouverte avant chaque cas, sans chauffe (le cache de pages du système reste chaud). Pire des 5 cas, en ms :
+
+  | | Chromium, clé | Chromium, sans clé | Firefox, clé | Firefox, sans clé |
+  |---|---|---|---|---|
+  | 1er passage, à chaud | 340 | 136 | 498 | 282 |
+  | 2e passage, à chaud | 380 | 141 | 878 | 696 |
+  | 2e passage, à froid | 411 | 224 | 895 | 609 |
+
+  **Q3 tient le seuil proposé de 500 ms sous Chromium, à froid comme à chaud. Sous Firefox, il ne le tient pas de façon fiable** : d'un passage à l'autre, les mêmes cas varient du simple au double, voire plus, et le froid n'ajoute que 0 à 60 %. Le coût restant des parcours lourds vient de la matérialisation des identifiants (recherche dans le dictionnaire paginé et déchiffrement), pas du CSR.
 - **Leçon de la tranche** : le cache d'identifiants évinçait d'abord par `Map.entries().next()`. Sur une `Map` dont on supprime des entrées, ce parcours saute les trous laissés par les suppressions et devient quadratique : 5,9 s contre 80 ms pour 540 000 insertions (Node 24), et Q3 à 2 s au lieu de 750 ms. L'éviction passe désormais par un anneau d'ids. Son gain vient des identifiants qui reviennent d'une requête à l'autre (voisins des nœuds très connectés) : Q3 au pire passe de 750 à 340 ms sous Chromium avec clé. Avec des accès toujours nouveaux, il coûte environ 25 % sous Node.
+- **Décisions pour la tranche 2, le delta** (2026-11-07) :
+  - **le delta passe avant l'optimisation de Q3 sous Firefox** : la fusion change le chemin de lecture, et Q3 sera optimisé sur le chemin définitif. Q3 sous Firefox reste un écart ouvert de la P1 ;
+  - **chaque arête est un document avec un id obligatoire**, fourni par l'appelant. Le segment stocke une colonne d'ids paginée et triée. Le format de segment v1 change donc avant toute diffusion ; le surcoût sur disque sera mesuré ;
+  - **chaque vidage écrit un nouveau segment** (§5, Stockage). La lecture fusionne les segments et le delta. Les suppressions de documents d'anciens segments sont des marques de suppression. La compaction reste en P2.
 - **Reste à faire** : delta SQLite3MC, fusion et vidage ; `get`, `find`, `putMany`, `deleteMany` ; positions et texte dans les segments ; tests de crash dans le navigateur.
 
 ### 7.1 Bancs P0 (`bench/`, `npm run bench -- --size … --engines sqlite,sqlite-cache,dexie --browsers chromium,firefox`)
@@ -253,7 +265,7 @@ Mesures du prototype retenu : option B, AES-256-GCM, blocs de 64 Kio, cache de 6
 | Mémoire du Worker | < 500 Mo (proposé) | **non mesurée** ; le prototype ne borne que le clair (§5, Mémoire) | idem |
 | Opérations courantes dans le delta, chiffré | meilleures qu'IndexedDB chiffré (proposé) | **non comparé** : delta mesuré seul (BIGDATA §9.4), Dexie n'est pas chiffré dans les bancs | idem |
 
-Le moteur de `src/` (P1, tranche 1, graphe seulement) retrouve ces chiffres à un facteur près : Q2 sur l'année à 10 et 16 ms, Q3 au pire à 340 et 498 ms, avec clé (§7, État de la P1).
+Le moteur de `src/` (P1, tranche 1, graphe seulement), avec clé : Q2 sur l'année à 10 et 16 ms ✓ ; Q3 au pire à 340 à 411 ms sous Chromium ✓, mais de 498 à 895 ms sous Firefox selon le passage ✗ (§7, État de la P1).
 
 Seul le seuil de Q2 est validé ; les autres sont des propositions. Q2 depuis un numéro de service, très connecté, prend 248 et 433 ms (pas de seuil). Les parcours lourds (Q3, Q2 à 3 sauts, Q2 depuis un numéro de service) paient encore +67 à +149 % de déchiffrement : un budget séparé pour le graphe, ou des blocs plus grands pour le CSR, restent à mesurer.
 

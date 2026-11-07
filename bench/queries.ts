@@ -401,7 +401,38 @@ export async function runGraphQueries(e: GraphEngine, p: Params, n: number, budg
   const out: Measure[] = [];
   await graphQueries(sharedAlgorithms(e), p, cases, budgetMs, adder(out, log));
   if (e.kernel !== undefined) await graphQueries(kernelAlgorithms(e.kernel), p, cases, budgetMs, adder(out, log, 'noyau'));
+  await coldShortestPath(e, cases, budgetMs, adder(out, log));
   return out;
+}
+
+/**
+ * Q3 à froid : la base est fermée puis rouverte avant chaque cas (caches du moteur vides), sans chauffe.
+ * Seulement pour les moteurs qui savent se rouvrir ; le cache de pages du système reste chaud.
+ */
+async function coldShortestPath(e: GraphEngine, c: GraphCases, budgetMs: number, add: (m: Promise<Measure>) => Promise<void>): Promise<void> {
+  const reopen = (e as { reopen?: () => Promise<void> }).reopen;
+  if (reopen === undefined) return;
+  const algo = sharedAlgorithms(e);
+  const m: Measure = { query: 'Q3', label: 'plus court chemin, 4 sauts au plus, à froid (base rouverte avant chaque cas)', runs: 0, ms: [], p50: null, p95: null, max: null, counts: [], hashes: [], correct: null, notes: [] };
+  const started = performance.now();
+  for (const [a, b] of c.q3Pairs) {
+    await reopen.call(e);
+    const t0 = performance.now();
+    const r = await algo.shortestPath(a, b, 4, ALL_TIME);
+    m.ms.push(performance.now() - t0);
+    m.counts.push(r === null ? -1 : r.length - 1);
+    m.hashes.push(r === null ? 'aucun' : String(r.length - 1));
+    if (performance.now() - started > budgetMs) {
+      m.notes.push(`budget de ${budgetMs / 1000} s dépassé : ${m.ms.length} cas sur ${c.q3Pairs.length}`);
+      break;
+    }
+  }
+  const sorted = [...m.ms].sort((x, y) => x - y);
+  m.runs = sorted.length;
+  m.p50 = percentile(sorted, 0.5);
+  m.p95 = percentile(sorted, 0.95);
+  m.max = sorted.at(-1) ?? null;
+  await add(Promise.resolve(m));
 }
 
 export async function runQueries(e: QueryEngine, p: Params, n: number, budgetMs: number, log: (s: string) => void): Promise<Measure[]> {
@@ -529,5 +560,6 @@ async function runQueries_(e: QueryEngine, p: Params, n: number, budgetMs: numbe
   );
 
   if (e.kernel !== undefined) await graphQueries(kernelAlgorithms(e.kernel), p, cases, budgetMs, adder(out, log, 'noyau'));
+  await coldShortestPath(e, cases, budgetMs, adder(out, log));
   return out;
 }
