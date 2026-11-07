@@ -812,6 +812,29 @@ export class Segment {
     return out;
   }
 
+  /** Position du premier id strictement après `after` dans l'ordre des ids (0 si `after` est null). */
+  async firstIdAfter(after: string | null): Promise<number> {
+    if (after === null || this.meta.docs === 0) return 0;
+    let lo = 0;
+    let hi = this.docFence.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.docFence[mid]! <= after) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo === 0) return 0;
+    const start = (lo - 1) * FENCE;
+    const group = await this.idsAt(start, Math.min(this.meta.docs, start + FENCE));
+    let a = 0;
+    let b = group.length;
+    while (a < b) {
+      const mid = (a + b) >>> 1;
+      if (group[mid]! <= after) a = mid + 1;
+      else b = mid;
+    }
+    return start + a;
+  }
+
   /** Nœud dont la plage du CSR contient l'entrée p : dernier u tel que offsets[u] <= p. */
   private ownerOf(p: number): number {
     let lo = 0;

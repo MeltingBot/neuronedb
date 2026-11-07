@@ -1,7 +1,7 @@
 // Client du thread principal : proxy RPC vers le Worker de la base. Rien n'est chargé à l'import ;
 // le Worker est créé à `open()` et terminé à `close()`.
 
-import type { Doc, EdgeFields, EngineStats, TimeWindow } from '../engine';
+import type { CollectionInfo, Doc, EdgeFields, EngineStats, TimeWindow } from '../engine';
 import type { Condition } from '../indexes/fields';
 import type { Rect } from '../storage/points';
 import { unpackAdjacent, type PackedAdjacent } from '../shared';
@@ -136,9 +136,10 @@ export class NeuroneDB {
 
   /**
    * Copie brute d'une base fermée sous un autre nom, quel que soit son format (pour la garder avant
-   * une migration, par exemple) : la copie s'ouvre avec la même clé. La base source doit être fermée
-   * partout (sinon BUSY) et la cible absente ou vide (sinon INVALID). Rend le nombre de fichiers et
-   * d'octets copiés.
+   * une migration, par exemple) : la copie s'ouvre avec la même clé, et prend autant de place que la
+   * base. La base source doit être fermée partout (sinon BUSY), la cible ne pas être une base (sinon
+   * INVALID), et l'espace libre suffire (vérifié avant de commencer, sinon INVALID). Une copie qui
+   * échoue n'en laisse rien. Rend le nombre de fichiers et d'octets copiés.
    */
   static async copy(name: string, to: string): Promise<{ files: number; bytes: number }> {
     const unlockFrom = await NeuroneDB.lockTab(name);
@@ -241,6 +242,36 @@ export class NeuroneDB {
    */
   ensureIndex(collection: string, path: string, opts: { fold?: boolean } = {}): Promise<void> {
     return this.call({ op: 'ensureIndex', collection, path, fold: opts.fold });
+  }
+
+  /**
+   * Parcours complet d'une collection, sans index, une page de `limit` documents (1 000 par défaut,
+   * 10 000 au plus) dans l'ordre des ids ; `next` se passe en `after` pour la page suivante (null à la
+   * fin). Une écriture entre deux pages peut y apparaître ou non.
+   */
+  scan(collection: string, q: { limit?: number; after?: string | null } = {}): Promise<{ docs: Doc[]; next: string | null }> {
+    return this.call({ op: 'scan', collection, limit: q.limit, after: q.after });
+  }
+
+  /**
+   * Export en flux d'une collection : ses documents par lots de `batch` (1 000 par défaut), dans
+   * l'ordre des ids, sans tout charger. Pour un export cohérent (une sauvegarde), ne pas écrire dans
+   * la collection pendant l'export.
+   *
+   *   for await (const docs of db.exportCollection('fiches')) zip.add(docs);
+   */
+  async *exportCollection(collection: string, opts: { batch?: number } = {}): AsyncGenerator<Doc[], void, undefined> {
+    let after: string | null = null;
+    do {
+      const page: { docs: Doc[]; next: string | null } = await this.scan(collection, { limit: opts.batch ?? 1000, after });
+      if (page.docs.length > 0) yield page.docs;
+      after = page.next;
+    } while (after !== null);
+  }
+
+  /** Collections et leurs déclarations (champs d'arête, index), pour un export complet et sa relecture. */
+  collections(): Promise<CollectionInfo[]> {
+    return this.call({ op: 'collections' });
   }
 
   /**

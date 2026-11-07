@@ -86,6 +86,9 @@ const OPS: [string, (db: Engine) => Promise<unknown>][] = [
   ['adjacent', (db) => db.adjacent('liens', ['n1', 'n2', 'n3'])],
   ['neighbors', (db) => db.neighbors('liens', 'n4', { depth: 2 })],
   ['path', (db) => db.path('liens', 'n5', 'n42')],
+  ['scan', async (db) => {
+    for (const c of ['liens', 'fiches']) for (let after: string | null = null, n = 0; n < 50; n++) if ((after = (await db.scan(c, { limit: 200, after })).next) === null) break;
+  }],
   ['stats', async (db) => db.stats()],
   ['compactLiens', (db) => db.compact('liens')],
   ['compactFiches', (db) => db.compact('fiches')],

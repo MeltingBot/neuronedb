@@ -50,6 +50,16 @@ try {
     wrong = e.code;
   }
   check(wrong === 'WRONG_KEY', `mauvaise clé : ${wrong}`);
+  // Export en flux et déclarations.
+  db = await NeuroneDB.open({ name, key });
+  const exported = [];
+  for await (const docs of db.exportCollection('liens', { batch: 2 })) exported.push(...docs);
+  const viaGet = await db.getMany('liens', exported.map((d) => d.id));
+  check(exported.length > 0 && exported.every((d, i) => canon(d) === canon(viaGet[i])), `export : ${exported.length} documents`);
+  check(exported.every((d, i) => i === 0 || exported[i - 1].id < d.id), 'export dans l’ordre des ids');
+  const decl = await db.collections();
+  check(decl.some((c) => c.name === 'liens' && c.edges?.from === 'source' && c.indexes.some((x) => x.kind === 'field' && x.path === 'nature')), `collections : ${JSON.stringify(decl)}`);
+  await db.close();
   // Copie brute sous un autre nom : base fermée exigée, cible neuve, la copie s'ouvre avec la même clé.
   const copied = await NeuroneDB.copy(name, `${name}-copie`);
   check(copied.files > 0 && copied.bytes > 0, `copie : ${JSON.stringify(copied)}`);

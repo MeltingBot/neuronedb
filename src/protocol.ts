@@ -34,6 +34,8 @@ export type Request =
   | { op: 'compact'; collection: string }
   | { op: 'ensureIndex'; collection: string; path: string; fold?: boolean }
   | { op: 'find'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
+  | { op: 'scan'; collection: string; limit?: number; after?: string | null }
+  | { op: 'collections' }
   | { op: 'ensurePointIndex'; collection: string; name: string; x: string; y: string }
   | { op: 'ensureIntervalIndex'; collection: string; name: string; start: string; end?: string }
   | { op: 'inBox'; collection: string; name: string; rect: Rect; limit?: number }

@@ -37,7 +37,11 @@ async function handle(req: Request): Promise<unknown> {
       checkName(req.from);
       checkName(req.to);
       if (req.from === req.to) throw new NeuroneDBError('INVALID', 'Copie : même nom de base');
-      return copyBase(await OpfsDir.at(['neuronedb', req.from]), await OpfsDir.at(['neuronedb', req.to]));
+      const free = async () => {
+        const e = await navigator.storage.estimate().catch(() => null);
+        return e?.quota === undefined || e.usage === undefined ? null : e.quota - e.usage;
+      };
+      return copyBase(await OpfsDir.at(['neuronedb', req.from]), await OpfsDir.at(['neuronedb', req.to]), free);
     }
     case 'open': {
       if (engine !== null) throw new NeuroneDBError('INVALID', 'Base déjà ouverte dans ce Worker');
@@ -87,6 +91,10 @@ async function handle(req: Request): Promise<unknown> {
       return need().ensureIndex(req.collection, req.path, { fold: req.fold });
     case 'find':
       return need().find(req.collection, { where: req.where, limit: req.limit, after: req.after });
+    case 'scan':
+      return need().scan(req.collection, { limit: req.limit, after: req.after });
+    case 'collections':
+      return need().collections();
     case 'ensurePointIndex':
       return need().ensurePointIndex(req.collection, req.name, { x: req.x, y: req.y });
     case 'ensureIntervalIndex':

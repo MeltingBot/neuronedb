@@ -103,6 +103,14 @@ export const DEFAULT_BULK_CHUNK_DOCS = 500_000;
 export const DEFAULT_BULK_CHUNK_BYTES = 256 * 2 ** 20;
 export const DEFAULT_MAX_SEGMENTS = 8;
 
+/** Une collection et ses déclarations (`collections()`) : de quoi la recréer à l'identique. */
+export interface CollectionInfo {
+  name: string;
+  edges: EdgeFields | null;
+  /** Index déclarés : { kind: 'field', path, fold }, { kind: 'interval', name, start, end? }, { kind: 'point', name, x, y }, { kind: 'text', name, paths }. */
+  indexes: IndexSpec[];
+}
+
 /** Déclaration d'une collection, rangée dans le manifeste. */
 interface CollectionMeta {
   /** Champs d'arête, ou null pour une collection de documents simples. */
@@ -1064,18 +1072,84 @@ export class Engine {
         if (pos[k]! < 0) next.push(i);
         else if (masks === undefined || !masks.has(ids[i]!)) hits.push(k);
       });
-      const at = hits.map((k) => pos[k]!);
-      const bodies = await seg.bodies(at);
-      let edges: ({ from: string; to: string; at: number } | null)[] = hits.map(() => null);
-      if (c.edges !== null && hits.length > 0) {
-        const ends = await seg.edgesAt(at);
-        const names = await seg.names(ends.flatMap((e) => [e.src, e.dst]));
-        edges = ends.map((e, j) => ({ from: names[2 * j]!, to: names[2 * j + 1]!, at: e.at }));
-      }
-      hits.forEach((k, j) => (out[rest[k]!] = rebuild(ids[rest[k]!]!, bodies[j]!, c.edges, edges[j]!)));
+      const docs = await this.materialize(c, seg, hits.map((k) => ids[rest[k]!]!), hits.map((k) => pos[k]!));
+      hits.forEach((k, j) => (out[rest[k]!] = docs[j]!));
       rest = next;
     }
     return out;
+  }
+
+  /** Documents d'un segment à ces positions (leurs ids donnés), corps et champs d'arête reconstruits. */
+  private async materialize(c: Collection, seg: Segment, ids: readonly string[], at: number[]): Promise<Doc[]> {
+    if (at.length === 0) return [];
+    const bodies = await seg.bodies(at);
+    let edges: ({ from: string; to: string; at: number } | null)[] = at.map(() => null);
+    if (c.edges !== null) {
+      const ends = await seg.edgesAt(at);
+      const names = await seg.names(ends.flatMap((e) => [e.src, e.dst]));
+      edges = ends.map((e, j) => ({ from: names[2 * j]!, to: names[2 * j + 1]!, at: e.at }));
+    }
+    return ids.map((id, j) => rebuild(id, bodies[j]!, c.edges, edges[j]!));
+  }
+
+  /**
+   * Parcours complet d'une collection, sans index, par pages dans l'ordre des ids (unités UTF-16) :
+   * segments et delta fusionnés, versions masquées écartées. `after` : id du dernier document de la
+   * page précédente (`next`, null à la fin ; rarement, une dernière page vide). Une écriture entre deux
+   * pages peut y apparaître ou non : pour un export cohérent, l'hôte n'écrit pas pendant le parcours.
+   */
+  async scan(collection: string, q: { limit?: number; after?: string | null } = {}): Promise<{ docs: Doc[]; next: string | null }> {
+    const c = this.existing(collection);
+    const limit = Engine.limitOf(q.limit, 1000, 10_000, 'scan');
+    const after = q.after ?? null;
+    if (after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'scan : after doit être un id');
+    // Candidats : au plus `limit` ids visibles par segment après `after`, et ceux du delta.
+    const cands: { id: string; s: number; pos: number }[] = [];
+    let cut = false; // un segment a encore des ids après ses `limit` candidats
+    for (let s = 0; s < c.segments.length; s++) {
+      const seg = c.segments[s]!;
+      const masks = c.masks.get(seg.meta.id);
+      let p = await seg.firstIdAfter(after);
+      let taken = 0;
+      while (p < seg.meta.docs && taken < limit) {
+        const end = Math.min(seg.meta.docs, p + limit);
+        const ids = await seg.idsAt(p, end);
+        let i = 0;
+        for (; i < ids.length && taken < limit; i++) {
+          if (masks !== undefined && masks.has(ids[i]!)) continue;
+          cands.push({ id: ids[i]!, s, pos: p + i });
+          taken++;
+        }
+        if (taken === limit && (i < ids.length || end < seg.meta.docs)) cut = true;
+        p = end;
+      }
+    }
+    for (const id of c.docs.keys()) if (after === null || id > after) cands.push({ id, s: -1, pos: -1 });
+    cands.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const page = cands.slice(0, limit);
+    for (let k = 1; k < page.length; k++) if (page[k]!.id === page[k - 1]!.id) throw new NeuroneDBError('CORRUPT', `scan : deux versions visibles de ${page[k]!.id}`);
+    const out: Doc[] = new Array(page.length);
+    const bySeg = new Map<number, number[]>();
+    page.forEach((x, k) => {
+      if (x.s < 0) out[k] = structuredClone(c.docs.get(x.id)!);
+      else {
+        let l = bySeg.get(x.s);
+        if (l === undefined) bySeg.set(x.s, (l = []));
+        l.push(k);
+      }
+    });
+    for (const [s, ks] of bySeg) {
+      const docs = await this.materialize(c, c.segments[s]!, ks.map((k) => page[k]!.id), ks.map((k) => page[k]!.pos));
+      ks.forEach((k, j) => (out[k] = docs[j]!));
+    }
+    const more = cands.length > limit || cut;
+    return { docs: out, next: more && page.length > 0 ? page[page.length - 1]!.id : null };
+  }
+
+  /** Collections et leurs déclarations (arêtes, index), pour un export complet. */
+  collections(): CollectionInfo[] {
+    this.check();
+    return [...this.colls.entries()].map(([name, c]) => ({ name, edges: c.edges, indexes: structuredClone(c.meta.indexes) }));
   }
 
   /** Document d'id donné, ou null s'il n'existe pas. */

@@ -149,11 +149,20 @@ describe('Format et migrations', () => {
     db.close();
     await expect(copyBase(new MemoryDir(), new MemoryDir())).rejects.toMatchObject({ code: 'INVALID' });
     await expect(copyBase(src, copy)).rejects.toMatchObject({ code: 'INVALID' });
-    // Panne d'écriture pendant la copie : la cible n'a pas de manifeste (copié en dernier).
+    // Panne d'écriture pendant la copie : rien ne reste de la cible.
     const cut = new MemoryDir();
     cut.writeBudget = 20_000;
     await expect(copyBase(src, cut)).rejects.toThrow();
-    expect((await cut.list()).some((n) => n.startsWith('manifest-'))).toBe(false);
+    expect(await cut.list()).toEqual([]);
+    // Restes d'une copie coupée sans nettoyage (sans manifeste) : la tentative suivante les remplace.
+    cut.writeBudget = null;
+    cut.store('reste', new Uint8Array(10));
+    await copyBase(src, cut);
+    expect(new Set(await cut.list())).toEqual(new Set(await src.list()));
+    // Espace insuffisant : refus avant d'écrire.
+    const small = new MemoryDir();
+    await expect(copyBase(src, small, async () => 1000)).rejects.toMatchObject({ code: 'INVALID', message: expect.stringMatching(/espace insuffisant/) });
+    expect(await small.list()).toEqual([]);
   });
 
   it('FORMAT et son détail traversent le Worker (forme sérialisée)', () => {
