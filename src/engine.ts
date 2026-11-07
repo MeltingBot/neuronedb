@@ -111,6 +111,13 @@ export interface CollectionInfo {
   indexes: IndexSpec[];
 }
 
+/** Une entrée de `writeMany` : écritures et suppressions d'une collection. */
+export interface WriteOp {
+  collection: string;
+  put?: readonly Doc[];
+  delete?: readonly string[];
+}
+
 /** Déclaration d'une collection, rangée dans le manifeste. */
 interface CollectionMeta {
   /** Champs d'arête, ou null pour une collection de documents simples. */
@@ -623,50 +630,84 @@ export class Engine {
    * Écrit des documents (nouveaux ou retouchés), en une transaction du delta. Dans un lot, le dernier
    * document d'un id l'emporte. Une collection non déclarée est créée (documents simples).
    */
-  async putMany(collection: string, docs: readonly Doc[]): Promise<void> {
-    const journal = this.needJournal();
-    checkCollection(collection);
-    if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
-    if (!Array.isArray(docs)) throw new NeuroneDBError('INVALID', 'Tableau de documents attendu');
-    if (docs.length === 0) return;
-    if (!this.colls.has(collection)) await this.ensureCollection(collection);
-    const c = this.colls.get(collection)!;
-    const last = new Map<string, { doc: Doc; text: string }>();
-    for (const d of docs) {
-      const text = checkDoc(d, c.edges);
-      last.set(d.id, { doc: JSON.parse(text) as Doc, text });
-    }
-    const masks = await this.liveSegmentVersions(
-      collection,
-      c,
-      [...last.keys()].filter((id) => !c.docs.has(id)),
-    );
-    const puts: DeltaDoc[] = [...last.values()].map(({ doc, text }) => ({ coll: collection, id: doc.id, body: text }));
-    await journal.append({ puts, deletes: [], masks });
-    // Le miroir ne change qu'une fois la transaction validée.
-    this.mirrorMasks(c, masks);
-    for (const { doc } of last.values()) c.putDoc(doc);
-    await this.flushIfFull();
+  putMany(collection: string, docs: readonly Doc[]): Promise<void> {
+    if (!Array.isArray(docs)) return Promise.reject(new NeuroneDBError('INVALID', 'Tableau de documents attendu'));
+    return this.writeMany([{ collection, put: docs }]);
   }
 
   /** Supprime des documents par id, en une transaction du delta. Un id inconnu est ignoré. */
-  async deleteMany(collection: string, ids: readonly string[]): Promise<void> {
+  deleteMany(collection: string, ids: readonly string[]): Promise<void> {
+    return this.writeMany([{ collection, delete: ids }]);
+  }
+
+  /**
+   * Écritures et suppressions sur une ou plusieurs collections, en **une seule** transaction du delta
+   * (tout ou rien, même après un crash). Les entrées s'appliquent dans l'ordre ; dans une entrée, les
+   * suppressions avant les écritures ; pour un même id, la dernière action l'emporte. Tout le lot est
+   * validé avant d'écrire : un document invalide le fait refuser en entier (INVALID). Une collection
+   * non déclarée qui reçoit des documents est créée (documents simples) ; une suppression dans une
+   * collection inconnue est ignorée.
+   */
+  async writeMany(ops: readonly WriteOp[]): Promise<void> {
     const journal = this.needJournal();
-    checkCollection(collection);
-    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) throw new NeuroneDBError('INVALID', "Tableau d'ids attendu");
-    const c = this.colls.get(collection);
-    if (c === undefined) return;
-    const uniq = [...new Set(ids)];
-    const inDelta = uniq.filter((id) => c.docs.has(id));
-    const masks = await this.liveSegmentVersions(
-      collection,
-      c,
-      uniq.filter((id) => !c.docs.has(id)),
-    );
-    if (inDelta.length === 0 && masks.length === 0) return;
-    await journal.append({ puts: [], deletes: inDelta.map((id) => ({ coll: collection, id })), masks });
-    this.mirrorMasks(c, masks);
-    for (const id of inDelta) c.dropDoc(id);
+    if (!Array.isArray(ops)) throw new NeuroneDBError('INVALID', "Tableau d'opérations attendu");
+    // 1. Validation de tout le lot, et état final par (collection, id).
+    const finals = new Map<string, Map<string, { doc: Doc; text: string } | null>>();
+    for (const op of ops) {
+      if (typeof op !== 'object' || op === null) throw new NeuroneDBError('INVALID', 'Opération invalide : objet { collection, put?, delete? } attendu');
+      checkCollection(op.collection);
+      if (this.loading.has(op.collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${op.collection}`);
+      if (op.put !== undefined && !Array.isArray(op.put)) throw new NeuroneDBError('INVALID', 'Tableau de documents attendu');
+      if (op.delete !== undefined && (!Array.isArray(op.delete) || op.delete.some((id: unknown) => typeof id !== 'string'))) throw new NeuroneDBError('INVALID', "Tableau d'ids attendu");
+      const edges = this.colls.get(op.collection)?.edges ?? null;
+      let f = finals.get(op.collection);
+      if (f === undefined) finals.set(op.collection, (f = new Map()));
+      for (const id of op.delete ?? []) f.set(id, null);
+      for (const d of op.put ?? []) {
+        const text = checkDoc(d, edges);
+        f.delete(d.id); // l'ordre d'insertion suit la dernière action
+        f.set(d.id, { doc: JSON.parse(text) as Doc, text });
+      }
+    }
+    // 2. Collections à créer (documents simples) : seulement celles qui reçoivent des documents.
+    for (const [name, f] of finals) {
+      if (!this.colls.has(name) && [...f.values()].some((x) => x !== null)) await this.ensureCollection(name);
+    }
+    // 3. Une trame : documents, suppressions dans le delta, masques des versions des segments.
+    const puts: DeltaDoc[] = [];
+    const deletes: { coll: string; id: string }[] = [];
+    const masks: DeltaMask[] = [];
+    const plan: { c: Collection; masks: DeltaMask[]; drops: string[]; docs: Doc[] }[] = [];
+    for (const [name, f] of finals) {
+      const c = this.colls.get(name);
+      if (c === undefined) continue; // suppressions seules dans une collection inconnue
+      const m = await this.liveSegmentVersions(
+        name,
+        c,
+        [...f.keys()].filter((id) => !c.docs.has(id)),
+      );
+      const drops: string[] = [];
+      const docs: Doc[] = [];
+      for (const [id, x] of f) {
+        if (x !== null) {
+          puts.push({ coll: name, id, body: x.text });
+          docs.push(x.doc);
+        } else if (c.docs.has(id)) {
+          deletes.push({ coll: name, id });
+          drops.push(id);
+        }
+      }
+      masks.push(...m);
+      plan.push({ c, masks: m, drops, docs });
+    }
+    if (puts.length === 0 && deletes.length === 0 && masks.length === 0) return;
+    await journal.append({ puts, deletes, masks });
+    // Le miroir ne change qu'une fois la transaction validée.
+    for (const p of plan) {
+      this.mirrorMasks(p.c, p.masks);
+      for (const id of p.drops) p.c.dropDoc(id);
+      for (const d of p.docs) p.c.putDoc(d);
+    }
     await this.flushIfFull();
   }
 

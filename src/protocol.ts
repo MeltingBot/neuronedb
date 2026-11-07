@@ -1,6 +1,6 @@
 // Messages entre le client (thread principal) et le Worker.
 
-import type { Doc, EdgeFields, TimeWindow } from './engine';
+import type { Doc, EdgeFields, TimeWindow, WriteOp } from './engine';
 import type { Condition } from './indexes/fields';
 import type { Rect } from './storage/points';
 import type { ErrorShape } from './errors';
@@ -29,6 +29,7 @@ export type Request =
   | { op: 'get'; collection: string; id: string }
   | { op: 'getMany'; collection: string; ids: string[] }
   | { op: 'putMany'; collection: string; docs: Doc[] }
+  | { op: 'writeMany'; ops: WriteOp[] }
   | { op: 'deleteMany'; collection: string; ids: string[] }
   | { op: 'flush' }
   | { op: 'compact'; collection: string }

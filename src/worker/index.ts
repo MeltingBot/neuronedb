@@ -79,6 +79,8 @@ async function handle(req: Request): Promise<unknown> {
       return need().get(req.collection, req.id);
     case 'getMany':
       return need().getMany(req.collection, req.ids);
+    case 'writeMany':
+      return need().writeMany(req.ops);
     case 'putMany':
       return need().putMany(req.collection, req.docs);
     case 'deleteMany':

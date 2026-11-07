@@ -63,6 +63,7 @@ await load.add([{ id, from, to, at }]);             // documents JSON `{ id, ...
 await load.commit();                                // un segment par lot de bulkChunkDocs, publiés d'un coup puis compactés
 await db.putMany('calls', docs);                    // une transaction du delta par appel (grouper les écritures)
 await db.deleteMany('calls', ids);
+await db.writeMany([{ collection: 'liens', delete: ids }, { collection: 'fiches', put: docs }]); // plusieurs collections, une transaction
 await db.get('calls', id); await db.getMany('calls', ids);
 await db.flush();                                   // sinon automatique au-delà de deltaMaxRows (50 000)
 await db.compact('calls');                          // un seul segment, à lancer au repos ; après un vidage, compaction par niveaux (maxSegments, 8)

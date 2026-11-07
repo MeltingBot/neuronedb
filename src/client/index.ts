@@ -1,7 +1,7 @@
 // Client du thread principal : proxy RPC vers le Worker de la base. Rien n'est chargé à l'import ;
 // le Worker est créé à `open()` et terminé à `close()`.
 
-import type { CollectionInfo, Doc, EdgeFields, EngineStats, TimeWindow } from '../engine';
+import type { CollectionInfo, Doc, EdgeFields, EngineStats, TimeWindow, WriteOp } from '../engine';
 import type { Condition } from '../indexes/fields';
 import type { Rect } from '../storage/points';
 import { unpackAdjacent, type PackedAdjacent } from '../shared';
@@ -204,6 +204,18 @@ export class NeuroneDB {
   /** Paires (nœud demandé, voisin) des arêtes de la fenêtre, dans les deux sens, chaque voisin une fois par nœud. */
   async adjacent(collection: string, ids: string[], opts: { window?: TimeWindow } = {}): Promise<[string, string][]> {
     return unpackAdjacent(ids, await this.call<PackedAdjacent>({ op: 'adjacent', collection, ids, window: opts.window }));
+  }
+
+  /**
+   * Écritures et suppressions sur plusieurs collections en une seule transaction (tout ou rien, même
+   * après un crash) : par exemple un élément et ses liens. Entrées appliquées dans l'ordre ; dans une
+   * entrée, les suppressions avant les écritures ; pour un même id, la dernière action l'emporte. Un
+   * document invalide fait refuser tout le lot (INVALID).
+   *
+   *   await db.writeMany([{ collection: 'liens', delete: ['l1', 'l2'] }, { collection: 'elements', delete: ['e1'] }]);
+   */
+  writeMany(ops: WriteOp[]): Promise<void> {
+    return this.call({ op: 'writeMany', ops });
   }
 
   /**
