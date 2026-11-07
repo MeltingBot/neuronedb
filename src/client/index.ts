@@ -22,7 +22,7 @@ export interface OpenOptions {
   deltaMaxRows?: number;
   /** Documents au plus par segment d'un chargement en masse (500 000 par défaut) : borne la mémoire du chargement. */
   bulkChunkDocs?: number;
-  /** Segments au plus par collection avant une compaction automatique après un vidage (8 par défaut). */
+  /** Compaction par niveaux après un vidage : fusion dès que `maxSegments` segments ont le même niveau de taille (8 par défaut). */
   maxSegments?: number;
 }
 
@@ -141,8 +141,9 @@ export class NeuroneDB {
 
   /**
    * Réunit les segments de la collection en un seul, sans les versions masquées (le delta est vidé
-   * d'abord). Fait aussi automatiquement après un chargement en masse de plusieurs lots, et quand une
-   * collection dépasse `maxSegments`. Durée proportionnelle à la taille de la collection.
+   * d'abord). Fait aussi automatiquement après un chargement en masse de plusieurs lots. Durée
+   * proportionnelle à la taille de la collection, pendant laquelle la base ne répond pas : à lancer au
+   * repos (après un vidage, la compaction automatique est par niveaux et ne réécrit que les petits segments).
    */
   compact(collection: string): Promise<void> {
     return this.call({ op: 'compact', collection });

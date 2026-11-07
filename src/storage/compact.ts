@@ -12,7 +12,7 @@ import { NeuroneDBError } from '../errors';
 import { idOfKey } from '../indexes/fields';
 import { BloomFilter } from './bloom';
 import type { Dir } from './fs';
-import { FENCE, opaqueName, type FileRole, type IndexFiles, type Segment, type SegmentMeta } from './segment';
+import { FENCE, opaqueName, type FileRole, type IndexFiles, type Segment, type SegmentMask, type SegmentMeta } from './segment';
 import { StreamWriter } from './writer';
 
 const encoder = new TextEncoder();
@@ -188,7 +188,7 @@ export async function mergeSegments(
   ring: KeyRing | null,
   blockBytes: number,
   sources: MergeSource[],
-  opts: { edges: boolean; indexes: readonly string[] },
+  opts: MergeOptions,
 ): Promise<SegmentMeta> {
   const ws = new Writers(dir, ring, blockBytes);
   try {
@@ -199,7 +199,14 @@ export async function mergeSegments(
   }
 }
 
-async function merge(ws: Writers, sources: MergeSource[], opts: { edges: boolean; indexes: readonly string[] }): Promise<SegmentMeta> {
+export interface MergeOptions {
+  edges: boolean;
+  indexes: readonly string[];
+  /** Masques que les segments fusionnés portent sur d'autres segments : le segment fusionné les porte à son tour. */
+  carryMasks?: readonly SegmentMask[];
+}
+
+async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): Promise<SegmentMeta> {
   const k = sources.length;
   const files = {} as Record<FileRole, string>;
 
@@ -424,7 +431,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: { edges: boolean
     files.bodyBytes = await ws.whole(new Uint8Array(0));
     files.bodyOffsets = await ws.whole(new Uint8Array(0));
   }
-  files.masks = await ws.whole(encoder.encode('[]'));
+  files.masks = await ws.whole(encoder.encode(JSON.stringify((opts.carryMasks ?? []).map((x) => [x.seg, x.id, x.u, x.v, x.at]))));
 
   // ---------- 4. index de champ : fusion des index de chaque segment ----------
   const indexes: Record<string, IndexFiles> = {};

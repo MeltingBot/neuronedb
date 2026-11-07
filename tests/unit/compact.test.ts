@@ -121,19 +121,46 @@ describe('Compaction', () => {
     });
   }
 
-  it('compaction automatique au-delà de maxSegments', async () => {
-    const rng = createRng('auto');
-    const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 20, maxSegments: 3, delta: { sqlite3, vfs, filename: freshFile() } });
+  it('compaction par niveaux : la base reste intacte, les masques passent de fusion en fusion', async () => {
+    const rng = createRng('niveaux');
+    const dir = new MemoryDir();
+    const opts: EngineOptions = { deltaMaxRows: 20, maxSegments: 3, bulkChunkDocs: 100_000, delta: { sqlite3, vfs, filename: freshFile() } };
+    let db = await Engine.open(dir, opts);
     await db.ensureCollection('c', { edges: DEFAULT_EDGE_FIELDS });
     await db.ensureIndex('c', 'kind');
     const model = new Map<string, Doc>();
-    for (let i = 0; i < 12; i++) {
-      const puts = Array.from({ length: 20 }, (_, j) => edge(rng, `a${i}-${j}`));
+    const base = Array.from({ length: 800 }, (_, i) => edge(rng, `b${String(i).padStart(3, '0')}`));
+    const l = await db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS });
+    await l.add(base);
+    await l.commit();
+    for (const d of base) model.set(d.id, d);
+    type Internal = { colls: Map<string, { segments: { meta: { id: string; docs: number } }[] }> };
+    const segs = () => (db as unknown as Internal).colls.get('c')!.segments;
+    const baseId = segs()[0]!.meta.id;
+    let maxSeen = 0;
+    for (let i = 0; i < 40; i++) {
+      // Nouveaux documents, retouches et suppressions de documents de la base (masques sur la base).
+      const ids = [...model.keys()];
+      const puts = [...Array.from({ length: 12 }, (_, j) => edge(rng, `a${i}-${j}`)), ...Array.from({ length: 4 }, () => edge(rng, ids[randInt(rng, ids.length)]!))];
       await db.putMany('c', puts);
       for (const d of puts) model.set(d.id, d);
-      expect(db.stats().collections['c']!.segments).toBeLessThanOrEqual(3);
+      const dels = Array.from({ length: 3 }, () => ids[randInt(rng, ids.length)]!).filter((id) => model.has(id));
+      await db.deleteMany('c', dels);
+      for (const id of dels) model.delete(id);
+      maxSeen = Math.max(maxSeen, segs().length);
+      expect(segs()[0]!.meta.id).toBe(baseId); // jamais réécrite automatiquement
+      if (i % 10 === 9) {
+        await expectModel(db, model, ['n0', 'n1', 'n7', 'n49']);
+        db.close();
+        db = await Engine.open(dir, opts);
+        await expectModel(db, model, ['n0', 'n1', 'n7', 'n49']);
+      }
     }
-    await expectModel(db, model, ['n0', 'n1', 'n2']);
+    // Sans compaction par niveaux, plus de 40 segments ; avec, quelques-uns par niveau.
+    expect(maxSeen).toBeLessThan(12);
+    await db.compact('c');
+    expect(segs().length).toBe(1);
+    await expectModel(db, model, ['n0', 'n1', 'n7', 'n49']);
     db.close();
   });
 

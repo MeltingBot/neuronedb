@@ -81,8 +81,8 @@ export interface EngineOptions {
    */
   bulkChunkDocs?: number;
   /**
-   * Segments au plus par collection avant une compaction automatique, après un vidage (8 par
-   * défaut). La compaction réécrit toute la collection : sur une grosse collection, elle prend du temps.
+   * Compaction par niveaux après un vidage (8 par défaut) : dès que `maxSegments` segments ont le même
+   * niveau de taille, eux seuls sont fusionnés. La compaction complète reste à `compact()`.
    */
   maxSegments?: number;
   /** @internal Tests : appelé entre la publication d'un vidage et la purge du delta. */
@@ -398,9 +398,11 @@ export class Engine {
         const c = new Collection(meta);
         engine.colls.set(name, c);
         for (const sm of meta.segments) c.segments.push(await Segment.open(dir, manifest.ring, cache, sm, engine.nameCap));
+        // Masques portés par chaque segment ; ceux qui visent un segment disparu (fusionné depuis) sont ignorés.
+        const alive = new Set(c.segments.map((x) => x.meta.id));
         for (const seg of c.segments) {
+          seg.masks = seg.masks.filter((m) => alive.has(m.seg));
           for (const m of seg.masks) c.maskSet(m.seg).add(m.id, m.u, m.v, m.at);
-          seg.masks = [];
         }
       }
       await engine.removeOrphans();
@@ -685,13 +687,69 @@ export class Engine {
       const c = this.colls.get(name)!;
       c.meta = collections[name]!;
       const seg = await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
-      seg.masks = []; // déjà dans les MaskSet de la collection
+      // seg.masks : les masques qu'il porte (déjà dans les MaskSet de la collection), gardés pour une fusion partielle.
       c.segments.push(seg);
       c.docs.clear();
       c.adj.clear();
       c.deltaMasks = [];
     }
-    for (const name of written.keys()) if (this.colls.get(name)!.segments.length > this.maxSegments) await this.compact(name);
+    for (const name of written.keys()) await this.autoCompact(name);
+  }
+
+  /**
+   * Compaction par niveaux, après un vidage : le niveau d'un segment est le logarithme, en base
+   * `maxSegments`, de sa taille rapportée à `deltaMaxRows`. Dès qu'un niveau compte `maxSegments`
+   * segments, eux seuls sont fusionnés (le résultat monte d'un niveau). Le gros segment d'un
+   * chargement en masse n'est donc réécrit qu'après beaucoup d'écritures ; la compaction complète
+   * reste à `compact()`.
+   */
+  private async autoCompact(name: string): Promise<void> {
+    const c = this.colls.get(name)!;
+    const fanout = Math.max(2, Math.floor(this.maxSegments));
+    const level = (seg: Segment) => (seg.meta.docs <= this.deltaMaxRows ? 0 : Math.floor(Math.log(seg.meta.docs / this.deltaMaxRows) / Math.log(fanout) + 1e-9));
+    for (;;) {
+      const byLevel = new Map<number, Segment[]>();
+      for (const seg of c.segments) {
+        const l = level(seg);
+        let list = byLevel.get(l);
+        if (list === undefined) byLevel.set(l, (list = []));
+        list.push(seg);
+      }
+      const full = [...byLevel.entries()].filter(([, list]) => list.length >= fanout).sort((a, b) => a[0] - b[0])[0];
+      if (full === undefined) return;
+      await this.mergeMembers(name, c, full[1]);
+    }
+  }
+
+  /**
+   * Fusionne ces segments en un seul, placé au rang du plus récent d'entre eux. Les versions masquées
+   * sont écartées ; les masques qu'ils portent sur d'autres segments encore présents passent au
+   * segment fusionné.
+   */
+  private async mergeMembers(name: string, c: Collection, members: Segment[]): Promise<void> {
+    const ids = new Set(members.map((x) => x.meta.id));
+    const alive = new Set(c.segments.map((x) => x.meta.id));
+    const seen = new Set<string>();
+    const carry = members
+      .flatMap((x) => x.masks)
+      .filter((m) => !ids.has(m.seg) && alive.has(m.seg) && !seen.has(m.seg + '\u0000' + m.id) && seen.add(m.seg + '\u0000' + m.id));
+    const sources = members.map((seg) => ({ seg, masks: c.masks.get(seg.meta.id) }));
+    const meta = await mergeSegments(this.dir, this.manifest.ring, this.body.blockBytes, sources, { edges: c.edges !== null, indexes: c.meta.indexes, carryMasks: carry });
+    const newest = members.reduce((a, x) => Math.max(a, c.segments.indexOf(x)), -1);
+    const order: (Segment | null)[] = [];
+    c.segments.forEach((x, i) => {
+      if (i === newest) order.push(null); // place du segment fusionné
+      else if (!ids.has(x.meta.id)) order.push(x);
+    });
+    const metas = order.map((x) => (x === null ? meta : x.meta));
+    const cm: CollectionMeta = { ...c.meta, segments: metas };
+    await this.publish({ ...this.body, collections: { ...this.body.collections, [name]: cm } });
+    const merged = await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
+    merged.masks = carry.slice();
+    c.meta = cm;
+    c.segments = order.map((x) => x ?? merged);
+    for (const id of ids) c.masks.delete(id);
+    for (const seg of members) await this.discardSegment(seg);
   }
 
   /**
@@ -705,15 +763,8 @@ export class Engine {
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     if (this.delta !== null && this.deltaRows > 0) await this.flush();
     if (c.segments.length <= 1 && c.maskCount === 0) return;
-    const sources = c.segments.map((seg) => ({ seg, masks: c.masks.get(seg.meta.id) }));
-    const meta = await mergeSegments(this.dir, this.manifest.ring, this.body.blockBytes, sources, { edges: c.edges !== null, indexes: c.meta.indexes });
-    const cm: CollectionMeta = { ...c.meta, segments: [meta] };
-    await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: cm } });
-    const old = c.segments;
-    c.meta = cm;
-    c.segments = [await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap)];
+    await this.mergeMembers(collection, c, [...c.segments]);
     c.masks = new Map();
-    for (const seg of old) await this.discardSegment(seg);
   }
 
   // ---------- parcours ----------

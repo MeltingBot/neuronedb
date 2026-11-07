@@ -64,7 +64,7 @@ await db.putMany('calls', docs);                    // une transaction du delta 
 await db.deleteMany('calls', ids);
 await db.get('calls', id); await db.getMany('calls', ids);
 await db.flush();                                   // sinon automatique au-delà de deltaMaxRows (50 000)
-await db.compact('calls');                          // un seul segment ; automatique au-delà de maxSegments (8)
+await db.compact('calls');                          // un seul segment, à lancer au repos ; après un vidage, compaction par niveaux (maxSegments, 8)
 await db.ensureIndex('fiches', 'pays');             // index de champ (chemin pointé), requis par find
 await db.ensureIndex('fiches', 'nom', { fold: true }); // textes sans accents ni majuscules (« Émilie » = « emilie »)
 await db.find('fiches', { where: { pays: 'FR' }, limit, after });   // ou { date: { gte, lt } } ; rend { docs, next }
@@ -164,12 +164,13 @@ npm run generate      # génération des jeux de données simulés
 npm run bench         # bancs de mesure, résultats dans bench/results/ (--size, --engines, --browsers, --label, --cache, --block, --cleanup)
 npm run bench:summary # synthèse des résultats
 npm run bench:delta   # banc 6 : delta SQLite3MC, écritures et tests de crash (BIGDATA.md §9.4)
+npm run bench:crash   # tests de crash du moteur : SIGKILL ou onglet fermé pendant écritures, vidages, compactions (--browsers, --kills, --how)
 npm run dev           # page de banc interactive, port 5179
 npm run build:crypto  # recompile le module Rust/WASM (XChaCha20-Poly1305, SIMD128)
 npm run test:crypto   # tests natifs du module Rust
 ```
 
-À créer : `npm run build` (tsc + vite en mode bibliothèque) et `npm run test:browser` (Vitest browser mode : OPFS, Worker, crash).
+À créer : `npm run build` (tsc + vite en mode bibliothèque). Les tests dans le navigateur passent pour l'instant par les bancs (`bench:crash`, `bench`).
 
 - `--label` s'ajoute aux noms des fichiers de résultats : sans lui, deux passages du même jour s'écrasent.
 - `--cache 16,64,256` (moteurs `segments-*-paged`) : budgets du cache de blocs en clair, en Mio ; la base est importée une fois puis réutilisée. `--block 64,256` : tailles des blocs de scellement, en Kio (une base par taille). `--cleanup` supprime le profil du navigateur après chaque moteur : un profil du jeu large pèse de 0,4 à 3 Go.
