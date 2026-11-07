@@ -59,7 +59,7 @@ async function handle(req: Request): Promise<unknown> {
       return id;
     }
     case 'bulkLoad.add':
-      loader(req.loader).add(req.batch);
+      await loader(req.loader).add(req.batch);
       return null;
     case 'bulkLoad.commit': {
       const l = loader(req.loader);
@@ -67,7 +67,7 @@ async function handle(req: Request): Promise<unknown> {
       return l.commit();
     }
     case 'bulkLoad.abort':
-      loaders.get(req.loader)?.abort();
+      await loaders.get(req.loader)?.abort();
       loaders.delete(req.loader);
       return null;
     case 'adjacent':
@@ -93,7 +93,7 @@ async function handle(req: Request): Promise<unknown> {
     case 'stats':
       return need().stats();
     case 'close':
-      for (const l of loaders.values()) l.abort();
+      for (const l of loaders.values()) await l.abort();
       loaders.clear();
       engine?.close();
       engine = null;

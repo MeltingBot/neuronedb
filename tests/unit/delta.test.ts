@@ -83,7 +83,7 @@ describe('Delta', () => {
       const model = new Map<string, EdgeInput>();
       const base = Array.from({ length: 1500 }, (_, i) => edge(rng, `b${String(i).padStart(5, '0')}`, 60));
       const l = (await db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS }));
-      l.add(base);
+      await l.add(base);
       await l.commit();
       for (const e of base) model.set(e.id, e);
       const nodes = ['n0', 'n1', 'n7', 'n13', 'n59', 'absent', ...Array.from({ length: 12 }, (_, i) => `n${(i * 11) % 60}`)];
@@ -191,7 +191,7 @@ describe('Delta', () => {
       let db = await Engine.open(dir, crashing);
       const l = (await db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS }));
       const base = Array.from({ length: 300 }, (_, i) => edge(rng, `b${i}`, 30));
-      l.add(base);
+      await l.add(base);
       await l.commit();
       for (const e of base) model.set(e.id, e);
       const puts = [...Array.from({ length: 50 }, (_, i) => edge(rng, `n${i}`, 30)), { ...edge(rng, 'b7', 30) }];

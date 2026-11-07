@@ -55,11 +55,11 @@ Ces contraintes viennent de l'architecture actuelle de ZN, et il faut les respec
 API publique **implémentée** (P1, `src/index.ts`) :
 
 ```ts
-const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs?, deltaMaxRows? });
+const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs?, deltaMaxRows?, bulkChunkDocs? });
 await db.ensureCollection('liens', { edges: { from: 'source', to: 'cible', at: 'date' } }); // avant la 1re écriture
 const load = await db.bulkLoad('calls', { edges: DEFAULT_EDGE_FIELDS }); // collection neuve ; documents simples sans `edges`
 await load.add([{ id, from, to, at }]);             // documents JSON `{ id, ... }`, par lots
-await load.commit();                                // segment écrit, puis publié par le manifeste
+await load.commit();                                // un segment par lot de bulkChunkDocs, publiés d'un coup
 await db.putMany('calls', docs);                    // une transaction du delta par appel (grouper les écritures)
 await db.deleteMany('calls', ids);
 await db.get('calls', id); await db.getMany('calls', ids);

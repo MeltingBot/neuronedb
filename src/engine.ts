@@ -17,6 +17,7 @@ import { FileBusyError, type Dir } from './storage/fs';
 import { Manifest } from './storage/manifest';
 import { FILE_ROLES, NAME_CACHE_ENTRIES, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { idOfKey, keysOf, matches, parsePath, rangeOf, type Condition } from './indexes/fields';
+import { BloomFilter } from './storage/bloom';
 import { Dictionary } from './storage/columns';
 import { DEFAULT_EDGE_FIELDS, UNDATED, unpackAdjacent, type PackedAdjacent } from './shared';
 
@@ -73,6 +74,11 @@ export interface EngineOptions {
   delta?: DeltaOptions;
   /** Lignes du delta (documents et masques) au-delà desquelles il est vidé en segment (50 000 par défaut). */
   deltaMaxRows?: number;
+  /**
+   * Documents au plus par segment d'un chargement en masse (500 000 par défaut) : la mémoire du
+   * chargement est bornée par un lot, plus environ 10 bits par document chargé.
+   */
+  bulkChunkDocs?: number;
   /** @internal Tests : appelé entre la publication d'un vidage et la purge du delta. */
   afterFlushPublish?: () => void;
 }
@@ -80,6 +86,7 @@ export interface EngineOptions {
 export const DEFAULT_CACHE_BYTES = 64 * 2 ** 20;
 export const DEFAULT_SEGMENT_BLOCK_BYTES = 64 * 1024;
 export const DEFAULT_DELTA_MAX_ROWS = 50_000;
+export const DEFAULT_BULK_CHUNK_DOCS = 500_000;
 
 /** Déclaration d'une collection, rangée dans le manifeste. */
 interface CollectionMeta {
@@ -330,6 +337,7 @@ export class Engine {
     private readonly nameCap: number,
     private readonly deltaMaxRows: number,
     private readonly afterFlushPublish: (() => void) | undefined,
+    private readonly bulkChunkDocs: number,
     private delta: DeltaStore | null = null,
   ) {}
 
@@ -367,7 +375,9 @@ export class Engine {
     }
     if (body.deltaId !== null && opts.delta === undefined) throw new NeuroneDBError('INVALID', 'Cette base a un delta : elle ne peut pas être ouverte sans lui');
     const cache = new BlockCache(cacheBytes, body.blockBytes);
-    const engine = new Engine(dir, manifest, body, cache, cacheBytes, opts.nameCacheEntries ?? NAME_CACHE_ENTRIES, deltaMaxRows, opts.afterFlushPublish);
+    const chunk = opts.bulkChunkDocs ?? DEFAULT_BULK_CHUNK_DOCS;
+    if (!Number.isInteger(chunk) || chunk < 1) throw new NeuroneDBError('INVALID', 'Taille de lot du chargement en masse invalide');
+    const engine = new Engine(dir, manifest, body, cache, cacheBytes, opts.nameCacheEntries ?? NAME_CACHE_ENTRIES, deltaMaxRows, opts.afterFlushPublish, chunk);
     try {
       for (const [name, meta] of Object.entries(body.collections)) {
         const c = new Collection(meta);
@@ -482,23 +492,37 @@ export class Engine {
       throw new NeuroneDBError('INVALID', `Collection déjà chargée : ${collection} (les écritures suivantes passent par putMany)`);
     }
     this.loading.add(collection);
-    return new BulkLoader(this, collection, c.edges, c.meta.indexes);
+    return new BulkLoader(this, collection, c.edges, c.meta.indexes, this.bulkChunkDocs);
   }
 
-  /** @internal Écrit le segment d'un chargement en masse, le publie, puis l'ouvre. */
-  async publishBulk(collection: string, names: string[], edges: EdgeBuffer, ids: readonly string[], bodies: readonly string[], keys: Map<string, string[]>): Promise<SegmentMeta> {
+  /** @internal Écrit (sans le publier) un segment d'un chargement en masse, et l'ouvre. */
+  async writeBulkSegment(names: string[], edges: EdgeBuffer, ids: readonly string[], bodies: readonly string[], keys: Map<string, string[]>): Promise<Segment> {
+    this.check();
+    const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names, edges, docIds: ids, bodies });
+    meta.indexes = await this.writeIndexes(keys);
+    return Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
+  }
+
+  /** @internal Publie d'un coup les segments d'un chargement en masse. */
+  async publishBulk(collection: string, segs: Segment[]): Promise<void> {
     this.check();
     try {
       const c = this.existing(collection);
-      const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names, edges, docIds: ids, bodies });
-      meta.indexes = await this.writeIndexes(keys);
-      const cm: CollectionMeta = { ...c.meta, segments: [meta] };
+      const cm: CollectionMeta = { ...c.meta, segments: [...c.meta.segments, ...segs.map((s) => s.meta)] };
       await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: cm } });
       c.meta = cm;
-      c.segments.push(await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap));
-      return meta;
+      c.segments.push(...segs);
     } finally {
       this.loading.delete(collection);
+    }
+  }
+
+  /** @internal Supprime les fichiers d'un segment jamais publié (chargement abandonné). */
+  async discardSegment(seg: Segment): Promise<void> {
+    seg.close();
+    const m = seg.meta;
+    for (const name of [...FILE_ROLES.map((r) => m.files[r]), ...Object.values(m.indexes ?? {}).flatMap((f) => [f.bytes, f.offsets, f.fence])]) {
+      await this.dir.remove(name).catch(() => {});
     }
   }
 
@@ -1067,19 +1091,23 @@ export class BulkLoader {
   private ids: string[] = [];
   private bodies: string[] = [];
   private keys: Map<string, string[]>;
+  /** Segments déjà écrits (pas encore publiés), avec le filtre et les bornes de leurs ids. */
+  private written: { seg: Segment; bloom: BloomFilter; min: string; max: string }[] = [];
+  private total = 0;
   private done = false;
 
   constructor(
     private readonly engine: Engine,
     readonly collection: string,
     private readonly fields: EdgeFields | null,
-    indexes: readonly string[],
+    private readonly indexes: readonly string[],
+    private readonly chunkDocs: number,
   ) {
     this.keys = new Map(indexes.map((p) => [p, []]));
   }
 
-  /** Ajoute un lot de documents ; un lot invalide est refusé en entier. */
-  add(batch: readonly Doc[]): void {
+  /** Ajoute un lot de documents ; un lot invalide est refusé en entier. Un segment est écrit tous les `bulkChunkDocs` documents. */
+  async add(batch: readonly Doc[]): Promise<void> {
     if (this.done) throw new NeuroneDBError('CLOSED', 'Chargement déjà terminé');
     for (const d of batch) checkDoc(d, this.fields);
     for (const d of batch) {
@@ -1090,30 +1118,77 @@ export class BulkLoader {
       this.ids.push(d.id);
       this.bodies.push(segmentBody(d, this.fields));
       for (const [path, list] of this.keys) for (const k of keysOf(d, parsePath(path))) list.push(k);
+      this.total++;
+      if (this.ids.length >= this.chunkDocs) await this.spill();
     }
   }
 
   get count(): number {
-    return this.ids.length;
+    return this.total;
   }
 
-  /** Écrit le segment et le publie ; rend le nombre de nœuds et de documents. Un id en double est refusé (INVALID). */
-  async commit(): Promise<{ nodes: number; docs: number }> {
-    if (this.done) throw new NeuroneDBError('CLOSED', 'Chargement déjà terminé');
-    this.done = true;
-    const meta = await this.engine.publishBulk(this.collection, this.names.values, this.edges, this.ids, this.bodies, this.keys);
+  /** Écrit le lot en cours comme un segment (non publié), après avoir vérifié ses ids contre les lots précédents. */
+  private async spill(): Promise<void> {
+    const ids = this.ids;
+    let min = ids[0] ?? '';
+    let max = min;
+    for (const id of ids) {
+      if (id < min) min = id;
+      if (id > max) max = id;
+    }
+    // Ids en double d'un lot à l'autre : bornes disjointes (ids croissants : rien à faire), sinon filtre puis vérification.
+    for (const w of this.written) {
+      if (ids.length === 0 || min > w.max || max < w.min) continue;
+      const candidates = ids.filter((id) => w.bloom.mayContain(id));
+      if (candidates.length === 0) continue;
+      const pos = await w.seg.positions(candidates);
+      const dup = candidates.find((_, i) => pos[i]! >= 0);
+      if (dup !== undefined) throw new NeuroneDBError('INVALID', `Id en double dans le chargement : ${dup}`);
+    }
+    const seg = await this.engine.writeBulkSegment(this.names.values, this.edges, ids, this.bodies, this.keys);
+    this.written.push({ seg, bloom: BloomFilter.build(ids), min, max });
     this.names = new Dictionary();
     this.edges = new EdgeBuffer();
     this.ids = [];
     this.bodies = [];
-    this.keys = new Map();
-    return { nodes: meta.n, docs: meta.docs };
+    this.keys = new Map(this.indexes.map((p) => [p, []]));
   }
 
-  /** Abandonne le chargement sans rien publier. */
-  abort(): void {
+  /**
+   * Écrit le dernier lot et publie tous les segments d'un coup. Rend le nombre de documents, de
+   * segments, et de nœuds (somme par segment : un nœud présent dans deux lots compte deux fois). Un id
+   * en double est refusé (INVALID).
+   */
+  async commit(): Promise<{ nodes: number; docs: number; segments: number }> {
+    if (this.done) throw new NeuroneDBError('CLOSED', 'Chargement déjà terminé');
+    this.done = true;
+    try {
+      if (this.ids.length > 0 || this.written.length === 0) await this.spill();
+      await this.engine.publishBulk(
+        this.collection,
+        this.written.map((w) => w.seg),
+      );
+    } catch (err) {
+      for (const w of this.written) await this.engine.discardSegment(w.seg);
+      this.engine.abandon(this.collection);
+      throw err;
+    } finally {
+      this.names = new Dictionary();
+      this.edges = new EdgeBuffer();
+      this.ids = [];
+      this.bodies = [];
+    }
+    const segs = this.written.map((w) => w.seg);
+    this.written = [];
+    return { nodes: segs.reduce((n, s) => n + s.meta.n, 0), docs: this.total, segments: segs.length };
+  }
+
+  /** Abandonne le chargement sans rien publier ; les segments déjà écrits sont supprimés. */
+  async abort(): Promise<void> {
     if (this.done) return;
     this.done = true;
+    for (const w of this.written) await this.engine.discardSegment(w.seg);
+    this.written = [];
     this.engine.abandon(this.collection);
   }
 }

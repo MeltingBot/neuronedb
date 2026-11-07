@@ -94,7 +94,7 @@ describe('find', () => {
       const model = new Map<string, Doc>();
       const base = Array.from({ length: 600 }, (_, i) => doc(rng, `f${String((i * 37) % 600).padStart(3, '0')}-${i}`));
       const l = await db.bulkLoad('fiches');
-      l.add(base);
+      await l.add(base);
       await l.commit();
       for (const d of base) model.set(d.id, d);
       for (const p of ['score', 'tags', 'pos.x', 'date']) await db.ensureIndex('fiches', p); // déclarés après
@@ -168,7 +168,7 @@ describe('find', () => {
     const opts: EngineOptions = { key: KEY, delta: { sqlite3, vfs, filename: freshFile() } };
     let db = await Engine.open(dir, opts);
     const l = await db.bulkLoad('c');
-    l.add([{ id: 'a', v: 1 }, { id: 'b', v: 2 }, { id: 'c', v: 3 }]);
+    await l.add([{ id: 'a', v: 1 }, { id: 'b', v: 2 }, { id: 'c', v: 3 }]);
     await l.commit();
     await db.ensureIndex('c', 'v');
     db.close();

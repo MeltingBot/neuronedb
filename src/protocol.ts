@@ -11,6 +11,7 @@ export interface OpenArgs {
   blockBytes?: number;
   busyTimeoutMs?: number;
   deltaMaxRows?: number;
+  bulkChunkDocs?: number;
 }
 
 export type Request =

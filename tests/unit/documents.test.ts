@@ -54,8 +54,8 @@ describe('Documents', () => {
       // Un document sans autre champ que son id : corps vide.
       base.push({ id: 'nu' });
       const l = await db.bulkLoad('objets');
-      l.add(base);
-      expect(await l.commit()).toEqual({ nodes: 0, docs: base.length });
+      await l.add(base);
+      expect(await l.commit()).toEqual({ nodes: 0, docs: base.length, segments: 1 });
       for (const d of base) model.set(d.id, d);
       let fresh = 0;
       for (let round = 0; round < 8; round++) {
@@ -100,7 +100,7 @@ describe('Documents', () => {
       { id: 'l3', source: 'A', cible: 'C', date: 5_000, props: { couleur: 'rouge' } },
       { id: 'l4', source: 'C', cible: 'C' }, // boucle sans date
     ];
-    l.add(links);
+    await l.add(links);
     await l.commit();
     const check = async () => {
       expect(await db.get('liens', 'l1')).toEqual(links[0]);

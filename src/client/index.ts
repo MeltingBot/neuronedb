@@ -20,6 +20,8 @@ export interface OpenOptions {
   busyTimeoutMs?: number;
   /** Lignes du delta au-delà desquelles il est vidé en segment (50 000 par défaut). */
   deltaMaxRows?: number;
+  /** Documents au plus par segment d'un chargement en masse (500 000 par défaut) : borne la mémoire du chargement. */
+  bulkChunkDocs?: number;
 }
 
 class Rpc {
@@ -66,7 +68,7 @@ export class BulkLoad {
     return this.rpc.call({ op: 'bulkLoad.add', loader: this.id, batch });
   }
 
-  commit(): Promise<{ nodes: number; docs: number }> {
+  commit(): Promise<{ nodes: number; docs: number; segments: number }> {
     return this.rpc.call({ op: 'bulkLoad.commit', loader: this.id });
   }
 
@@ -88,7 +90,7 @@ export class NeuroneDB {
     const key = opts.key === undefined ? null : new Uint8Array(opts.key);
     try {
       await rpc.call(
-        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows } },
+        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows, bulkChunkDocs: opts.bulkChunkDocs } },
         key === null ? [] : [key.buffer],
       );
     } catch (err) {
