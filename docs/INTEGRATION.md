@@ -1,0 +1,270 @@
+# Intégrer NeuroneDB dans une application hôte
+
+Notice pour la session qui branchera NeuroneDB dans ZeroNeurone (ZN), et pour tout autre hôte. Elle ne
+décrit que l'API publique (`src/index.ts`) et les règles d'usage ; le pourquoi est dans
+[DESIGN.md](DESIGN.md), les limites assumées dans son §10. L'adaptateur côté ZN vit dans ZN : on ne
+l'écrit pas ici, et NeuroneDB n'importe jamais rien de ZN.
+
+État au 2026-11-08 : format 4 (le premier diffusé), version 0.0.0 du paquet.
+
+## 1. Rôle
+
+- NeuroneDB est une **persistance et un moteur d'index** : documents JSON par collections, voisinage
+  (graphe), points 2D, intervalles de temps, plein texte. Il tourne dans un Worker, sur OPFS.
+- Dans ZN, **Y.js reste la source de vérité** des données éditées. NeuroneDB ne sait rien des CRDT :
+  l'hôte lui envoie des lots d'écritures et lui pose des requêtes.
+- Aucune ontologie : les noms de collections, de champs et d'index sont choisis par l'hôte.
+
+## 2. Chargement
+
+```ts
+const { NeuroneDB } = await import('neuronedb'); // rien n'est chargé avant ; le Worker naît à open()
+```
+
+- Paquet ESM, `sideEffects: false`. Le client fait environ 16 Ko (5,6 Ko compressé) ; le Worker du
+  moteur est un fichier à part (`dist/assets/index-*.js`), chargé par
+  `new Worker(new URL(…, import.meta.url), { type: 'module' })`, que Vite sait suivre.
+- Aucun WASM, aucune dépendance au chargement.
+- Navigateurs essayés : Chromium et Firefox (`npm run test:browser`). Safari : non essayé.
+
+## 3. Ouvrir une base
+
+```ts
+const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint8Array de 32 octets, ou absente
+```
+
+- **`name`** : `[A-Za-z0-9._-]`, 1 à 128 caractères. Une base = un répertoire OPFS `neuronedb/<name>/`.
+- **`key`** : la clé brute de l'hôte (pour ZN, sa DEK de 32 octets). NeuroneDB ne dérive aucune clé et
+  ne voit aucun mot de passe. La clé est copiée vers le Worker ; celle de l'hôte reste à l'hôte.
+  - Avec clé : tout est chiffré sur le disque (AES-256-GCM par blocs), index et journal compris.
+  - Sans clé : rien n'est chiffré ; chaque bloc porte un CRC-32 (corruption détectée, pas une
+    altération volontaire).
+  - Une mauvaise clé, ou une base chiffrée ouverte sans clé : `WRONG_KEY`, à l'ouverture.
+- Options utiles : `cacheBytes` (64 Mio par défaut : budget du cache de blocs déchiffrés),
+  `deltaMaxRows` (50 000 : lignes du journal avant un vidage automatique), `upgrade` (§9).
+- **Une base par quoi ?** C'est à l'hôte de choisir, mais le verrou est par base (§4) : avec une seule
+  base pour tous les dossiers, un second onglet ne pourrait ouvrir aucun dossier. Une base par dossier
+  laisse deux dossiers dans deux onglets. Dans ce cas, voir le manque du §12 (suppression d'une base).
+
+## 4. Un seul onglet par base
+
+- Le second onglet qui ouvre une base déjà ouverte reçoit **`BUSY` tout de suite** (verrou Web Locks).
+  Pour ZN : c'est le signal de basculer sur son mode collaboratif.
+- `await db.close()` libère la base ; fermer puis rouvrir dans le même onglet marche. Si l'onglet se
+  ferme ou plante, le navigateur libère le verrou.
+- Dans un même onglet, l'hôte et ses plugins **partagent la même instance** : ne pas ouvrir deux
+  fois la même base.
+
+## 5. Modèle de données
+
+- Documents JSON `{ id, ... }`, `id` chaîne non vide, sans caractère NUL, fourni par l'hôte.
+- **Collection d'arêtes** : à déclarer avant sa première écriture.
+
+  ```ts
+  await db.ensureCollection('liens', { edges: { from: 'source', to: 'cible', at: 'date' } });
+  ```
+
+  Ses documents gardent tout leur corps et sont indexés dans le voisinage. `at` est facultatif.
+- **Dates des arêtes** : millisecondes entières, sur toute la plage des dates de JavaScript (avant 1970
+  comprises). Une arête **sans date** n'apparaît dans aucune fenêtre de temps finie, seulement dans une
+  requête sans limite (`UNDATED`) : c'est le comportement de la timeline de ZN.
+- **Index**, déclarés à l'exécution (sans effet s'ils existent déjà ; `INVALID` s'ils existent autrement) :
+
+  | Déclaration | Sert à |
+  |---|---|
+  | `ensureIndex(c, 'chemin.pointé', { fold })` | `find` (égalité ou bornes) ; `fold` : sans accents ni majuscules |
+  | `ensurePointIndex(c, nom, { x, y })` | `inBox` (canevas, carte en coordonnées brutes) |
+  | `ensureIntervalIndex(c, nom, { start, end? })` | `inWindow` (chevauchement) |
+  | `ensureTextIndex(c, nom, [chemins])` | `search` |
+
+  Déclarer un index sur des données existantes le construit pour tout ce qui est déjà écrit.
+
+## 6. Écrire
+
+- **Grouper les écritures** : chaque appel est une transaction du journal, forcée sur le disque. Une
+  écriture par vidage de Y.js, pas une par document.
+- **`writeMany`** pour tout ce qui doit être atomique, sur une ou plusieurs collections :
+
+  ```ts
+  await db.writeMany([
+    { collection: 'liens', delete: ['l1', 'l2'] },
+    { collection: 'elements', delete: ['e1'], put: [nouvelElement] },
+  ]);
+  ```
+
+  - Tout ou rien, même après un crash.
+  - Entrées dans l'ordre ; dans une entrée, suppressions avant écritures ; pour un même id, la dernière
+    action l'emporte.
+  - Un document invalide fait refuser tout le lot (`INVALID`) : rien n'est écrit.
+- `putMany(c, docs)` et `deleteMany(c, ids)` en sont deux cas particuliers. Écrire un document
+  existant le remplace en entier (pas de fusion de champs).
+- **Imports massifs** (ForeNeurone) : `bulkLoad` sur une collection **neuve ou vide**, par lots de
+  `add`, puis `commit` (tout est publié d'un coup ; `abort` abandonne). Les ajouts suivants passent par
+  `writeMany`. Un `commit` de plusieurs lots réunit ensuite les segments : la base ne répond pas
+  pendant ce temps (§11).
+- Le vidage du journal en segment et la compaction par niveaux sont automatiques. `compact(c)` réunit
+  tout en un segment : à lancer au repos, car la base ne répond pas pendant sa durée.
+
+## 7. Lire
+
+| Appel | Rend | Pagination, limites |
+|---|---|---|
+| `get(c, id)`, `getMany(c, ids)` | le document, ou `null` | — |
+| `find(c, { where: { champ: cond } })` | `{ docs, next }` triés par (valeur, id) | une condition sur **un seul** champ indexé ; `limit` 100 par défaut, 10 000 au plus ; `next` → `after` |
+| `scan(c, { limit, after })` | `{ docs, next }` par id | parcours sans index ; 1 000 par défaut, 10 000 au plus |
+| `inBox(c, nom, rect, { limit })` | `{ docs, truncated }` | rectangle bornes comprises ; **sans ordre ni curseur** ; 1 000 par défaut, 100 000 au plus |
+| `inWindow(c, nom, [t0, t1])` | `{ docs, next }` par (début, id) | chevauchement, bornes comprises ; 100 par défaut, 10 000 au plus |
+| `search(c, nom, texte, { prefix })` | `{ docs, next }` | tous les mots ; le dernier comme début de mot (2 lettres au moins) ; **sans pertinence** ; un document peut revenir d'une page à l'autre quand le début de mot mène |
+| `adjacent(c, ids, { window })` | paires `[nœud, voisin]` | un voisin une fois par nœud |
+| `neighbors(c, id, { depth, window, limit })` | ids atteints | `depth` 1 par défaut |
+| `path(c, a, b, { maxDepth, window })` | plus court chemin (extrémités comprises), ou `null` | `maxDepth` 4 par défaut, 64 au plus ; bien plus rapide qu'une suite d'`adjacent` (§13) |
+
+Les intersections (deux conditions de `find`, un `find` dans une zone) sont à faire chez l'hôte pour
+l'instant (planificateur : P2).
+
+## 8. Suivre une requête (`subscribe`)
+
+Pour que les stores (Zustand pour ZN) deviennent le cache d'une requête plutôt qu'une copie du dossier :
+
+```ts
+const stop = await db.subscribe<{ docs: Doc[]; truncated: boolean }>(
+  { op: 'inBox', collection: 'elements', name: 'canevas', rect: vueVisible, limit: 5000 },
+  (r) => store.setVisible(r.docs), // tout de suite, puis à chaque changement
+  (err) => signaler(err),          // erreur de réévaluation (CORRUPT, QUOTA…)
+);
+// …
+await stop();
+```
+
+- Requêtes suivies : `get`, `getMany`, `find`, `scan`, `inBox`, `inWindow`, `search`, `neighbors`, `path`
+  (mêmes paramètres que l'appel direct, avec `op` et `collection`).
+- **Groupé par lot** : le Worker réévalue quand il n'a plus de requête en attente ; plusieurs écritures
+  rapprochées donnent une notification. Pas de notification si le résultat n'a pas changé.
+- Seuls les abonnements qu'un lot peut toucher sont rejoués (un document qui quitte ou rejoint le
+  résultat) ; `neighbors` et `path` le sont à chaque écriture dans leur collection. Une vue touchée est
+  rejouée en entier. Mesure sous Node seulement (DESIGN, État de la P1) ; dans un navigateur : non mesuré.
+- Changer de vue (défilement, zoom) : se désabonner et s'abonner à la nouvelle requête.
+- Une exception levée dans le rappel de l'hôte ne casse pas le canal ; elle est relancée hors du
+  traitement (elle apparaît dans la console de l'hôte).
+
+## 9. Erreurs
+
+Toutes les erreurs sont des `NeuroneDBError` avec un `code` stable ; aucune promesse n'est laissée sans
+rejet typé.
+
+| Code | Sens | Que faire côté hôte |
+|---|---|---|
+| `INVALID` | argument invalide, ou limite du format (2^31 − 1 documents par segment) | bug de l'appelant : corriger l'appel |
+| `CLOSED` | base fermée, chargement déjà terminé | rouvrir |
+| `BUSY` | base ouverte dans un autre onglet | mode collaboratif (ZN) |
+| `WRONG_KEY` | clé refusée, ou base chiffrée sans clé | redemander la clé |
+| `FORMAT` | format d'une autre version ; `info: { found, current, upgradable }` | §10 |
+| `QUOTA` | stockage du navigateur plein ; `info.committed` | §11 |
+| `CORRUPT` | une donnée **lue sur le disque** a été vérifiée et refusée | données abîmées : proposer une sauvegarde ou une restauration |
+| `INTERNAL` | erreur du moteur lui-même (bug) ; les données ne sont pas en cause | **ne pas conclure à une corruption** ; garder le message pour le diagnostic |
+
+Le message de chaque erreur garde le détail (fichier, valeur refusée) : à journaliser tel quel.
+
+## 10. Versions et migration
+
+- Une version plus ancienne de NeuroneDB **n'ouvre jamais** une base plus récente
+  (`FORMAT`, `upgradable: false`).
+- Une base d'un format plus ancien est **refusée tant que l'hôte n'a pas donné son accord** :
+
+  ```ts
+  try {
+    db = await NeuroneDB.open({ name, key });
+  } catch (e) {
+    if (e.code === 'FORMAT' && e.info?.upgradable) {
+      // demander à l'utilisateur ; garder une copie d'abord
+      await NeuroneDB.copy(name, `${name}-avant-migration`);
+      db = await NeuroneDB.open({ name, key, upgrade: true });
+    } else throw e;
+  }
+  ```
+
+- La migration est **irréversible** : après elle, une version plus ancienne de ZN ne peut plus ouvrir
+  la base. Si le retour arrière compte, diffuser en deux temps : la version N sait migrer sans
+  l'imposer, la version N + 1 migre.
+- `NeuroneDB.copy(nom, copie)` : copie brute d'une base **fermée**, quel que soit son format ; la copie
+  s'ouvre avec la même clé. Elle prend autant de place que la base (espace vérifié avant, sinon
+  `QUOTA`) ; une copie qui échoue ne laisse rien.
+- Aujourd'hui, aucune étape n'existe : le format 4 est le premier diffusé.
+
+## 11. Stockage
+
+- **Stockage persistant** : sans `navigator.storage.persist()`, le navigateur peut effacer toute
+  l'origine, OPFS compris, quand le disque manque de place. C'est à l'hôte de le demander ; NeuroneDB ne
+  le fait pas. ZN le propose déjà dans sa fenêtre de stockage, et cela couvre aussi NeuroneDB (même
+  origine).
+- **`QUOTA`** : stockage plein pendant une écriture, un vidage, une compaction, une déclaration d'index
+  ou un chargement.
+  - `info.committed === false` : l'opération n'a pas eu lieu ; la refaire après avoir libéré de la place.
+  - `info.committed === true` : l'opération est gardée ; seule l'étape suivante (vidage ou compaction)
+    a échoué, elle se refera d'elle-même.
+  - Dans les deux cas, rien d'autre ne reste sur le disque, et la base reste utilisable.
+- **La base ne répond pas pendant une compaction complète** (`compact`, `commit` d'un chargement en
+  plusieurs lots) : le Worker traite les requêtes une à une. La compaction automatique ne réécrit que
+  les petits segments. Une compaction complète de 5 M d'appels a pris 14 s (mesure d'avant le
+  durcissement, à refaire au prochain jalon des bancs).
+- `stats()` rend l'état du cache, la mémoire résidente, les collections et la taille du journal.
+
+## 12. Export et sauvegarde
+
+- **Export lisible sans NeuroneDB** (ZIP de ZN) :
+
+  ```ts
+  for (const c of await db.collections()) {         // { name, edges, indexes } : de quoi tout recréer
+    for await (const docs of db.exportCollection(c.name, { batch: 1000 })) zip.append(c.name, docs);
+  }
+  ```
+
+  Pas d'écriture pendant un export qui doit être cohérent (une écriture entre deux lots peut y
+  apparaître ou non).
+- **Réimport** : `ensureCollection` et les `ensure*Index` d'après `collections()`, puis `bulkLoad` (ou
+  `writeMany`) des documents exportés.
+- **Copie brute** : `NeuroneDB.copy` (§10), pour garder une base telle quelle, chiffrée comprise.
+
+**Ce qui manque pour l'intégration** (à ajouter côté NeuroneDB si ZN en a besoin) :
+- **supprimer une base** (`NeuroneDB.delete(nom)`, par exemple à la suppression d'un dossier) : n'existe
+  pas ;
+- **lister les bases** existantes : n'existe pas ;
+- plusieurs conditions dans `find`, curseur et ordre dans `inBox`, polygone et distance géodésique,
+  pertinence de `search`, vecteurs : P2 et P3 (DESIGN, phases).
+
+## 13. Performances : ce qui est mesuré
+
+Chiffres de [DESIGN.md](DESIGN.md) (§7, §8, État de la P1), avec leurs fichiers dans `bench/results/` :
+
+- Jeu large (5 M d'appels), avec clé : 2 sauts sur l'année (Q2) en 10 et 16 ms (Chromium, Firefox),
+  pour un seuil de référence de 100 ms ; plus court chemin (Q3) par **`db.path`** au pire en 2,7 et 4 ms.
+  **Appeler `path`**, pas une suite d'`adjacent` saut par saut : par cette voie, Q3 monte à 480 à 900 ms
+  sous Firefox.
+- Compaction complète de 5 M d'appels : 14 s, pendant lesquelles la base ne répond pas.
+- Écritures courantes : 3 à 7 fois plus rapides qu'IndexedDB chiffré à partir de 10 documents par lot ;
+  réouverture plus lente (le journal est rejoué : 97 et 201 ms pour 16 200 documents).
+- Mémoire du Worker (Chromium) : environ 4,5 Mio plus le cache alloué ; borne vérifiée pour un cache de
+  16 Mio.
+
+**Ces chiffres datent d'avant le durcissement** (CRC-32 en clair, vérifications des valeurs lues,
+dates en 64 bits) : le prochain jalon des bancs les remesure. Non mesurés : le coût de `subscribe`
+dans un navigateur, Safari.
+
+## 14. Liste de contrôle de la session ZN
+
+1. Chargement par `import()` dynamique, derrière l'interface de stockage de ZN ; Dexie reste disponible
+   pendant la transition.
+2. Choix d'une base par dossier (ou autre), et ce que cela implique pour `BUSY` et la suppression (§3, §12).
+3. DEK de ZN passée à `open({ key })` ; sans chiffrement dans ZN, pas de clé.
+4. `BUSY` → mode collaboratif.
+5. Écritures groupées par vidage de Y.js, en `writeMany` quand elles doivent être atomiques
+   (un élément et ses liens).
+6. Vues pilotées par requête : `subscribe` sur la zone visible (canevas, carte), sur la fenêtre de la
+   timeline, sur la recherche.
+7. Erreurs : `CORRUPT` et `INTERNAL` distinguées dans l'interface ; `QUOTA` et `info.committed` gérés ;
+   messages journalisés.
+8. Migration : `FORMAT` + `upgradable` → accord de l'utilisateur, `NeuroneDB.copy`, puis `upgrade: true`.
+9. Export ZIP par `collections()` et `exportCollection` ; réimport par `bulkLoad`.
+10. Stockage persistant demandé (déjà proposé par ZN).
+11. Créer une enquête depuis la page d'accueil et depuis la page des dossiers ; un petit dossier doit
+    marcher à l'identique (critère P4).

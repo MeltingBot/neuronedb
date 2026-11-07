@@ -19,7 +19,7 @@ Il tourne dans un Worker, stocke ses données sur OPFS et les chiffre avec une c
 
 **v0 = option B** (DESIGN §4, §5) : **segments immuables en colonnes**, écrits une fois puis publiés par un manifeste, et lus à travers un **cache borné de blocs déchiffrés** (64 Mio par défaut, réglable) ; chiffrement **AES-256-GCM via WebCrypto**, par blocs de 64 Kio ; un petit **delta**, journal chiffré en ajout seul (notre code), rejoué en mémoire à l'ouverture, fusionné à la lecture puis vidé en segment. NeuroneDB est défini par **son API, pas par son stockage** : le format est versionné et peut évoluer derrière l'API.
 
-**Document de conception** : [docs/DESIGN.md](docs/DESIGN.md). Il contient les décisions, les requêtes de référence Q1 à Q8, l'architecture v0 (option B), les index, les phases P0 à P6, les critères (avec les mesures du prototype) et les risques. [docs/BIGDATA.md](docs/BIGDATA.md) garde le raisonnement et le détail des bancs. Il fait foi pour le moteur : on le tient à jour à chaque décision.
+**Document de conception** : [docs/DESIGN.md](docs/DESIGN.md). Il contient les décisions, les requêtes de référence Q1 à Q8, l'architecture v0 (option B), les index, les phases P0 à P6, les critères (avec les mesures du prototype) et les risques. [docs/BIGDATA.md](docs/BIGDATA.md) garde le raisonnement et le détail des bancs. Il fait foi pour le moteur : on le tient à jour à chaque décision. [docs/INTEGRATION.md](docs/INTEGRATION.md) est la notice d'usage pour l'hôte (ZN) : à tenir à jour avec l'API.
 
 *Contexte facultatif* (local, privé, ignoré par git, absent d'un clone) : `../zeroneurone/doc_perso/etudes/neuronedb-poc.md` décrit l'intégration côté ZN (Y.js, vues pilotées par requête, plugins). On n'en recopie jamais d'éléments privés dans ce dépôt.
 
