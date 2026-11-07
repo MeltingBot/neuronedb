@@ -55,6 +55,9 @@ export const ENGINE_NAMES = [
   'segments-paged',
   'segments-aes-paged',
   'segments-xchacha-paged',
+  // API publique de NeuroneDB (src/), P1.
+  'neuronedb',
+  'neuronedb-key',
 ] as const;
 export type EngineName = (typeof ENGINE_NAMES)[number];
 

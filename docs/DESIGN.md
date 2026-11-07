@@ -104,7 +104,7 @@ Le détail et les mesures sont dans [BIGDATA.md](BIGDATA.md) (§2 à §6, §9). 
 ### Mémoire
 - **Cache borné de blocs déchiffrés** : une requête annonce les plages qu'elle va lire. Les blocs manquants sont lus et déchiffrés en lot, épinglés le temps d'une étape, puis évincés au-delà du budget et effacés. Le budget est réglable à l'ouverture, avec 64 Mio par défaut. Une étape peut le dépasser le temps d'épingler ses blocs : 92 à 95 Mo au plus pour 64 Mio sur le jeu large (BIGDATA §9.6).
 - **Reste en clair en permanence** : les petites structures qui servent à planifier les lectures (offsets, rectangles de Hilbert, termes de l'index inversé), environ 5 Mo sur le jeu large, plus le dictionnaire des identifiants tant qu'il n'est pas paginé.
-- **À faire en P1** : borner aussi la mémoire allouée. Le prototype alloue un tampon à la taille de chaque fichier, dont seuls les blocs présents contiennent des données : il borne le clair, pas la mémoire. Le moteur doit paginer dans une arène de taille fixe.
+- **Mémoire allouée** : le prototype allouait un tampon à la taille de chaque fichier, et ne bornait donc que le clair. Le moteur de `src/` pagine dans une **arène de taille fixe** (budget ÷ taille des blocs emplacements, 64,9 Mo pour 64 Mio) : la mémoire du cache ne dépend plus de la taille des fichiers. Reste non borné : le chargement en masse (§7, État de la P1).
 
 ### Index
 1. **Primaires et secondaires** : clé primaire, et index déclarés à l'exécution (`ensureIndex`), qui deviennent des colonnes extraites des segments.
@@ -173,6 +173,28 @@ Règle : on ne passe à la phase suivante que si la précédente justifie de con
 | P5 | Couche découverte, statistiques et motifs (BIGDATA §4.2 à §4.4, bancs 3, 5 et 7) | Q9 à Q14 retrouvés |
 | P6 | Réplication par journal d'opérations | Recherche |
 
+**État de la P1** (2026-11-07)
+- **Première tranche, faite** (`src/`) : API `open`, `bulkLoad` (arêtes), `adjacent`, `neighbors`, `stats` et `close`, avec un client RPC et un Worker ; répertoire de fichiers synchrones (OPFS, ou mémoire pour les tests) ; manifeste sur deux emplacements ; hiérarchie de clés (clé de données enveloppée, sous-clés HKDF par fichier) ; noms de fichiers opaques ; AES-256-GCM par blocs de 64 Kio ; cache borné dans une **arène de taille fixe** (la mémoire du cache ne dépend plus de la taille des fichiers) ; segment d'arêtes (dictionnaire rangé par id et par ordre trié, CSR temporel) ; suppression des fichiers orphelins à l'ouverture ; attente bornée des fichiers encore pris (`BUSY`). Tests sous Node : `tests/unit/engine.test.ts`.
+- **Écarts connus de la tranche** :
+  - le chargement en masse n'est pas borné en mémoire : les arêtes et le CSR sont construits en mémoire avant l'écriture ;
+  - sans clé, les blocs n'ont pas de somme de contrôle (prévue au BIGDATA §6) ; seul le manifeste a une empreinte SHA-256 ;
+  - l'en-tête du manifeste est en clair : version du format, génération, chiffrement, clé de données enveloppée ;
+  - restent résidents en clair : les offsets du CSR, une chaîne sur 64 de l'index trié des identifiants, et un **cache d'identifiants** borné (65 536 correspondances nom ↔ id par collection, réglable). Ce cache évite de rechercher à nouveau dans le dictionnaire les noms qu'un parcours vient de matérialiser ;
+  - une collection n'est chargée qu'une fois (pas encore de delta) ; seules les extrémités et l'horodatage des arêtes sont stockés.
+- **Mesures de la tranche 1** (jeu large, 5 M d'appels, 64 Mio de cache, blocs de 64 Kio ; `bench/results/2026-11-07-large-neuronedb*-p1.json`) : mêmes empreintes que `segments` sur Q1 à Q3, dans les deux navigateurs, avec et sans clé ; mauvaise clé refusée ; avec clé, seul l'en-tête du manifeste reste lisible (`"formatVersion"`). 109 Mo sur disque. Import de 5 M d'appels : 8 s (Chromium), 13 à 14 s (Firefox). Arène du cache : 64,9 Mo.
+
+  | Requête (avec clé ; sans clé entre parenthèses) | Chromium 156 | Firefox 157 | `segments` en mémoire, Chromium |
+  |---|---|---|---|
+  | Q2, 2 sauts sur l'année, p95 | 10 ms (8,5) | 16 ms (15) | 5 ms |
+  | Q1 voisins communs, p95 | 2,1 ms (1,5) | 4 ms (2) | 0,1 ms |
+  | Q3, **pire des 5 cas fixes** | **340 ms** (136) | **498 ms** (282) | 52 ms |
+  | Q3, cas par cas | 2, 27, 72, 151, 340 | 2, 53, 141, 214, 498 | |
+  | Q2 depuis un numéro de service, p50 | 333 ms (130) | 505 ms (259) | 43 ms |
+
+  Q3 tient le seuil proposé de 500 ms, mais sans marge sous Firefox avec clé. Le banc ne tire que 5 chemins pour Q3 (`drawGraphCases`) : son « p95 » est le pire des 5, et le seuil se juge cas par cas. Le coût restant des parcours lourds vient de la matérialisation des identifiants (recherche dans le dictionnaire paginé et déchiffrement), pas du CSR.
+- **Leçon de la tranche** : le cache d'identifiants évinçait d'abord par `Map.entries().next()`. Sur une `Map` dont on supprime des entrées, ce parcours saute les trous laissés par les suppressions et devient quadratique : 5,9 s contre 80 ms pour 540 000 insertions (Node 24), et Q3 à 2 s au lieu de 750 ms. L'éviction passe désormais par un anneau d'ids. Son gain vient des identifiants qui reviennent d'une requête à l'autre (voisins des nœuds très connectés) : Q3 au pire passe de 750 à 340 ms sous Chromium avec clé. Avec des accès toujours nouveaux, il coûte environ 25 % sous Node.
+- **Reste à faire** : delta SQLite3MC, fusion et vidage ; `get`, `find`, `putMany`, `deleteMany` ; positions et texte dans les segments ; tests de crash dans le navigateur.
+
 ### 7.1 Bancs P0 (`bench/`, `npm run bench -- --size … --engines sqlite,sqlite-cache,dexie --browsers chromium,firefox`)
 
 **Méthode.**
@@ -231,16 +253,19 @@ Mesures du prototype retenu : option B, AES-256-GCM, blocs de 64 Kio, cache de 6
 | Mémoire du Worker | < 500 Mo (proposé) | **non mesurée** ; le prototype ne borne que le clair (§5, Mémoire) | idem |
 | Opérations courantes dans le delta, chiffré | meilleures qu'IndexedDB chiffré (proposé) | **non comparé** : delta mesuré seul (BIGDATA §9.4), Dexie n'est pas chiffré dans les bancs | idem |
 
+Le moteur de `src/` (P1, tranche 1, graphe seulement) retrouve ces chiffres à un facteur près : Q2 sur l'année à 10 et 16 ms, Q3 au pire à 340 et 498 ms, avec clé (§7, État de la P1).
+
 Seul le seuil de Q2 est validé ; les autres sont des propositions. Q2 depuis un numéro de service, très connecté, prend 248 et 433 ms (pas de seuil). Les parcours lourds (Q3, Q2 à 3 sauts, Q2 depuis un numéro de service) paient encore +67 à +149 % de déchiffrement : un budget séparé pour le graphe, ou des blocs plus grands pour le CSR, restent à mesurer.
 
 ## 9. Risques
 
 - **Fiabilité des données : le format est notre code.** Le format de segment, le cache, le manifeste et le vidage du delta n'ont pas l'âge de SQLite. L'immutabilité limite le risque, mais les tests de crash et le fuzzing du décodage et du déchiffrement sont obligatoires dès la P1.
 - **Dépendance à SQLite3MultipleCiphers pour le delta** : un build tiers, maintenu par une seule personne, et un second format sur disque (BIGDATA §2). En repli, le journal maison (option D2) reste décrit au BIGDATA §2.
-- **Mémoire par onglet.** Les moteurs embarqués plantent quand ils dépassent les limites du navigateur. Le cache borne le clair, mais la mémoire allouée n'est pas encore bornée (§5, Mémoire) : c'est le premier point de la P1.
+- **Mémoire par onglet.** Les moteurs embarqués plantent quand ils dépassent les limites du navigateur. Le cache du moteur est borné dans une arène fixe (§5, Mémoire), mais le chargement en masse construit encore tout en mémoire, et la mémoire totale du Worker n'est pas mesurée (`performance.memory` n'existe pas dans un Worker).
 - **Durabilité non vérifiée face à une coupure de courant**, et quota non testé (BIGDATA §9.4). Les tests de crash ont tué le Worker ou le navigateur, pas la machine.
 - **Quotas OPFS, Safari.** Les quotas varient selon les navigateurs, et les données peuvent être évincées sans `navigator.storage.persist()`. Safari n'a pas été mesuré.
 - **Compatibilité entre versions.** Format versionné, et une version ancienne ne doit jamais corrompre une base plus récente.
+- **Blocage intermittent du banc sous Firefox** : trois passages du moteur `neuronedb` sur le jeu large se sont figés pendant l'import, navigateur inactif, deux fois à 1,5 M d'appels et une fois avant 500 000. Les passages suivants, avec une sonde qui signale l'étape en cours (lecture du fichier ou insertion) au-delà de 30 s sans progrès, ont abouti. La cause n'est pas établie : lecture en flux depuis le serveur Vite du banc, ou message perdu entre le Worker du banc et celui de NeuroneDB. La sonde reste dans `bench/worker.ts` pour la trancher à la prochaine occurrence. Le client de NeuroneDB doit de toute façon rejeter ses appels en cours si son Worker meurt sans événement `error` (P1).
 - **Mesures sur une seule machine.** La même référence varie de 1,2 à 5 fois d'un passage à l'autre (BIGDATA §9.5) : seules les colonnes d'un même passage se comparent finement. Firefox arrondit à la milliseconde.
 - **Compatibilité des navigateurs.** OPFS et `SyncAccessHandle` ne se comportent pas de la même façon sous Chrome, Firefox et Safari. Par exemple, Chromium garde jusqu'à 2 s les fichiers d'un Worker terminé (BIGDATA §9.4). Il faut mesurer sur chacun.
 - **Effort** : non chiffré.

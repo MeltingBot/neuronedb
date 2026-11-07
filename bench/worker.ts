@@ -7,6 +7,7 @@ import type { CallRecord, GroundTruth, IdentifierRecord, Manifest } from '../gen
 import { DexieEngine } from './engines/dexie';
 import { SegmentsEngine, type SegmentsCipher } from './engines/segments';
 import { PagedSegmentsEngine } from './engines/segmentsPaged';
+import { NeuroneDBEngine } from './engines/neuronedb';
 import { SqliteEngine, TUNED_CACHE_KIB } from './engines/sqlite';
 import { isMutableEngine, isQueryEngine, type Engine, type GraphEngine, type Kind, type QueryEngine } from './engines/types';
 import { fetchJson, ndjsonBatches } from './ndjson';
@@ -119,12 +120,30 @@ async function run(req: BenchRequest): Promise<BenchResult> {
   for (const kind of req.reuse ? [] : engine.kinds) {
     let rows = 0;
     const t0 = performance.now();
-    for (const f of manifest.files[kind]) {
-      for await (const batch of ndjsonBatches<never>(`${base}/${f}`, BATCH)) {
-        await engine.insert(kind, batch);
-        rows += batch.length;
-        if (rows % 500_000 < BATCH) log(`  ${kind} : ${rows} lignes`);
+    // Sonde : un import muet plus de 30 s est signalé, avec l'étape en cours (lecture ou insertion).
+    const state = { file: '', phase: 'lecture', at: performance.now() };
+    const watchdog = setInterval(() => {
+      const idle = (performance.now() - state.at) / 1000;
+      if (idle < 30) return;
+      const probe = (engine as { probe?: () => Promise<string> }).probe;
+      log(`  SONDE ${kind} : aucun progrès depuis ${idle.toFixed(0)} s, ${rows} lignes, ${state.phase} de ${state.file}`);
+      if (probe !== undefined) void Promise.race([probe(), new Promise<string>((r) => setTimeout(() => r('sans réponse en 10 s'), 10_000))]).then((t) => log(`  SONDE moteur : ${t}`));
+    }, 30_000);
+    try {
+      for (const f of manifest.files[kind]) {
+        state.file = f;
+        for await (const batch of ndjsonBatches<never>(`${base}/${f}`, BATCH)) {
+          state.phase = 'insertion';
+          state.at = performance.now();
+          await engine.insert(kind, batch);
+          rows += batch.length;
+          state.phase = 'lecture';
+          state.at = performance.now();
+          if (rows % 500_000 < BATCH) log(`  ${kind} : ${rows} lignes`);
+        }
       }
+    } finally {
+      clearInterval(watchdog);
     }
     const ms = performance.now() - t0;
     imports.push({ kind, rows, ms, rowsPerSecond: Math.round(rows / (ms / 1000)) });
@@ -190,6 +209,9 @@ function createEngine(name: BenchRequest['engine'], cacheMiB: number | null, blo
     return new PagedSegmentsEngine({ cipher, key: cipher === 'none' ? undefined : BENCH_KEY, cacheBytes: cacheMiB * 2 ** 20, blockBytes });
   };
   switch (name) {
+    case 'neuronedb':
+    case 'neuronedb-key':
+      return new NeuroneDBEngine({ key: name === 'neuronedb' ? null : BENCH_KEY, cacheBytes: cacheMiB === null ? undefined : cacheMiB * 2 ** 20 });
     case 'segments-paged':
       return paged('none');
     case 'segments-aes-paged':

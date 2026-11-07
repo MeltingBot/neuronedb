@@ -52,7 +52,22 @@ Ces contraintes viennent de l'architecture actuelle de ZN, et il faut les respec
 | Bundle de ZN | **Package ESM, `sideEffects: false`, rien n'est chargé à l'import.** SQLite3MultipleCiphers (environ 1 Mo de WASM, 550 Kio compressés) n'est téléchargé qu'à l'appel de `open()`. ZN fera un `import()` dynamique. |
 | Stack de ZN | Mêmes versions : TypeScript ~5.9, Vite 7 (mode bibliothèque), Vitest 4, Playwright. Aucune dépendance à React. |
 
-API publique visée (ébauche, à figer en P1) :
+API publique **implémentée** (P1, première tranche, `src/index.ts`) :
+
+```ts
+const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs? });
+const load = await db.bulkLoad('calls');            // chargement en masse d'arêtes, une fois par collection
+await load.add([{ from, to, at }]);                 // `at` en ms ; par lots
+await load.commit();                                // segment écrit, puis publié par le manifeste
+await db.adjacent('calls', ids, { window });        // paires (nœud, voisin), sémantique du banc
+await db.neighbors('calls', id, { depth, window, limit });
+await db.stats();                                   // cache, résident, tas JS (Chromium)
+await db.close();
+```
+
+Erreurs typées (`NeuroneDBError.code`) : `WRONG_KEY`, `BUSY`, `CORRUPT`, `FORMAT`, `CLOSED`, `INVALID`.
+
+API publique visée (le reste, à figer pendant la P1 et la P2) :
 
 ```ts
 const db = await NeuroneDB.open({ name, key?, embeddingProvider? });

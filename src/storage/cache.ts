@@ -1,0 +1,258 @@
+// Cache borné de blocs déchiffrés, dans une arène de taille fixe (DESIGN §5 « Mémoire »).
+//
+// - L'arène compte `slots` emplacements de `blockBytes` octets, alloués une fois : la mémoire du cache
+//   ne dépend pas de la taille des fichiers. Une zone de travail fixe reçoit les blocs scellés lus.
+// - On ne lit jamais directement dans l'arène : `read` copie des plages d'octets vers des tampons de
+//   l'appelant. Une plage est découpée en morceaux par bloc ; les morceaux sont traités par lots dont
+//   les blocs distincts tiennent dans l'arène : lecture et déchiffrement du lot (en parallèle), copie,
+//   puis désépinglage. Une plage peut donc franchir des limites de blocs, ou dépasser l'arène.
+// - Éviction LRU parmi les emplacements non épinglés ; un emplacement réutilisé est écrasé, et
+//   l'arène est remise à zéro à la fermeture.
+
+import { blockAad, blockRange, sealedLayout, type SealedLayout } from '../crypto/blocks';
+import type { BlockCipher } from '../crypto/cipher';
+import { DecryptError } from '../crypto/cipher';
+import { NeuroneDBError } from '../errors';
+import type { SyncFile } from './fs';
+
+/** Fichier paginé : sa source sur disque, son chiffre éventuel et sa table de blocs. */
+export interface PagedFile {
+  readonly id: number;
+  readonly file: SyncFile;
+  /** Taille du clair. */
+  readonly bytes: number;
+  readonly blocks: number;
+}
+
+interface Source extends PagedFile {
+  cipher: BlockCipher | null;
+  /** Identifiant authentifié dans les données associées de chaque bloc. */
+  aadId: string;
+  layout: SealedLayout | null;
+  /** Emplacement de chaque bloc présent, ou -1. */
+  slotOf: Int32Array;
+}
+
+/** Une plage `[from, to)` d'octets du clair, à copier dans `out` à partir de `outAt`. */
+export interface Read {
+  file: PagedFile;
+  from: number;
+  to: number;
+  out: Uint8Array;
+  outAt: number;
+}
+
+export interface CacheStats {
+  blocksRead: number;
+  hits: number;
+  /** Temps des lectures OPFS et du déchiffrement (lot entier, attente comprise), en ms. */
+  readMs: number;
+  decryptMs: number;
+}
+
+export class BlockCache {
+  readonly slots: number;
+  private readonly arena: Uint8Array;
+  private sealed: Uint8Array;
+  private sources: Source[] = [];
+  private ownerSrc: Int32Array;
+  private ownerBlock: Int32Array;
+  private pin: Int32Array;
+  private prev: Int32Array;
+  private next: Int32Array;
+  private head = -1;
+  private tail = -1;
+  private free: number[] = [];
+  private epoch = 1;
+  stats: CacheStats = { blocksRead: 0, hits: 0, readMs: 0, decryptMs: 0 };
+
+  constructor(
+    budgetBytes: number,
+    readonly blockBytes: number,
+  ) {
+    if (!Number.isInteger(blockBytes) || blockBytes <= 0) throw new RangeError(`Taille de bloc invalide : ${blockBytes}`);
+    this.slots = Math.max(2, Math.floor(budgetBytes / blockBytes));
+    this.arena = new Uint8Array(this.slots * blockBytes);
+    this.sealed = new Uint8Array(0);
+    this.ownerSrc = new Int32Array(this.slots).fill(-1);
+    this.ownerBlock = new Int32Array(this.slots).fill(-1);
+    this.pin = new Int32Array(this.slots);
+    this.prev = new Int32Array(this.slots).fill(-1);
+    this.next = new Int32Array(this.slots).fill(-1);
+    for (let s = this.slots - 1; s >= 0; s--) this.free.push(s);
+  }
+
+  /** Mémoire fixe du cache (arène et zone de travail), en octets. */
+  get allocatedBytes(): number {
+    return this.arena.byteLength + this.sealed.byteLength;
+  }
+
+  /** Enregistre un fichier paginé ; `cipher` nul : fichier en clair. */
+  add(file: SyncFile, cipher: BlockCipher | null, aadId: string): PagedFile {
+    const size = file.size();
+    const layout = cipher === null ? null : sealedLayout(cipher, this.blockBytes, size);
+    const bytes = layout === null ? size : layout.plainBytes;
+    const blocks = Math.max(1, Math.ceil(bytes / this.blockBytes));
+    if (blocks >= 0x100000) throw new RangeError(`Fichier trop grand pour le cache : ${blocks} blocs`);
+    const src: Source = { id: this.sources.length, file, bytes, blocks, cipher, aadId, layout, slotOf: new Int32Array(blocks).fill(-1) };
+    this.sources.push(src);
+    return src;
+  }
+
+  /** Copie les plages demandées ; lève une NeuroneDBError CORRUPT si un bloc est refusé. */
+  async read(reads: readonly Read[]): Promise<void> {
+    // Morceaux par bloc, dans l'ordre des demandes.
+    type Piece = { src: Source; block: number; off: number; len: number; out: Uint8Array; outAt: number };
+    const pieces: Piece[] = [];
+    for (const r of reads) {
+      const src = r.file as Source;
+      if (r.from < 0 || r.to > src.bytes || r.to < r.from) throw new RangeError(`Lecture hors du fichier : [${r.from}, ${r.to}) sur ${src.bytes}`);
+      let at = r.from;
+      let outAt = r.outAt;
+      while (at < r.to) {
+        const block = Math.floor(at / this.blockBytes);
+        const off = at - block * this.blockBytes;
+        const len = Math.min(this.blockBytes - off, r.to - at);
+        pieces.push({ src, block, off, len, out: r.out, outAt });
+        at += len;
+        outAt += len;
+      }
+    }
+    let i = 0;
+    while (i < pieces.length) {
+      // Lot : autant de morceaux que l'arène peut épingler de blocs distincts.
+      this.epoch++;
+      const epoch = this.epoch;
+      let distinct = 0;
+      const missing: { src: Source; block: number; slot: number }[] = [];
+      const pending = new Set<number>();
+      const start = i;
+      while (i < pieces.length) {
+        const p = pieces[i]!;
+        const slot = p.src.slotOf[p.block]!;
+        const pinned = slot >= 0 && this.pin[slot] === epoch;
+        const key = p.src.id * 0x100000 + p.block;
+        if (!pinned && !pending.has(key)) {
+          if (distinct === this.slots) break;
+          distinct++;
+          if (slot >= 0) {
+            this.pin[slot] = epoch;
+            this.touch(slot);
+            this.stats.hits++;
+          } else {
+            const s = this.victim(epoch);
+            this.pin[s] = epoch;
+            pending.add(key);
+            missing.push({ src: p.src, block: p.block, slot: s });
+          }
+        }
+        i++;
+      }
+      if (missing.length > 0) await this.load(missing);
+      for (let k = start; k < i; k++) {
+        const p = pieces[k]!;
+        const base = p.src.slotOf[p.block]! * this.blockBytes;
+        p.out.set(this.arena.subarray(base + p.off, base + p.off + p.len), p.outAt);
+      }
+    }
+  }
+
+  /** Emplacement libre, ou le moins récemment utilisé parmi les non épinglés. */
+  private victim(epoch: number): number {
+    let s = this.free.pop();
+    if (s === undefined) {
+      s = this.head;
+      while (s >= 0 && this.pin[s] === epoch) s = this.next[s]!;
+      if (s < 0) throw new Error('Cache : aucun emplacement libre (lot trop grand)');
+      this.unlink(s);
+      const owner = this.sources[this.ownerSrc[s]!]!;
+      owner.slotOf[this.ownerBlock[s]!] = -1;
+    }
+    this.ownerSrc[s] = -1;
+    this.ownerBlock[s] = -1;
+    return s;
+  }
+
+  private async load(missing: { src: Source; block: number; slot: number }[]): Promise<void> {
+    let t0 = performance.now();
+    const jobs: Promise<void>[] = [];
+    let sealedAt = 0;
+    const need = missing.reduce((n, m) => n + (m.src.layout === null ? 0 : this.blockBytes + m.src.layout.overhead), 0);
+    if (this.sealed.length < need) this.sealed = new Uint8Array(Math.max(need, this.sealed.length * 2));
+    const pending: { m: (typeof missing)[number]; sealed: Uint8Array; out: Uint8Array }[] = [];
+    for (const m of missing) {
+      const at = m.block * this.blockBytes;
+      const plainLen = Math.min(this.blockBytes, m.src.bytes - at);
+      const out = this.arena.subarray(m.slot * this.blockBytes, m.slot * this.blockBytes + plainLen);
+      if (m.src.layout === null) {
+        if (m.src.file.read(out, at) !== plainLen) throw new NeuroneDBError('CORRUPT', `Bloc ${m.block} illisible`);
+      } else {
+        const r = blockRange(m.src.layout, m.block);
+        const sealed = this.sealed.subarray(sealedAt, sealedAt + r.sealedLen);
+        sealedAt += r.sealedLen;
+        if (m.src.file.read(sealed, r.at) !== r.sealedLen) throw new NeuroneDBError('CORRUPT', `Bloc ${m.block} illisible`);
+        pending.push({ m, sealed, out });
+      }
+    }
+    this.stats.readMs += performance.now() - t0;
+    this.stats.blocksRead += missing.length;
+    if (pending.length > 0) {
+      t0 = performance.now();
+      for (const p of pending) jobs.push(p.m.src.cipher!.open(p.sealed, blockAad(p.m.src.aadId, p.m.block, p.m.src.layout!.count), p.out));
+      try {
+        await Promise.all(jobs);
+      } catch (err) {
+        // Les emplacements du lot restent libres : rien d'à moitié déchiffré n'est publié.
+        for (const m of missing) this.free.push(m.slot);
+        if (err instanceof DecryptError) throw new NeuroneDBError('CORRUPT', `Bloc refusé : ${err.message}`);
+        throw err;
+      }
+      this.stats.decryptMs += performance.now() - t0;
+    }
+    for (const m of missing) {
+      m.src.slotOf[m.block] = m.slot;
+      this.ownerSrc[m.slot] = m.src.id;
+      this.ownerBlock[m.slot] = m.block;
+      this.append(m.slot);
+    }
+  }
+
+  private unlink(s: number): void {
+    const p = this.prev[s]!;
+    const n = this.next[s]!;
+    if (p >= 0) this.next[p] = n;
+    else this.head = n;
+    if (n >= 0) this.prev[n] = p;
+    else this.tail = p;
+    this.prev[s] = -1;
+    this.next[s] = -1;
+  }
+
+  private append(s: number): void {
+    this.prev[s] = this.tail;
+    this.next[s] = -1;
+    if (this.tail >= 0) this.next[this.tail] = s;
+    else this.head = s;
+    this.tail = s;
+  }
+
+  private touch(s: number): void {
+    if (this.tail === s) return;
+    this.unlink(s);
+    this.append(s);
+  }
+
+  /** Rend les compteurs depuis le dernier appel, et les remet à zéro. */
+  takeStats(): CacheStats {
+    const s = this.stats;
+    this.stats = { blocksRead: 0, hits: 0, readMs: 0, decryptMs: 0 };
+    return s;
+  }
+
+  /** Efface l'arène et oublie les fichiers (ne les ferme pas : ils appartiennent à l'appelant). */
+  clear(): void {
+    this.arena.fill(0);
+    this.sealed.fill(0);
+    this.sources = [];
+  }
+}

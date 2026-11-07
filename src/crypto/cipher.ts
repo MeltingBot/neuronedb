@@ -25,7 +25,11 @@ function checkKey(key: Uint8Array): void {
 /** AES-256-GCM via WebCrypto (natif, asynchrone), nonce de 96 bits aléatoire. */
 export async function aesGcm(key: Uint8Array): Promise<BlockCipher> {
   checkKey(key);
-  const k = await crypto.subtle.importKey('raw', key as Uint8Array<ArrayBuffer>, 'AES-GCM', false, ['encrypt', 'decrypt']);
+  return aesGcmFromKey(await crypto.subtle.importKey('raw', key as Uint8Array<ArrayBuffer>, 'AES-GCM', false, ['encrypt', 'decrypt']));
+}
+
+/** AES-256-GCM sur une clé WebCrypto déjà importée ou dérivée (non extractible). */
+export function aesGcmFromKey(k: CryptoKey): BlockCipher {
   const NONCE = 12;
   const TAG = 16;
   return {

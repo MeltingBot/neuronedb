@@ -1,0 +1,86 @@
+/// <reference lib="webworker" />
+// Point d'entrée du Worker : une base par Worker, sur OPFS (`neuronedb/<nom>/`). Toute erreur est
+// renvoyée au client sous forme typée ; aucune promesse n'est laissée sans gestionnaire.
+
+import { BulkLoader, Engine } from '../engine';
+import { NeuroneDBError, toShape } from '../errors';
+import type { Reply, Request } from '../protocol';
+import { OpfsDir } from '../storage/fs';
+
+const scope = self as unknown as DedicatedWorkerGlobalScope;
+const NAME = /^[A-Za-z0-9._-]{1,128}$/;
+
+let engine: Engine | null = null;
+const loaders = new Map<number, BulkLoader>();
+let nextLoader = 1;
+
+function need(): Engine {
+  if (engine === null) throw new NeuroneDBError('CLOSED', 'Base non ouverte');
+  return engine;
+}
+
+function loader(id: number): BulkLoader {
+  const l = loaders.get(id);
+  if (l === undefined) throw new NeuroneDBError('CLOSED', 'Chargement inconnu ou terminé');
+  return l;
+}
+
+async function handle(req: Request): Promise<unknown> {
+  switch (req.op) {
+    case 'open': {
+      if (engine !== null) throw new NeuroneDBError('INVALID', 'Base déjà ouverte dans ce Worker');
+      const { name, key, ...opts } = req.args;
+      if (typeof name !== 'string' || !NAME.test(name) || name === '.' || name === '..') throw new NeuroneDBError('INVALID', `Nom de base invalide : ${String(name)}`);
+      try {
+        engine = await Engine.open(await OpfsDir.at(['neuronedb', name]), { ...opts, key });
+      } finally {
+        key?.fill(0); // copie reçue du client : elle n'est plus utile une fois les clés importées
+      }
+      return null;
+    }
+    case 'bulkLoad.begin': {
+      const id = nextLoader++;
+      loaders.set(id, need().bulkLoad(req.collection));
+      return id;
+    }
+    case 'bulkLoad.add':
+      loader(req.loader).add(req.batch);
+      return null;
+    case 'bulkLoad.commit': {
+      const l = loader(req.loader);
+      loaders.delete(req.loader);
+      return l.commit();
+    }
+    case 'bulkLoad.abort':
+      loaders.get(req.loader)?.abort();
+      loaders.delete(req.loader);
+      return null;
+    case 'adjacent':
+      return need().adjacentPacked(req.collection, req.ids, req.window);
+    case 'neighbors':
+      return need().neighbors(req.collection, req.id, { depth: req.depth, window: req.window, limit: req.limit });
+    case 'stats':
+      return need().stats();
+    case 'close':
+      for (const l of loaders.values()) l.abort();
+      loaders.clear();
+      engine?.close();
+      engine = null;
+      return null;
+  }
+}
+
+// Les requêtes sont traitées une à une, dans l'ordre d'arrivée.
+let queue: Promise<void> = Promise.resolve();
+scope.onmessage = (ev: MessageEvent<{ id: number; req: Request }>) => {
+  const { id, req } = ev.data;
+  queue = queue.then(async () => {
+    let reply: Reply;
+    try {
+      reply = { id, ok: true, result: await handle(req) };
+    } catch (err) {
+      reply = { id, ok: false, error: toShape(err) };
+    }
+    scope.postMessage(reply);
+  });
+};
