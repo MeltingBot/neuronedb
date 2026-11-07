@@ -89,7 +89,7 @@ describe('Compaction', () => {
       expect(db.stats().deltaRows).toBe(0);
       // L'index fusionné n'a plus d'entrée pour les versions masquées : une entrée par document (un « kind » chacun).
       const internal = db as unknown as { colls: Map<string, { segments: { indexes: Map<string, { count: number }> }[] }> };
-      expect(internal.colls.get('c')!.segments[0]!.indexes.get('kind')!.count).toBe(model.size);
+      expect(internal.colls.get('c')!.segments[0]!.indexes.get('field:kind')!.count).toBe(model.size);
       await expectModel(db, model, nodes);
       db.close();
       db = await Engine.open(dir, opts);

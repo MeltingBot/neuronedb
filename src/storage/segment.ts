@@ -22,6 +22,7 @@ import { sealFile } from '../crypto/blocks';
 import type { KeyRing } from '../crypto/keys';
 import { NeuroneDBError } from '../errors';
 import { BloomFilter } from './bloom';
+import { PointIndex, type PointFiles } from './points';
 import type { BlockCache, PagedFile } from './cache';
 import { writeAll, type Dir, type SyncFile } from './fs';
 
@@ -74,8 +75,8 @@ export interface SegmentMeta {
   docs: number;
   /** Faux : aucun document n'a de corps, les fichiers de corps sont vides. */
   hasBodies: boolean;
-  /** Index déclarés par `ensureIndex` : fichiers annexes par chemin (le segment lui-même ne change pas). */
-  indexes?: Record<string, IndexFiles>;
+  /** Index déclarés : fichiers annexes par clé interne (`field:…`, `interval:…`, `point:…`) ; le segment lui-même ne change pas. */
+  indexes?: Record<string, SegmentIndexFiles>;
   minKey: number;
   maxKey: number;
   files: Record<FileRole, string>;
@@ -155,6 +156,18 @@ export interface IndexFiles {
   offsets: string;
   fence: string;
   count: number;
+  /** Index d'intervalles : plus grande durée (fin − début) parmi les documents du segment, hors intervalles longs. */
+  maxSpan?: number;
+  /** Index d'intervalles : les intervalles les plus longs, gardés à part ([id, début, fin]). */
+  long?: [string, number, number][];
+}
+
+/** Fichiers d'un index annexe d'un segment : trié (champ, intervalle) ou de points. */
+export type SegmentIndexFiles = IndexFiles | PointFiles;
+
+/** Noms des fichiers d'un index annexe (purge des orphelins, suppression d'un segment). */
+export function indexFileNames(f: SegmentIndexFiles): string[] {
+  return 'kind' in f && f.kind === 'point' ? [f.pts, f.pos, f.bounds] : [(f as IndexFiles).bytes, (f as IndexFiles).offsets, (f as IndexFiles).fence];
 }
 
 /** Écrit un index de chaînes déjà triées (ordre des unités UTF-16, comme `<`). */
@@ -247,6 +260,11 @@ export class SortedIndex {
   }
 }
 
+/** Ouvre un index annexe d'un segment. */
+export function openIndex(dir: Dir, ring: KeyRing | null, cache: BlockCache, files: SegmentIndexFiles): Promise<SortedIndex | PointIndex> {
+  return 'kind' in files && files.kind === 'point' ? PointIndex.open(dir, ring, cache, files) : SortedIndex.open(dir, ring, cache, files as IndexFiles);
+}
+
 /**
  * Construit et écrit un segment. Les fichiers sont écrits et forcés sur le disque ; le segment n'est
  * visible qu'une fois le manifeste publié par l'appelant.
@@ -260,6 +278,8 @@ export interface SegmentInput {
   /** Corps JSON (texte, '' pour un corps vide), dans l'ordre de `docIds`. */
   bodies: readonly string[];
   masks?: readonly SegmentMask[];
+  /** Reçoit, pour chaque document dans l'ordre de `docIds`, sa position dans le segment (ordre des ids). */
+  onPositions?: (positionOfRow: Uint32Array) => void;
 }
 
 export async function writeSegment(dir: Dir, ring: KeyRing | null, blockBytes: number, input: SegmentInput): Promise<SegmentMeta> {
@@ -279,6 +299,11 @@ export async function writeSegment(dir: Dir, ring: KeyRing | null, blockBytes: n
     if (docIds[docOrder[k]!] === docIds[docOrder[k - 1]!]) throw new NeuroneDBError('INVALID', `Id en double dans le chargement : ${docIds[docOrder[k]!]}`);
   }
   const sortedDocIds = increasing ? docIds : Array.from(docOrder, (i) => docIds[i]!);
+  if (input.onPositions !== undefined) {
+    const positionOf = new Uint32Array(d);
+    for (let k = 0; k < d; k++) positionOf[docOrder[k]!] = k;
+    input.onPositions(positionOf);
+  }
   const docs = stringBlock(sortedDocIds);
   const csrPos = new Uint32Array(m);
   const g = buildSymmetricCsr(n, edges, csrPos);
@@ -341,8 +366,8 @@ export class Segment {
     public masks: SegmentMask[],
     /** Résident : filtre des identifiants de nœuds. */
     private readonly bloom: BloomFilter,
-    /** Index annexes ouverts, par chemin. */
-    readonly indexes = new Map<string, SortedIndex>(),
+    /** Index annexes ouverts, par clé interne. */
+    readonly indexes = new Map<string, SortedIndex | PointIndex>(),
   ) {
     this.order = new Int32Array(nameCap);
   }
@@ -393,9 +418,9 @@ export class Segment {
       } catch {
         throw new NeuroneDBError('CORRUPT', 'Filtre de Bloom du segment invalide');
       }
-      const indexes = new Map<string, SortedIndex>();
+      const indexes = new Map<string, SortedIndex | PointIndex>();
       try {
-        for (const [path, files] of Object.entries(meta.indexes ?? {})) indexes.set(path, await SortedIndex.open(dir, ring, cache, files));
+        for (const [key, files] of Object.entries(meta.indexes ?? {})) indexes.set(key, await openIndex(dir, ring, cache, files));
       } catch (err) {
         for (const i of indexes.values()) i.close();
         throw err;
@@ -587,6 +612,16 @@ export class Segment {
       }).flat(),
     );
     return Array.from({ length: k }, (_, i) => ({ src: this.ownerOf(csr[i]!), dst: dst[i]!, at: sec[i]! * 1000 + ms[i]! }));
+  }
+
+  /** Ids des documents à ces positions (ordre des ids du segment). */
+  async idsAtPositions(positions: ArrayLike<number>): Promise<string[]> {
+    const k = positions.length;
+    const offs = new Uint32Array(2 * k);
+    await this.cache.read(Array.from({ length: k }, (_, i) => ({ file: this.paged.docOffsets, from: positions[i]! * 4, to: positions[i]! * 4 + 8, out: bytesOf(offs), outAt: i * 8 })));
+    const texts = Array.from({ length: k }, (_, i) => new Uint8Array(offs[2 * i + 1]! - offs[2 * i]!));
+    await this.cache.read(texts.map((t, i) => ({ file: this.paged.docBytes, from: offs[2 * i]!, to: offs[2 * i + 1]!, out: t, outAt: 0 })));
+    return texts.map((t) => utf8(t));
   }
 
   /** Corps JSON (texte, '' si vide) des documents à ces positions. */

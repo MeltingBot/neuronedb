@@ -68,6 +68,10 @@ await db.compact('calls');                          // un seul segment, à lance
 await db.ensureIndex('fiches', 'pays');             // index de champ (chemin pointé), requis par find
 await db.ensureIndex('fiches', 'nom', { fold: true }); // textes sans accents ni majuscules (« Émilie » = « emilie »)
 await db.find('fiches', { where: { pays: 'FR' }, limit, after });   // ou { date: { gte, lt } } ; rend { docs, next }
+await db.ensurePointIndex('elements', 'canevas', { x: 'position.x', y: 'position.y' });
+await db.inBox('elements', 'canevas', { minX, minY, maxX, maxY }, { limit }); // { docs, truncated }
+await db.ensureIntervalIndex('elements', 'chrono', { start: 'debut', end: 'fin' });
+await db.inWindow('elements', 'chrono', [t0, t1], { limit, after });       // chevauchement ; { docs, next }
 await db.adjacent('calls', ids, { window });        // collection d'arêtes : paires (nœud, voisin)
 await db.neighbors('calls', id, { depth, window, limit });
 await db.stats();                                   // cache, résident, collections, delta

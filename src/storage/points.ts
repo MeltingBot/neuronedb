@@ -1,0 +1,140 @@
+// Index de points d'un segment (`ensurePointIndex`) : points rangés selon une courbe de Hilbert
+// (src/indexes/spatial/hilbert.ts), par blocs avec leur rectangle englobant exact.
+// Fichiers : `pts` (x, y en f64, dans l'ordre de la courbe), `pos` (position du document dans le
+// segment, u32), `bounds` (par bloc : minY, maxY, minX, maxX en f64, résident).
+
+import type { KeyRing } from '../crypto/keys';
+import { NeuroneDBError } from '../errors';
+import { buildHilbertIndex, DEFAULT_BLOCK } from '../indexes/spatial/hilbert';
+import type { BlockCache, PagedFile } from './cache';
+import type { Dir, SyncFile } from './fs';
+import { opaqueName } from './segment';
+import { StreamWriter } from './writer';
+
+export interface PointFiles {
+  kind: 'point';
+  pts: string;
+  pos: string;
+  bounds: string;
+  count: number;
+  blockSize: number;
+}
+
+/** Rectangle de recherche, bornes comprises. */
+export interface Rect {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+const bytesOf = (v: ArrayBufferView) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+
+async function whole(dir: Dir, ring: KeyRing | null, blockBytes: number, data: Uint8Array): Promise<string> {
+  const w = await StreamWriter.create(dir, ring, blockBytes, opaqueName());
+  await w.write(data);
+  await w.close();
+  return w.name;
+}
+
+/** Écrit l'index des points (x[i], y[i]) des documents aux positions `positions[i]`. */
+export async function writePointIndex(dir: Dir, ring: KeyRing | null, blockBytes: number, xs: ArrayLike<number>, ys: ArrayLike<number>, positions: ArrayLike<number>): Promise<PointFiles> {
+  const n = xs.length;
+  const x = Float64Array.from(xs);
+  const y = Float64Array.from(ys);
+  const idx = buildHilbertIndex(y, x, DEFAULT_BLOCK);
+  const pts = new Float64Array(2 * n);
+  const pos = new Uint32Array(n);
+  for (let k = 0; k < n; k++) {
+    const r = idx.order[k]!;
+    pts[2 * k] = x[r]!;
+    pts[2 * k + 1] = y[r]!;
+    pos[k] = positions[r]!;
+  }
+  return {
+    kind: 'point',
+    pts: await whole(dir, ring, blockBytes, bytesOf(pts)),
+    pos: await whole(dir, ring, blockBytes, bytesOf(pos)),
+    bounds: await whole(dir, ring, blockBytes, bytesOf(idx.bounds)),
+    count: n,
+    blockSize: idx.blockSize,
+  };
+}
+
+export class PointIndex {
+  private constructor(
+    private readonly cache: BlockCache,
+    private readonly pts: PagedFile,
+    private readonly pos: PagedFile,
+    /** Résident : par bloc, minY, maxY, minX, maxX. */
+    private readonly bounds: Float64Array,
+    readonly count: number,
+    private readonly blockSize: number,
+    private readonly handles: SyncFile[],
+  ) {}
+
+  static async open(dir: Dir, ring: KeyRing | null, cache: BlockCache, files: PointFiles): Promise<PointIndex> {
+    const handles: SyncFile[] = [];
+    try {
+      const paged: PagedFile[] = [];
+      for (const name of [files.pts, files.pos, files.bounds]) {
+        const f = await dir.open(name, false);
+        handles.push(f);
+        paged.push(cache.add(f, ring === null ? null : await ring.cipher(name), name));
+      }
+      const [pts, pos, b] = paged as [PagedFile, PagedFile, PagedFile];
+      const blocks = Math.ceil(files.count / files.blockSize);
+      if (pts.bytes !== 16 * files.count || pos.bytes !== 4 * files.count || b.bytes !== 32 * blocks) throw new NeuroneDBError('CORRUPT', 'Index de points incohérent avec le manifeste');
+      const bounds = new Float64Array(4 * blocks);
+      if (blocks > 0) await cache.read([{ file: b, from: 0, to: b.bytes, out: bytesOf(bounds), outAt: 0 }]);
+      return new PointIndex(cache, pts, pos, bounds, files.count, files.blockSize, handles);
+    } catch (err) {
+      for (const h of handles) h.close();
+      throw err;
+    }
+  }
+
+  /** Positions des documents dont le point est dans le rectangle (bornes comprises), au plus `limit`. */
+  async search(r: Rect, limit = Infinity): Promise<number[]> {
+    const blocks = this.bounds.length / 4;
+    // Blocs dont le rectangle touche la zone, regroupés en plages de blocs voisins.
+    const runs: [number, number][] = [];
+    for (let b = 0; b < blocks; b++) {
+      const o = 4 * b;
+      if (this.bounds[o + 1]! < r.minY || this.bounds[o]! > r.maxY || this.bounds[o + 3]! < r.minX || this.bounds[o + 2]! > r.maxX) continue;
+      const last = runs[runs.length - 1];
+      if (last !== undefined && last[1] === b) last[1] = b + 1;
+      else runs.push([b, b + 1]);
+    }
+    const out: number[] = [];
+    for (const [b0, b1] of runs) {
+      const k0 = b0 * this.blockSize;
+      const k1 = Math.min(this.count, b1 * this.blockSize);
+      const pts = new Float64Array(2 * (k1 - k0));
+      const pos = new Uint32Array(k1 - k0);
+      await this.cache.read([
+        { file: this.pts, from: 16 * k0, to: 16 * k1, out: bytesOf(pts), outAt: 0 },
+        { file: this.pos, from: 4 * k0, to: 4 * k1, out: bytesOf(pos), outAt: 0 },
+      ]);
+      for (let k = 0; k < k1 - k0; k++) {
+        const x = pts[2 * k]!;
+        const y = pts[2 * k + 1]!;
+        if (x >= r.minX && x <= r.maxX && y >= r.minY && y <= r.maxY) {
+          out.push(pos[k]!);
+          if (out.length >= limit) return out;
+        }
+      }
+      pts.fill(0);
+    }
+    return out;
+  }
+
+  get residentBytes(): number {
+    return this.bounds.byteLength;
+  }
+
+  close(): void {
+    for (const h of this.handles) h.close();
+    this.handles.length = 0;
+  }
+}

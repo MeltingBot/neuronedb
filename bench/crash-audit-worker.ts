@@ -5,7 +5,7 @@
 import { BlockCache } from '../src/storage/cache';
 import { FileNotFoundError, OpfsDir } from '../src/storage/fs';
 import { Manifest } from '../src/storage/manifest';
-import { FILE_ROLES, Segment, type SegmentMeta } from '../src/storage/segment';
+import { FILE_ROLES, indexFileNames, Segment, type SegmentMeta } from '../src/storage/segment';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 scope.onmessage = async (ev: MessageEvent<{ key: Uint8Array | null }>) => {
@@ -21,7 +21,7 @@ scope.onmessage = async (ev: MessageEvent<{ key: Uint8Array | null }>) => {
     for (const meta of body.collections['c']!.segments) {
       const r: Record<string, unknown> = { id: meta.id, docs: meta.docs, edges: meta.edges, n: meta.n, hasBodies: meta.hasBodies };
       for (const role of FILE_ROLES) referenced.add(meta.files[role]);
-      for (const f of Object.values(meta.indexes ?? {})) for (const x of [f.bytes, f.offsets, f.fence]) referenced.add(x);
+      for (const f of Object.values(meta.indexes ?? {})) for (const x of indexFileNames(f)) referenced.add(x);
       r.missing = FILE_ROLES.filter((role) => !files.includes(meta.files[role]));
       try {
         const seg = await Segment.open(dir, manifest.ring, cache, meta);

@@ -14,8 +14,10 @@ import { NeuroneDBError } from './errors';
 import { BlockCache, type CacheStats } from './storage/cache';
 import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { Manifest } from './storage/manifest';
-import { FILE_ROLES, NAME_CACHE_ENTRIES, opaqueName, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
-import { foldCondition, idOfKey, keysOf, matches, parsePath, rangeOf, type Condition } from './indexes/fields';
+import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
+import { encodeValue, foldCondition, idOfKey, keysOf, matches, numberAt, parsePath, rangeOf, type Condition } from './indexes/fields';
+import { checkName, IndexBuilder, intervalOf, pointOf, sameSpec, specKey, type IndexSpec } from './indexes/specs';
+import { PointIndex, writePointIndex, type Rect } from './storage/points';
 import { mergeSegments } from './storage/compact';
 import { BloomFilter } from './storage/bloom';
 import { Dictionary } from './storage/columns';
@@ -89,10 +91,8 @@ export const DEFAULT_MAX_SEGMENTS = 8;
 interface CollectionMeta {
   /** Champs d'arête, ou null pour une collection de documents simples. */
   edges: EdgeFields | null;
-  /** Chemins indexés par `ensureIndex`. */
-  indexes: string[];
-  /** Parmi eux, ceux dont les textes sont repliés (sans accents ni majuscules). */
-  folded?: string[];
+  /** Index déclarés (champ, intervalles, points). */
+  indexes: IndexSpec[];
   /** Segments, du plus ancien au plus récent. */
   segments: SegmentMeta[];
 }
@@ -144,9 +144,6 @@ const MAX_COPY_ENTRIES = 1 << 20;
 function checkWindow(w: TimeWindow): void {
   if (!Array.isArray(w) || w.length !== 2 || !(w[0] <= w[1])) throw new NeuroneDBError('INVALID', 'Fenêtre de temps invalide : [début, fin] attendu, début ≤ fin');
 }
-
-/** Vrai si l'index de ce chemin replie les textes. */
-const isFolded = (m: CollectionMeta, path: string) => m.folded?.includes(path) === true;
 
 function checkCollection(name: string): void {
   if (typeof name !== 'string' || name === '') throw new NeuroneDBError('INVALID', 'Nom de collection invalide');
@@ -373,7 +370,7 @@ export class Engine {
       body = { blockBytes: opts.blockBytes ?? DEFAULT_SEGMENT_BLOCK_BYTES, collections: {}, journal: null, flushedSeq: 0 };
     } else {
       ({ manifest, body } = found);
-      const ok = Number.isInteger(body.flushedSeq) && 'journal' in body && typeof body.collections === 'object' && Object.values(body.collections).every((c) => c !== null && 'edges' in c && Array.isArray(c.segments));
+      const ok = Number.isInteger(body.flushedSeq) && 'journal' in body && typeof body.collections === 'object' && Object.values(body.collections).every((c) => c !== null && 'edges' in c && Array.isArray(c.segments) && Array.isArray(c.indexes) && c.indexes.every((x) => typeof x === 'object' && x !== null && 'kind' in x));
       if (!ok) throw new NeuroneDBError('FORMAT', "Manifeste d'une version antérieure (delta SQLite, ou d'avant les documents JSON) : base à recréer");
     }
     const cache = new BlockCache(cacheBytes, body.blockBytes);
@@ -450,7 +447,7 @@ export class Engine {
     for (const { segments } of Object.values(this.body.collections)) {
       for (const meta of segments) {
         for (const role of FILE_ROLES) live.add(meta.files[role]);
-        for (const f of Object.values(meta.indexes ?? {})) for (const name of [f.bytes, f.offsets, f.fence]) live.add(name);
+        for (const f of Object.values(meta.indexes ?? {})) for (const name of indexFileNames(f)) live.add(name);
       }
     }
     for (const name of await this.dir.list()) if (!live.has(name)) await this.dir.remove(name);
@@ -507,14 +504,15 @@ export class Engine {
       throw new NeuroneDBError('INVALID', `Collection déjà chargée : ${collection} (les écritures suivantes passent par putMany)`);
     }
     this.loading.add(collection);
-    return new BulkLoader(this, collection, c.edges, c.meta.indexes.map((path) => ({ path, fold: isFolded(c.meta, path) })), this.bulkChunkDocs);
+    return new BulkLoader(this, collection, c.edges, c.meta.indexes, this.bulkChunkDocs);
   }
 
   /** @internal Écrit (sans le publier) un segment d'un chargement en masse, et l'ouvre. */
-  async writeBulkSegment(names: string[], edges: EdgeBuffer, ids: readonly string[], bodies: readonly string[], keys: Map<string, string[]>): Promise<Segment> {
+  async writeBulkSegment(names: string[], edges: EdgeBuffer, ids: readonly string[], bodies: readonly string[], builders: readonly IndexBuilder[]): Promise<Segment> {
     this.check();
-    const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names, edges, docIds: ids, bodies });
-    meta.indexes = await this.writeIndexes(keys);
+    let positionOf: ArrayLike<number> = [];
+    const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names, edges, docIds: ids, bodies, onPositions: (p) => (positionOf = p) });
+    meta.indexes = await this.writeIndexes(builders, (r) => positionOf[r]!);
     return Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
   }
 
@@ -536,7 +534,7 @@ export class Engine {
   async discardSegment(seg: Segment): Promise<void> {
     seg.close();
     const m = seg.meta;
-    for (const name of [...FILE_ROLES.map((r) => m.files[r]), ...Object.values(m.indexes ?? {}).flatMap((f) => [f.bytes, f.offsets, f.fence])]) {
+    for (const name of [...FILE_ROLES.map((r) => m.files[r]), ...Object.values(m.indexes ?? {}).flatMap(indexFileNames)]) {
       await this.dir.remove(name).catch(() => {});
     }
   }
@@ -662,9 +660,10 @@ export class Engine {
       const edges = new EdgeBuffer();
       const ids: string[] = [];
       const bodies: string[] = [];
-      const keys = new Map(c.meta.indexes.map((path) => [path, [] as string[]]));
-      for (const doc of [...c.docs.values()].sort((a, b) => (a.id < b.id ? -1 : 1))) {
-        for (const [path, list] of keys) for (const k of keysOf(doc, parsePath(path), isFolded(c.meta, path))) list.push(k);
+      const builders = this.builders(c);
+      const sorted = [...c.docs.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
+      for (const doc of sorted) {
+        for (const b of builders) b.add(doc, ids.length); // documents rangés par id : la ligne est la position
         if (c.edges !== null) {
           const e = edgeOf(doc, c.edges);
           edges.push(dict.intern(e.from), dict.intern(e.to), e.at);
@@ -673,7 +672,7 @@ export class Engine {
         bodies.push(segmentBody(doc, c.edges));
       }
       const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names: dict.values, edges, docIds: ids, bodies, masks: c.deltaMasks });
-      meta.indexes = await this.writeIndexes(keys);
+      meta.indexes = await this.writeIndexes(builders, (r) => r);
       written.set(name, meta);
     }
     const collections = { ...this.body.collections };
@@ -1016,18 +1015,33 @@ export class Engine {
     return (await this.getMany(collection, [id]))[0]!;
   }
 
-  // ---------- index de champ et find ----------
+  // ---------- index : champ, intervalles, points ----------
 
-  /** Écrit les index annexes d'un segment (clés non triées : triées ici). */
-  private async writeIndexes(keys: Map<string, string[]>): Promise<Record<string, IndexFiles>> {
-    const out: Record<string, IndexFiles> = {};
-    for (const [path, list] of keys) out[path] = await writeSortedIndex(this.dir, this.manifest.ring, this.body.blockBytes, list.sort());
+  private builders(c: Collection): IndexBuilder[] {
+    return c.meta.indexes.map((spec) => new IndexBuilder(spec));
+  }
+
+  /** Écrit les index annexes d'un segment ; `positionOf` : ligne d'ajout → position du document dans le segment. */
+  private async writeIndexes(builders: readonly IndexBuilder[], positionOf: (row: number) => number): Promise<Record<string, SegmentIndexFiles>> {
+    const out: Record<string, SegmentIndexFiles> = {};
+    for (const b of builders) {
+      const key = specKey(b.spec);
+      if (b.spec.kind === 'point') {
+        out[key] = await writePointIndex(this.dir, this.manifest.ring, this.body.blockBytes, b.xs, b.ys, b.rows.map(positionOf));
+      } else {
+        const f = await writeSortedIndex(this.dir, this.manifest.ring, this.body.blockBytes, b.keys.sort());
+        if (b.spec.kind === 'interval') {
+          f.long = b.spans.finish();
+          f.maxSpan = b.spans.restMax;
+        }
+        out[key] = f;
+      }
+    }
     return out;
   }
 
-  /** Clés d'index de tous les documents d'un segment (versions masquées comprises : elles sont écartées à la lecture). */
-  private async segmentKeys(c: Collection, seg: Segment, parts: readonly string[], fold: boolean): Promise<string[]> {
-    const out: string[] = [];
+  /** Parcourt tous les documents d'un segment dans l'ordre des ids (versions masquées comprises). */
+  private async eachDoc(c: Collection, seg: Segment, fn: (doc: Doc, pos: number) => void): Promise<void> {
     const STEP = 4096;
     for (let a = 0; a < seg.meta.docs; a += STEP) {
       const b = Math.min(seg.meta.docs, a + STEP);
@@ -1040,40 +1054,165 @@ export class Engine {
         const names = await seg.names(ends.flatMap((e) => [e.src, e.dst]));
         edges = ends.map((e, j) => ({ from: names[2 * j]!, to: names[2 * j + 1]!, at: e.at }));
       }
-      ids.forEach((id, i) => {
-        for (const k of keysOf(rebuild(id, bodies[i]!, c.edges, edges[i]!), parts, fold)) out.push(k);
-      });
+      ids.forEach((id, i) => fn(rebuild(id, bodies[i]!, c.edges, edges[i]!), a + i));
     }
-    return out;
   }
 
   /**
-   * Déclare un index sur un champ (chemin pointé, `a.b`) : écrit un index annexe pour chaque segment
-   * existant, puis pour chaque nouveau segment. Sans effet s'il existe déjà. Sur un gros segment,
-   * l'index est construit en mémoire (comme un chargement en masse) ; indexer les extrémités d'une
-   * collection d'arêtes relit tous ses identifiants. `fold` : les textes sont rangés et cherchés sans
-   * accents ni majuscules (« Émilie » avec « emilie », avant « Zoé ») ; il se fixe à la déclaration.
+   * Déclare un index (sans effet s'il existe déjà, déclaré de même ; INVALID s'il l'est autrement) :
+   * écrit un index annexe pour chaque segment existant, puis pour chaque nouveau segment. Sur un gros
+   * segment, l'index est construit en mémoire (comme un chargement en masse).
    */
-  async ensureIndex(collection: string, path: string, opts: { fold?: boolean } = {}): Promise<void> {
+  private async declareIndex(collection: string, spec: IndexSpec): Promise<void> {
     const c = this.existing(collection);
-    const parts = parsePath(path);
-    const fold = opts.fold === true;
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
-    if (c.meta.indexes.includes(path)) {
-      if (isFolded(c.meta, path) !== fold) throw new NeuroneDBError('INVALID', `Index ${path} déjà déclaré ${fold ? 'sans' : 'avec'} fold`);
+    const key = specKey(spec);
+    const prev = c.meta.indexes.find((x) => specKey(x) === key);
+    if (prev !== undefined) {
+      if (!sameSpec(prev, spec)) throw new NeuroneDBError('INVALID', `Index ${key} déjà déclaré autrement`);
       return;
     }
-    const files: IndexFiles[] = [];
-    for (const seg of c.segments) files.push(await writeSortedIndex(this.dir, this.manifest.ring, this.body.blockBytes, (await this.segmentKeys(c, seg, parts, fold)).sort()));
-    const segments = c.segments.map((seg, i) => ({ ...seg.meta, indexes: { ...(seg.meta.indexes ?? {}), [path]: files[i]! } }));
-    const meta: CollectionMeta = { ...c.meta, indexes: [...c.meta.indexes, path], folded: fold ? [...(c.meta.folded ?? []), path] : c.meta.folded, segments };
+    const files: SegmentIndexFiles[] = [];
+    for (const seg of c.segments) {
+      const b = new IndexBuilder(spec);
+      await this.eachDoc(c, seg, (d, pos) => b.add(d, pos));
+      files.push((await this.writeIndexes([b], (r) => r))[key]!);
+    }
+    const segments = c.segments.map((seg, i) => ({ ...seg.meta, indexes: { ...(seg.meta.indexes ?? {}), [key]: files[i]! } }));
+    const meta: CollectionMeta = { ...c.meta, indexes: [...c.meta.indexes, spec], segments };
     await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: meta } });
     c.meta = meta;
     for (let i = 0; i < c.segments.length; i++) {
       const seg = c.segments[i]!;
       seg.meta.indexes = segments[i]!.indexes;
-      seg.indexes.set(path, await SortedIndex.open(this.dir, this.manifest.ring, this.cache, files[i]!));
+      seg.indexes.set(key, await openIndex(this.dir, this.manifest.ring, this.cache, files[i]!));
     }
+  }
+
+  /**
+   * Index de champ (chemin pointé `a.b` ; un tableau est indexé élément par élément), requis par
+   * `find`. `fold` : textes rangés et cherchés sans accents ni majuscules (« Émilie » avec « emilie »,
+   * avant « Zoé ») ; il se fixe à la déclaration.
+   */
+  async ensureIndex(collection: string, path: string, opts: { fold?: boolean } = {}): Promise<void> {
+    parsePath(path);
+    await this.declareIndex(collection, { kind: 'field', path, fold: opts.fold === true });
+  }
+
+  /**
+   * Index d'intervalles `name` (début et fin facultative, en nombres, par exemple des ms), requis par
+   * `inWindow`. Un document sans début numérique n'y est pas ; sans fin (ou fin antérieure), c'est un
+   * instant. Sur une collection d'arêtes, `start` peut être le champ `at` déclaré.
+   */
+  async ensureIntervalIndex(collection: string, name: string, fields: { start: string; end?: string }): Promise<void> {
+    checkName(name);
+    parsePath(fields?.start);
+    if (fields.end !== undefined) parsePath(fields.end);
+    await this.declareIndex(collection, { kind: 'interval', name, start: fields.start, ...(fields.end === undefined ? {} : { end: fields.end }) });
+  }
+
+  /**
+   * Index de points `name` (deux chemins de coordonnées : `position.x`/`position.y` d'un canevas, ou
+   * `geo.lng`/`geo.lat`), requis par `inBox`. Un document sans deux nombres finis n'y est pas. Les
+   * coordonnées ne peuvent pas être des champs d'arête.
+   */
+  async ensurePointIndex(collection: string, name: string, fields: { x: string; y: string }): Promise<void> {
+    checkName(name);
+    parsePath(fields?.x);
+    parsePath(fields.y);
+    const c = this.existing(collection);
+    const e = c.edges;
+    if (e !== null && [e.from, e.to, e.at].some((f) => f === fields.x || f === fields.y)) throw new NeuroneDBError('INVALID', "Coordonnées d'un index de points : pas un champ d'arête");
+    await this.declareIndex(collection, { kind: 'point', name, x: fields.x, y: fields.y });
+  }
+
+  private spec<K extends IndexSpec['kind']>(c: Collection, kind: K, match: (s: Extract<IndexSpec, { kind: K }>) => boolean, what: string): Extract<IndexSpec, { kind: K }> {
+    const s = c.meta.indexes.find((x): x is Extract<IndexSpec, { kind: K }> => x.kind === kind && match(x as Extract<IndexSpec, { kind: K }>));
+    if (s === undefined) throw new NeuroneDBError('INVALID', `${what} : index non déclaré`);
+    return s;
+  }
+
+  /**
+   * Lit, dans l'ordre des clés, un index trié sur [lo, hi) (borne basse propre à chaque source :
+   * `loOf(segment)`, `loOf(null)` pour le miroir du delta), versions masquées écartées, et remplit une
+   * page de `limit` documents acceptés par `accept`. Avance par tranches, toujours après la dernière
+   * clé lue. `next` : dernière clé rendue (à repasser en `after`), null à la fin.
+   */
+  private async scanRange(
+    collection: string,
+    c: Collection,
+    key: string,
+    deltaKeys: (doc: Doc) => string[],
+    loOf: (seg: Segment | null) => string,
+    hi: string,
+    after: string | null | undefined,
+    limit: number,
+    accept: (doc: Doc) => boolean,
+    /** Clés à ajouter hors de la plage, par segment (intervalles longs gardés à part). */
+    extraKeys?: (seg: Segment) => string[],
+  ): Promise<{ docs: Doc[]; next: string | null }> {
+    if (after !== undefined && after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'Curseur invalide');
+    let cursor = after ?? null;
+    const out: Doc[] = [];
+    const seen = new Set<string>();
+    const chunk = Math.max(64, limit);
+    const lower = (seg: Segment | null) => {
+      const lo = loOf(seg);
+      return cursor !== null && cursor + '\u0000' > lo ? cursor + '\u0000' : lo;
+    };
+    for (;;) {
+      const keys: string[] = [];
+      let complete = true; // aucune source tronquée à `chunk` clés
+      for (const seg of c.segments) {
+        const idx = seg.indexes.get(key);
+        if (!(idx instanceof SortedIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
+        const masks = c.masks.get(seg.meta.id);
+        if (extraKeys !== undefined) for (const k of extraKeys(seg)) if ((cursor === null || k > cursor) && k < hi && !masks?.has(idOfKey(k))) keys.push(k);
+        const lo = lower(seg);
+        if (lo >= hi) continue;
+        let p = await idx.lowerBound(lo);
+        let taken = 0;
+        scan: while (p < idx.count) {
+          const part = await idx.read(p, p + chunk);
+          p += part.length;
+          for (const k of part) {
+            if (k >= hi) break scan;
+            if (masks?.has(idOfKey(k))) continue;
+            keys.push(k);
+            if (++taken >= chunk) {
+              complete = false;
+              break scan;
+            }
+          }
+        }
+      }
+      const dlo = lower(null);
+      for (const doc of c.docs.values()) for (const k of deltaKeys(doc)) if (k >= dlo && k < hi) keys.push(k);
+      keys.sort();
+      if (keys.length === 0) return { docs: out, next: null };
+      // Une source tronquée : seules les `chunk` premières clés fusionnées sont sûres.
+      const page = complete ? keys : keys.slice(0, chunk);
+      const ids = [...new Set(page.map(idOfKey))];
+      const got = new Map<string, Doc | null>();
+      (await this.getMany(collection, ids)).forEach((d, i) => got.set(ids[i]!, d));
+      for (const k of page) {
+        const id = idOfKey(k);
+        if (seen.has(id)) continue;
+        const d = got.get(id);
+        if (d === null || d === undefined || !accept(d)) continue;
+        seen.add(id);
+        out.push(d);
+        if (out.length >= limit) return { docs: out, next: k };
+      }
+      if (complete) return { docs: out, next: null };
+      cursor = page[page.length - 1]!;
+    }
+  }
+
+  private static limitOf(limit: number | undefined, def: number, max: number, what: string): number {
+    const l = limit ?? def;
+    if (!Number.isInteger(l) || l < 1 || l > max) throw new NeuroneDBError('INVALID', `${what} : limit entre 1 et ${max}`);
+    return l;
   }
 
   /**
@@ -1081,7 +1220,7 @@ export class Engine {
    * (`{ where: { pays: 'FR' } }`) ou intervalle (`{ where: { date: { gte, lt } } }`), un seul champ,
    * déclaré par `ensureIndex` (sinon INVALID). `limit` : 100 par défaut, 10 000 au plus. `next` :
    * curseur à passer en `after` pour la page suivante, null à la fin. Un document dont un tableau a
-   * plusieurs éléments dans l'intervalle sort une fois par page (il peut ressortir à la suivante).
+   * plusieurs éléments dans l'intervalle peut ressortir d'une page à l'autre.
    */
   async find(collection: string, q: { where: Record<string, Condition>; limit?: number; after?: string | null }): Promise<{ docs: Doc[]; next: string | null }> {
     const c = this.existing(collection);
@@ -1090,50 +1229,95 @@ export class Engine {
     if (fields.length !== 1) throw new NeuroneDBError('INVALID', 'find : une condition sur un seul champ (P1)');
     const path = fields[0]!;
     const parts = parsePath(path);
-    if (!c.meta.indexes.includes(path)) throw new NeuroneDBError('INVALID', `find : champ non indexé ${path} (ensureIndex d'abord)`);
-    const limit = q.limit ?? 100;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 10_000) throw new NeuroneDBError('INVALID', 'find : limit entre 1 et 10 000');
-    const fold = isFolded(c.meta, path);
+    const spec = this.spec(c, 'field', (s) => s.path === path, `find sur ${path} (ensureIndex d'abord)`);
+    const limit = Engine.limitOf(q.limit, 100, 10_000, 'find');
     const cond = q.where[path]!;
-    let { lo, hi } = rangeOf(fold ? foldCondition(cond) : cond);
-    if (q.after !== undefined && q.after !== null) {
-      if (typeof q.after !== 'string') throw new NeuroneDBError('INVALID', 'find : curseur invalide');
-      const next = q.after + '\u0000';
-      if (next > lo) lo = next;
-    }
+    const { lo, hi } = rangeOf(spec.fold ? foldCondition(cond) : cond);
     if (lo >= hi) return { docs: [], next: null };
-    // Chaque source rend au plus `limit` clés visibles de [lo, hi), dans l'ordre.
-    const keys: string[] = [];
-    for (const seg of c.segments) {
-      const idx = seg.indexes.get(path);
-      if (idx === undefined) throw new NeuroneDBError('CORRUPT', `Index ${path} manquant dans un segment`);
-      const masks = c.masks.get(seg.meta.id);
-      let p = await idx.lowerBound(lo);
-      let taken = 0;
-      const step = Math.max(64, limit);
-      while (taken < limit && p < idx.count) {
-        const chunk = await idx.read(p, p + step);
-        p += chunk.length;
-        let done = false;
-        for (const k of chunk) {
-          if (k >= hi) {
-            done = true;
-            break;
-          }
-          if (masks?.has(idOfKey(k))) continue;
-          keys.push(k);
-          if (++taken >= limit) break;
-        }
-        if (done) break;
-      }
+    return this.scanRange(collection, c, specKey(spec), (d) => keysOf(d, parts, spec.fold), () => lo, hi, q.after, limit, (d) => matches(d, parts, cond, spec.fold));
+  }
+
+  /**
+   * Documents dont l'intervalle (index `name`, `ensureIntervalIndex`) chevauche la fenêtre [t0, t1],
+   * bornes comprises, triés par (début, id) ; un instant est un intervalle de durée nulle ; un document
+   * sans début n'y est jamais. Pagination comme `find` (`limit` 100 par défaut, `after`, `next`). Un
+   * très long intervalle dans un segment y fait balayer plus loin en arrière (borne : sa durée).
+   */
+  async inWindow(collection: string, name: string, window: TimeWindow, q: { limit?: number; after?: string | null } = {}): Promise<{ docs: Doc[]; next: string | null }> {
+    const c = this.existing(collection);
+    checkWindow(window);
+    const spec = this.spec(c, 'interval', (s) => s.name === name, `inWindow ${name}`);
+    const limit = Engine.limitOf(q.limit, 100, 10_000, 'inWindow');
+    const [t0, t1] = window;
+    const key = specKey(spec);
+    const NUMBERS = '2'; // étiquette des nombres dans les clés (fields.ts)
+    const hi = Number.isFinite(t1) ? encodeValue(t1) + '\u0001' : '3';
+    const loOf = (seg: Segment | null) => {
+      if (!Number.isFinite(t0)) return NUMBERS;
+      if (seg === null) return NUMBERS; // miroir du delta : borné, revérifié document par document
+      const span = (seg.meta.indexes?.[key] as IndexFiles | undefined)?.maxSpan ?? 0;
+      return encodeValue(t0 - span);
+    };
+    const startParts = parsePath(spec.start);
+    const deltaKeys = (d: Doc) => {
+      const s = numberAt(d, startParts);
+      return s === undefined ? [] : [encodeValue(s) + '\u0000' + d.id];
+    };
+    // Intervalles longs gardés à part : revérifiés directement, quelle que soit leur date de début.
+    const longKeys = (seg: Segment) =>
+      ((seg.meta.indexes?.[key] as IndexFiles | undefined)?.long ?? []).filter(([, s, e]) => s <= t1 && e >= t0).map(([id, s]) => encodeValue(s) + '\u0000' + id);
+    return this.scanRange(
+      collection,
+      c,
+      key,
+      deltaKeys,
+      loOf,
+      hi,
+      q.after,
+      limit,
+      (d) => {
+        const iv = intervalOf(d, spec);
+        return iv !== null && iv.start <= t1 && iv.end >= t0;
+      },
+      longKeys,
+    );
+  }
+
+  /**
+   * Documents dont le point (index `name`, `ensurePointIndex`) est dans le rectangle, bornes comprises,
+   * sans ordre particulier ; au plus `limit` (1 000 par défaut, 100 000 au plus), `truncated` vrai s'il
+   * y en avait davantage. Pas de curseur : la courbe de chaque segment n'a pas d'ordre global.
+   */
+  async inBox(collection: string, name: string, rect: Rect, q: { limit?: number } = {}): Promise<{ docs: Doc[]; truncated: boolean }> {
+    const c = this.existing(collection);
+    const spec = this.spec(c, 'point', (s) => s.name === name, `inBox ${name}`);
+    const limit = Engine.limitOf(q.limit, 1000, 100_000, 'inBox');
+    if (typeof rect !== 'object' || rect === null || ![rect.minX, rect.minY, rect.maxX, rect.maxY].every((v) => typeof v === 'number' && !Number.isNaN(v)) || rect.minX > rect.maxX || rect.minY > rect.maxY) {
+      throw new NeuroneDBError('INVALID', 'inBox : rectangle { minX, minY, maxX, maxY } attendu, min ≤ max');
     }
-    for (const doc of c.docs.values()) for (const k of keysOf(doc, parts, fold)) if (k >= lo && k < hi) keys.push(k);
-    keys.sort();
-    const page = keys.slice(0, limit);
-    const ids = [...new Set(page.map(idOfKey))];
-    const got = await this.getMany(collection, ids);
-    const docs = got.filter((d): d is Doc => d !== null && matches(d, parts, cond, fold));
-    return { docs, next: page.length === limit && keys.length >= limit ? page[page.length - 1]! : null };
+    const key = specKey(spec);
+    const inside = (d: Doc) => {
+      const p = pointOf(d, spec);
+      return p !== null && p.x >= rect.minX && p.x <= rect.maxX && p.y >= rect.minY && p.y <= rect.maxY;
+    };
+    const ids: string[] = [];
+    // Miroir du delta d'abord (il prime sur les segments, dont les versions retouchées sont masquées).
+    for (const d of c.docs.values()) if (inside(d)) ids.push(d.id);
+    for (const seg of c.segments) {
+      if (ids.length > limit) break;
+      const idx = seg.indexes.get(key);
+      if (!(idx instanceof PointIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
+      const masks = c.masks.get(seg.meta.id);
+      // Assez de candidats pour remplir la page même si des versions masquées s'y trouvent.
+      const pos = await idx.search(rect, limit + 1 - ids.length + (masks?.size ?? 0));
+      if (pos.length === 0) continue;
+      for (const id of await seg.idsAtPositions(pos)) if (!masks?.has(id)) ids.push(id);
+    }
+    const uniq = [...new Set(ids)];
+    const truncated = uniq.length > limit;
+    const want = uniq.slice(0, limit);
+    const docs = (await this.getMany(collection, want)).filter((d): d is Doc => d !== null && inside(d));
+    return { docs, truncated };
   }
 
   // ---------- état ----------
@@ -1196,7 +1380,7 @@ export class BulkLoader {
   private edges = new EdgeBuffer();
   private ids: string[] = [];
   private bodies: string[] = [];
-  private keys: Map<string, string[]>;
+  private builders: IndexBuilder[];
   /** Segments déjà écrits (pas encore publiés), avec le filtre et les bornes de leurs ids. */
   private written: { seg: Segment; bloom: BloomFilter; min: string; max: string }[] = [];
   private total = 0;
@@ -1207,10 +1391,10 @@ export class BulkLoader {
     private readonly engine: Engine,
     readonly collection: string,
     private readonly fields: EdgeFields | null,
-    private readonly indexes: readonly { path: string; fold: boolean }[],
+    private readonly indexes: readonly IndexSpec[],
     private readonly chunkDocs: number,
   ) {
-    this.keys = new Map(indexes.map((i) => [i.path, []]));
+    this.builders = indexes.map((spec) => new IndexBuilder(spec));
   }
 
   /** Ajoute un lot de documents ; un lot invalide est refusé en entier. Un segment est écrit tous les `bulkChunkDocs` documents. */
@@ -1224,7 +1408,7 @@ export class BulkLoader {
       }
       this.ids.push(d.id);
       this.bodies.push(segmentBody(d, this.fields));
-      for (const i of this.indexes) for (const k of keysOf(d, parsePath(i.path), i.fold)) this.keys.get(i.path)!.push(k);
+      for (const b of this.builders) b.add(d, this.ids.length - 1); // ligne du document dans le lot
       this.total++;
       if (this.ids.length >= this.chunkDocs) await this.spill();
     }
@@ -1252,13 +1436,13 @@ export class BulkLoader {
       const dup = candidates.find((_, i) => pos[i]! >= 0);
       if (dup !== undefined) throw new NeuroneDBError('INVALID', `Id en double dans le chargement : ${dup}`);
     }
-    const seg = await this.engine.writeBulkSegment(this.names.values, this.edges, ids, this.bodies, this.keys);
+    const seg = await this.engine.writeBulkSegment(this.names.values, this.edges, ids, this.bodies, this.builders);
     this.written.push({ seg, bloom: BloomFilter.build(ids), min, max });
     this.names = new Dictionary();
     this.edges = new EdgeBuffer();
     this.ids = [];
     this.bodies = [];
-    this.keys = new Map(this.indexes.map((i) => [i.path, []]));
+    this.builders = this.indexes.map((spec) => new IndexBuilder(spec));
   }
 
   /**

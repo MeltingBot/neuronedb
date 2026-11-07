@@ -3,6 +3,7 @@
 
 import type { Doc, EdgeFields, EngineStats, TimeWindow } from '../engine';
 import type { Condition } from '../indexes/fields';
+import type { Rect } from '../storage/points';
 import { unpackAdjacent, type PackedAdjacent } from '../shared';
 import { fromShape, NeuroneDBError } from '../errors';
 import type { Reply, Request } from '../protocol';
@@ -171,6 +172,38 @@ export class NeuroneDB {
    */
   find(collection: string, q: { where: Record<string, Condition>; limit?: number; after?: string | null }): Promise<{ docs: Doc[]; next: string | null }> {
     return this.call({ op: 'find', collection, where: q.where, limit: q.limit, after: q.after });
+  }
+
+  /**
+   * Index de points `name` sur deux chemins de coordonnées (canevas : `position.x`/`position.y` ; carte :
+   * `geo.lng`/`geo.lat`), requis par `inBox`. Un document sans deux nombres finis n'y est pas.
+   */
+  ensurePointIndex(collection: string, name: string, fields: { x: string; y: string }): Promise<void> {
+    return this.call({ op: 'ensurePointIndex', collection, name, x: fields.x, y: fields.y });
+  }
+
+  /**
+   * Index d'intervalles `name` (début, et fin facultative, en nombres : des ms), requis par `inWindow`.
+   * Un document sans début n'y est pas (comme dans une timeline) ; sans fin, c'est un instant.
+   */
+  ensureIntervalIndex(collection: string, name: string, fields: { start: string; end?: string }): Promise<void> {
+    return this.call({ op: 'ensureIntervalIndex', collection, name, start: fields.start, end: fields.end });
+  }
+
+  /**
+   * Documents dont le point est dans le rectangle (bornes comprises), sans ordre particulier ; au plus
+   * `limit` (1 000 par défaut), `truncated` vrai s'il y en avait davantage (pas de curseur).
+   */
+  inBox(collection: string, name: string, rect: Rect, q: { limit?: number } = {}): Promise<{ docs: Doc[]; truncated: boolean }> {
+    return this.call({ op: 'inBox', collection, name, rect, limit: q.limit });
+  }
+
+  /**
+   * Documents dont l'intervalle chevauche la fenêtre [t0, t1] (bornes comprises), triés par début ;
+   * pagination comme `find` (`limit` 100 par défaut, `after` ← `next`).
+   */
+  inWindow(collection: string, name: string, window: TimeWindow, q: { limit?: number; after?: string | null } = {}): Promise<{ docs: Doc[]; next: string | null }> {
+    return this.call({ op: 'inWindow', collection, name, window, limit: q.limit, after: q.after });
   }
 
   /** Document d'id donné, ou null. */

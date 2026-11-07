@@ -51,6 +51,22 @@ export function foldCondition(c: Condition): Condition {
 
 const isScalar = (v: unknown): v is Scalar => v === null || typeof v === 'boolean' || typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v));
 
+/** Valeur brute du document au chemin donné (undefined si absente). */
+export function valueAt(doc: Doc, parts: readonly string[]): Json | undefined {
+  let v: Json | undefined = doc as unknown as Json;
+  for (const p of parts) {
+    if (v === null || typeof v !== 'object' || Array.isArray(v)) return undefined;
+    v = (v as Record<string, Json>)[p];
+  }
+  return v;
+}
+
+/** Nombre fini au chemin donné, sinon undefined (positions et intervalles). */
+export function numberAt(doc: Doc, parts: readonly string[]): number | undefined {
+  const v = valueAt(doc, parts);
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
 /** Valeurs scalaires indexables du document au chemin donné (un tableau donne ses éléments). */
 export function valuesAt(doc: Doc, parts: readonly string[]): Scalar[] {
   let v: Json | undefined = doc as unknown as Json;

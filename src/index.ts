@@ -6,3 +6,4 @@ export { NeuroneDBError, WrongKeyError, type ErrorCode } from './errors';
 export { DEFAULT_EDGE_FIELDS, UNDATED } from './shared';
 export type { CollectionStats, Doc, EdgeFields, EdgeInput, EngineStats, Json, TimeWindow } from './engine';
 export type { Condition, Scalar } from './indexes/fields';
+export type { Rect } from './storage/points';
