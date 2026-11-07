@@ -1,6 +1,8 @@
 # NeuroneDB — Conception
 
-Statut : POC, phase P0. Générateur de données (§6) et bancs de référence (§7.1) en place ; résultats dans `bench/results/`. Dernière mise à jour : 2026-10-19.
+Statut : POC, P0 terminée. Générateur de données (§6) et bancs de référence (§7.1) en place ; résultats dans `bench/results/`. Dernière mise à jour : 2026-11-07.
+
+> **Réorientation en réflexion** : [BIGDATA.md](BIGDATA.md) propose un moteur relationnel-vectoriel (segments en colonnes immuables, algèbre creuse, plongements, statistiques et motifs, noyau Rust/WASM, chiffrement natif de tout le format). Il remet en question la v0 sur SQLite (§4 et §5), le chiffrement par VFS (§5) et « TypeScript d'abord » (§5, Langage). Tant que les bancs de BIGDATA.md §9 n'ont pas tranché, ce document reste la référence.
 
 ## 1. Objectif
 
@@ -50,6 +52,8 @@ Q8 montre que l'index 2D ne sert pas qu'à la géographie. Toute application qui
 
 ## 4. Principe : NeuroneDB se définit par son API, pas par son stockage
 
+*Remis en question : voir [BIGDATA.md](BIGDATA.md) §1 et §8. Le principe d'une API indépendante du stockage est conservé ; la v0 sur SQLite ne l'est peut-être pas.*
+
 - **v0 = surcouche de SQLite WASM.** SQLite stocke les données et garantit leur durabilité (journal, reprise après crash), c'est-à-dire la partie la plus risquée d'un moteur. NeuroneDB y ajoute les index spécialisés, le planificateur et l'API.
 - **Plus tard, et seulement si les mesures le montrent**, un noyau de stockage maison (arbre LSM sur OPFS) pourra remplacer SQLite **derrière la même API**. Les applications clientes n'auront rien à changer.
 - **Points de comparaison** pour vérifier le gain à chaque phase : IndexedDB (via Dexie), et SQLite WASM utilisé seul.
@@ -68,6 +72,9 @@ Q8 montre que l'index 2D ne sert pas qu'à la géographie. Toute application qui
 - **Normalisation des identifiants** (E.164, e-mail, IMEI, IBAN, IP…). Des fonctions utilitaires sont exportées, que l'appelant applique avant d'écrire.
 
 ### Stockage
+
+*Remis en question : segments immuables et chiffrement natif du format, voir [BIGDATA.md](BIGDATA.md) §2 et §6.*
+
 - **SQLite WASM sur OPFS.** Le VFS est à choisir en P1 : `opfs-sahpool` du build officiel, ou celui de wa-sqlite.
 - **Documents** : une table par collection, avec `id`, le corps JSON et des colonnes extraites pour les champs indexés. Les propriétés libres peuvent être indexées à la demande grâce aux index sur expression (`json_extract`).
 - **Chiffrement par page** avec une **clé brute fournie par l'hôte** (32 octets). NeuroneDB ne dérive jamais de clé et ne gère aucun mot de passe. Deux pistes, à comparer en P1 :
@@ -103,6 +110,9 @@ Q8 montre que l'index 2D ne sert pas qu'à la géographie. Toute application qui
 - **Export en flux** d'une collection, pour que l'hôte puisse produire ses propres archives sans dépendre du format interne.
 
 ### Langage
+
+*Remis en question : un noyau Rust/WASM porterait le calcul, voir [BIGDATA.md](BIGDATA.md) §7.*
+
 La v0 est écrite surtout en **TypeScript**, au-dessus de SQLite. Rust/WASM n'est utilisé que pour un module dont le besoin est **mesuré** : parcours de graphe sur les nœuds très connectés, HNSW, FST pour un dictionnaire d'identifiants (crates candidates `fst`, `h3o`, une implémentation HNSW ; compilation `wasm32` à vérifier).
 
 ## 6. Jeu de données de test : entièrement simulé
@@ -137,6 +147,8 @@ La v0 est écrite surtout en **TypeScript**, au-dessus de SQLite. Rust/WASM n'es
 ## 7. Phases
 
 Règle : on ne passe à la phase suivante que si la précédente justifie de continuer.
+
+Après la P0, les bancs de validation de [BIGDATA.md](BIGDATA.md) §9 s'intercalent avant la P1 : ils décident entre la v0 décrite ici et le moteur relationnel-vectoriel.
 
 | Phase | Contenu | Condition pour continuer |
 |---|---|---|

@@ -13,7 +13,7 @@ Guide de développement de NeuroneDB, à l'usage de Claude Code.
 
 Il tourne dans un Worker, stocke ses données sur OPFS et les chiffre avec une clé fournie par l'application qui l'utilise.
 
-- **Statut** : POC, phase P0. Rien n'est encore implémenté.
+- **Statut** : POC, P0 terminée (générateur et bancs de référence, voir `docs/DESIGN.md` §7.1). Le moteur lui-même n'est pas implémenté. Une réorientation est en réflexion dans [docs/BIGDATA.md](docs/BIGDATA.md) : moteur relationnel-vectoriel, noyau Rust/WASM, chiffrement natif. Elle remet en question la v0 sur SQLite décrite plus bas. Le banc 1 de cette note (segments en colonnes contre SQLite, coût du chiffrement des deux côtés) est fait : résultats au §9.1 à §9.3 de BIGDATA.md, code des prototypes dans `bench/engines/` et `src/{storage,indexes,crypto}/`.
 - **Premier consommateur prévu** : ZeroNeurone (ZN), où il remplacera Dexie à terme, sans changer l'usage de ZN.
 - **Licence envisagée** : MIT.
 
@@ -84,7 +84,7 @@ neuronedb/
 │   ├── client/            # proxy RPC vers le Worker, abonnements
 │   ├── worker/            # point d'entrée du Worker, routage des messages
 │   ├── storage/           # SQLite WASM : ouverture, VFS OPFS, transactions, migrations de schéma
-│   ├── crypto/            # chiffrement des pages (VFS ou SQLite3MultipleCiphers, choix en P1)
+│   ├── crypto/            # AEAD par bloc des segments (BIGDATA.md §6) ; delta : SQLite3MC ou journal maison (banc 6)
 │   ├── indexes/
 │   │   ├── adjacency/     # table edges + cache de voisinage (CSR) pour les parcours multi-sauts
 │   │   ├── spatial/       # R*Tree (géo et canvas) ; H3 en repli
@@ -95,6 +95,7 @@ neuronedb/
 │   └── types.ts           # types publics
 ├── generator/             # générateur de jeu de données simulé (fadettes, GPS, messages, vérité de terrain)
 ├── bench/                 # bancs P0+ : Dexie, SQLite brut, NeuroneDB
+├── rust/neuronedb-crypto/  # XChaCha20-Poly1305 en Rust/WASM (exports bruts, .wasm versionné)
 ├── tests/
 │   ├── unit/              # logique pure (Node, SQLite en mémoire)
 │   └── browser/           # OPFS, Worker, chiffrement, tests de crash (Vitest browser mode + Playwright)
@@ -104,7 +105,7 @@ neuronedb/
 Principes :
 - **Tout le moteur tourne dans un Worker.** `FileSystemSyncAccessHandle` n'existe que là. Le thread principal ne fait qu'envoyer des requêtes et recevoir des résultats.
 - **Le schéma SQLite est versionné** dès la première ligne, avec des migrations explicites. Une ancienne version de NeuroneDB ne doit **jamais** écrire dans une base plus récente : elle refuse de l'ouvrir en écriture.
-- **TypeScript d'abord.** Rust/WASM seulement pour un module dont le besoin est **mesuré** (parcours de graphe sur les nœuds très connectés, HNSW, FST). Pas de chaîne Rust tant que ce n'est pas nécessaire.
+- **TypeScript d'abord.** Rust/WASM seulement pour un module dont le besoin est **mesuré** (parcours de graphe sur les nœuds très connectés, HNSW, FST). Un seul module Rust existe aujourd'hui : `rust/neuronedb-crypto` (XChaCha20-Poly1305 par bloc, BIGDATA.md §6), parce que WebCrypto n'offre pas ce chiffre. Tout autre module Rust attend une mesure qui le justifie (banc 2 du §9).
 - **Les identifiants sont normalisés par l'appelant**, ou par une fonction utilitaire exportée, avant l'indexation (E.164, e-mail, IMEI…).
 
 ## Phases (détail dans docs/DESIGN.md)
@@ -129,17 +130,24 @@ Seuil de référence validé : **2 sauts en moins de 100 ms (p95) sur 5 M d'év�
 - **Vérité de terrain injectée** (réseau caché, numéro-relais, changement de téléphone). Les bancs vérifient que les résultats sont justes, pas seulement qu'ils sont rapides.
 - **Aucune donnée réelle**, jamais, ni dans le dépôt ni dans les tests.
 
-## Commandes (à créer en P0)
+## Commandes
 
 ```bash
-npm run build        # tsc + vite build (mode bibliothèque)
-npm run typecheck    # tsc --noEmit
-npm run test         # vitest (unitaires, Node)
-npm run test:browser # vitest browser mode (OPFS, Worker, crash)
-npm run bench        # bancs de mesure, résultats dans bench/results/
-npm run generate     # génération des jeux de données simulés
-npm run dev          # page de banc interactive, port 5179
+npm run typecheck     # tsc --noEmit
+npm run test          # vitest (unitaires, Node) ; charge rust/neuronedb-crypto/neuronedb_crypto.wasm
+npm run generate      # génération des jeux de données simulés
+npm run bench         # bancs de mesure, résultats dans bench/results/ (--size, --engines, --browsers, --label)
+npm run bench:summary # synthèse des résultats
+npm run dev           # page de banc interactive, port 5179
+npm run build:crypto  # recompile le module Rust/WASM (XChaCha20-Poly1305, SIMD128)
+npm run test:crypto   # tests natifs du module Rust
 ```
+
+À créer : `npm run build` (tsc + vite en mode bibliothèque) et `npm run test:browser` (Vitest browser mode : OPFS, Worker, crash).
+
+- `--label` s'ajoute aux noms des fichiers de résultats : sans lui, deux passages du même jour s'écrasent.
+- Le binaire `rust/neuronedb-crypto/neuronedb_crypto.wasm` est **versionné**, pour que les tests et les bancs tournent sans chaîne Rust. On ne le régénère (`npm run build:crypto`) qu'après une modification du crate. Il faut pour cela `rustup target add wasm32-unknown-unknown`. Les options de compilation (`+simd128`) sont dans `rust/neuronedb-crypto/.cargo/config.toml`.
+- `bench/vendor/sqlite3mc-2.6.1-simd128/` : build officiel de SQLite3MultipleCiphers, réservé aux bancs (provenance et sommes dans son README).
 
 ## Règles de dev
 

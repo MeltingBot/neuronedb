@@ -6,3 +6,4 @@ data/
 .vite/
 test-results/
 playwright-report/
+rust/*/target/

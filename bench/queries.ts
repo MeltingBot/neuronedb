@@ -5,7 +5,7 @@ import { haversineMeters, MEETING_SPOT, offsetMeters, URBAN_CENTERS, jitter, typ
 import { DAY_MS, HOUR_MS, PERIOD_START } from '../generator/presets';
 import { createRng, pick, randInt } from '../generator/rng';
 import type { GroundTruth, Meeting } from '../generator/types';
-import type { Box, Engine, PositionRow, Window } from './engines/types';
+import type { Box, GraphEngine, GraphKernel, PositionRow, QueryEngine, Window } from './engines/types';
 
 export const ALL_TIME: Window = [0, 8.64e15];
 /** Au-delà, une requête échoue au lieu d'épuiser la mémoire du Worker. */
@@ -44,6 +44,8 @@ export interface Measure {
   correct: boolean | null;
   notes: string[];
   error?: string;
+  /** `noyau` : parcours natif du moteur (GraphKernel) ; absent : algorithme commun. */
+  variant?: 'noyau';
 }
 
 // ---------- algorithmes partagés ----------
@@ -52,7 +54,7 @@ export interface Measure {
 export const FRONTIER_BATCH = 2_000;
 
 /** Parcourt les arêtes du front paquet par paquet ; `visit` renvoie true pour arrêter. */
-async function expandBatched(e: Engine, frontier: string[], w: Window, visit: (a: string, b: string) => boolean): Promise<boolean> {
+async function expandBatched(e: Pick<GraphEngine, 'expand'>, frontier: string[], w: Window, visit: (a: string, b: string) => boolean): Promise<boolean> {
   for (let i = 0; i < frontier.length; i += FRONTIER_BATCH) {
     if (performance.now() > deadline) throw new BudgetExceeded();
     for (const [a, b] of await e.expand(frontier.slice(i, i + FRONTIER_BATCH), w)) if (visit(a, b)) return true;
@@ -60,7 +62,7 @@ async function expandBatched(e: Engine, frontier: string[], w: Window, visit: (a
   return false;
 }
 
-export async function neighborhood(e: Engine, start: string, depth: number, w: Window): Promise<Set<string>> {
+export async function neighborhood(e: Pick<GraphEngine, 'expand'>, start: string, depth: number, w: Window): Promise<Set<string>> {
   const seen = new Set([start]);
   let frontier = [start];
   for (let d = 0; d < depth && frontier.length > 0; d++) {
@@ -79,13 +81,13 @@ export async function neighborhood(e: Engine, start: string, depth: number, w: W
   return seen;
 }
 
-export async function commonNeighbors(e: Engine, a: string, b: string, w: Window): Promise<string[]> {
+export async function commonNeighbors(e: Pick<GraphEngine, 'expand'>, a: string, b: string, w: Window): Promise<string[]> {
   const [na, nb] = [await neighborhood(e, a, 1, w), await neighborhood(e, b, 1, w)];
   return [...na].filter((x) => nb.has(x));
 }
 
 /** Parcours en largeur depuis `a` ; renvoie le chemin de `a` à `b`, ou null au-delà de `maxDepth` sauts. */
-export async function shortestPath(e: Engine, a: string, b: string, maxDepth: number, w: Window): Promise<string[] | null> {
+export async function shortestPath(e: Pick<GraphEngine, 'expand'>, a: string, b: string, maxDepth: number, w: Window): Promise<string[] | null> {
   const parent = new Map<string, string>([[a, a]]);
   let frontier = [a];
   for (let d = 0; d < maxDepth && frontier.length > 0; d++) {
@@ -115,7 +117,7 @@ function boxAround(p: LatLon, meters: number): Box {
 
 /** Q4 : qui était à moins de `radius` m de A pendant `w`, et a été en contact avec B pendant `contactWindow` ? */
 export async function coPresence(
-  e: Engine,
+  e: QueryEngine,
   a: string,
   w: Window,
   radius: number,
@@ -145,7 +147,7 @@ function pointInPolygon(p: LatLon, poly: LatLon[]): boolean {
   return inside;
 }
 
-export async function inArea(e: Engine, poly: LatLon[], w: Window): Promise<PositionRow[]> {
+export async function inArea(e: QueryEngine, poly: LatLon[], w: Window): Promise<PositionRow[]> {
   const box: Box = {
     minLat: Math.min(...poly.map((p) => p.lat)),
     maxLat: Math.max(...poly.map((p) => p.lat)),
@@ -247,35 +249,74 @@ export async function measure<T>(
 
 // ---------- définition des cas Q1 à Q8 ----------
 
-export async function runQueries(e: Engine, p: Params, n: number, budgetMs: number, log: (s: string) => void): Promise<Measure[]> {
-  const rng = createRng(p.gt.network.relay, 'bench-params');
-  const randomPersons = (k: number) => Array.from({ length: k }, () => pick(rng, p.persons));
-  const { gt, meeting } = p;
-  const at = (m: Meeting, h0: number, h1: number): Window => [m.date + (h0 - 21) * HOUR_MS, m.date + (h1 - 21) * HOUR_MS];
-  const around = (m: Meeting, days: number): Window => [m.date - days * DAY_MS, m.date + days * DAY_MS];
-  const meetings = gt.network.meetings.slice(0, Math.min(n, gt.network.meetings.length));
-  const invitedAround = (w: Window) =>
-    new Set(gt.network.meetings.filter((m) => m.date >= w[0] && m.date <= w[1]).flatMap((m) => [...m.attendees, ...m.absent]));
-  const ids = (r: Iterable<string>) => {
-    const arr = [...r];
-    return { count: arr.length, hash: fingerprint(arr) };
+/** Les trois parcours de Q1 à Q3, exécutés soit par l'algorithme commun, soit par le noyau d'un moteur. */
+interface GraphAlgorithms {
+  neighborhood(start: string, depth: number, w: Window): Promise<Set<string>>;
+  commonNeighbors(a: string, b: string, w: Window): Promise<string[]>;
+  shortestPath(a: string, b: string, maxDepth: number, w: Window): Promise<string[] | null>;
+}
+
+function sharedAlgorithms(e: Pick<GraphEngine, 'expand'>): GraphAlgorithms {
+  return {
+    neighborhood: (s, d, w) => neighborhood(e, s, d, w),
+    commonNeighbors: (a, b, w) => commonNeighbors(e, a, b, w),
+    shortestPath: (a, b, m, w) => shortestPath(e, a, b, m, w),
   };
-  const positionIds = (r: PositionRow[]) => ids(r.map((x) => x.id));
-  const out: Measure[] = [];
-  const add = async (m: Promise<Measure>) => {
-    const r = await m;
-    log(`${r.query} ${r.label} : p50 ${r.p50?.toFixed(1)} ms, p95 ${r.p95?.toFixed(1)} ms, juste : ${r.correct}${r.error ? `, erreur : ${r.error}` : ''}`);
+}
+
+function kernelAlgorithms(k: GraphKernel): GraphAlgorithms {
+  return {
+    neighborhood: async (s, d, w) => k.neighborhood(s, d, w),
+    commonNeighbors: async (a, b, w) => k.commonNeighbors(a, b, w),
+    shortestPath: async (a, b, m, w) => k.shortestPath(a, b, m, w),
+  };
+}
+
+/** Paramètres de Q1 à Q3, tirés dans cet ordre : la suite des tirages est celle des bancs P0. */
+interface GraphCases {
+  pairs: [string, string][];
+  starts: string[];
+  q3Pairs: [string, string][];
+}
+
+function drawGraphCases(p: Params, n: number, rng: () => number): GraphCases {
+  const randomPersons = (k: number) => Array.from({ length: k }, () => pick(rng, p.persons));
+  const pairs: [string, string][] = [[p.member0, p.member1], ...randomPersons(n - 1).map((a) => [a, pick(rng, p.persons)] as [string, string])];
+  const starts = [p.member0, ...randomPersons(n - 1)];
+  const q3Pairs: [string, string][] = [[p.member0, p.member1], ...randomPersons(Math.min(n, 5) - 1).map((a) => [a, pick(rng, p.persons)] as [string, string])];
+  return { pairs, starts, q3Pairs };
+}
+
+const ids = (r: Iterable<string>) => {
+  const arr = [...r];
+  return { count: arr.length, hash: fingerprint(arr) };
+};
+
+type Add = (m: Promise<Measure>) => Promise<void>;
+
+function adder(out: Measure[], log: (s: string) => void, variant?: 'noyau'): Add {
+  return async (pending) => {
+    const r = await pending;
+    if (variant !== undefined) r.variant = variant;
+    const tag = variant === undefined ? '' : ` [${variant}]`;
+    log(`${r.query} ${r.label}${tag} : p50 ${r.p50?.toFixed(1)} ms, p95 ${r.p95?.toFixed(1)} ms, juste : ${r.correct}${r.error ? `, erreur : ${r.error}` : ''}`);
     out.push(r);
   };
+}
+
+async function graphQueries(algo: GraphAlgorithms, p: Params, c: GraphCases, budgetMs: number, add: Add): Promise<void> {
+  const { gt, meeting } = p;
+  const around = (m: Meeting, days: number): Window => [m.date - days * DAY_MS, m.date + days * DAY_MS];
+  const invitedAround = (w: Window) =>
+    new Set(gt.network.meetings.filter((m) => m.date >= w[0] && m.date <= w[1]).flatMap((m) => [...m.attendees, ...m.absent]));
 
   // Q1 : voisins communs.
-  const pairs: [string, string][] = [[p.member0, p.member1], ...randomPersons(n - 1).map((a) => [a, pick(rng, p.persons)] as [string, string])];
   await add(
     measure(
       'Q1',
       'voisins communs (toute la période)',
-      pairs.map(([a, b], i) => ({
-        run: () => commonNeighbors(e, a, b, ALL_TIME),
+      c.pairs.map(([a, b], i) => ({
+        run: () => algo.commonNeighbors(a, b, ALL_TIME),
         check: i === 0 ? (r: string[]) => r.includes(p.relay) : undefined,
       })),
       ids,
@@ -285,15 +326,14 @@ export async function runQueries(e: Engine, p: Params, n: number, budgetMs: numb
 
   // Q2 : voisins à 2 et 3 sauts dans une fenêtre de 30 jours.
   const q2Window = around(meeting, 15);
-  const starts = [p.member0, ...randomPersons(n - 1)];
   for (const depth of [2, 3]) {
     const expected = [...invitedAround(q2Window)].filter((x) => x !== p.member0);
     await add(
       measure(
         'Q2',
         `${depth} sauts, fenêtre de 30 jours`,
-        starts.map((s, i) => ({
-          run: () => neighborhood(e, s, depth, q2Window),
+        c.starts.map((s, i) => ({
+          run: () => algo.neighborhood(s, depth, q2Window),
           check: i === 0 ? (r: Set<string>) => expected.every((x) => r.has(x)) : undefined,
         })),
         ids,
@@ -310,8 +350,8 @@ export async function runQueries(e: Engine, p: Params, n: number, budgetMs: numb
       measure(
         'Q2',
         '2 sauts, toute la période',
-        starts.map((s, i) => ({
-          run: () => neighborhood(e, s, 2, ALL_TIME),
+        c.starts.map((s, i) => ({
+          run: () => algo.neighborhood(s, 2, ALL_TIME),
           check: i === 0 ? (r: Set<string>) => [...everInvited].every((x) => r.has(x)) : undefined,
         })),
         ids,
@@ -321,19 +361,54 @@ export async function runQueries(e: Engine, p: Params, n: number, budgetMs: numb
   }
 
   // Q3 : plus court chemin (4 sauts au plus). Les membres ne s'appellent jamais directement : 2 sauts attendus.
-  const q3Pairs: [string, string][] = [[p.member0, p.member1], ...randomPersons(Math.min(n, 5) - 1).map((a) => [a, pick(rng, p.persons)] as [string, string])];
   await add(
     measure(
       'Q3',
       'plus court chemin, 4 sauts au plus',
-      q3Pairs.map(([a, b], i) => ({
-        run: () => shortestPath(e, a, b, 4, ALL_TIME),
+      c.q3Pairs.map(([a, b], i) => ({
+        run: () => algo.shortestPath(a, b, 4, ALL_TIME),
         check: i === 0 ? (r: string[] | null) => r !== null && r.length === 3 : undefined,
       })),
       (r) => ({ count: r === null ? -1 : r.length - 1, hash: r === null ? 'aucun' : String(r.length - 1) }),
       budgetMs,
     ),
   );
+
+  // Q2, pire cas : départ d'un numéro de service (nœud très connecté), 2 sauts sur toute la période.
+  // Aucun fait de la vérité de terrain ne s'y rapporte : la justesse se vérifie par empreinte entre moteurs.
+  await add(
+    measure(
+      'Q2',
+      '2 sauts depuis un numéro de service, toute la période',
+      gt.services.slice(0, Math.min(c.starts.length, gt.services.length)).map((s) => ({ run: () => algo.neighborhood(s, 2, ALL_TIME) })),
+      ids,
+      budgetMs,
+    ),
+  );
+}
+
+/** Suite « graph » : Q1 à Q3 par l'algorithme commun, puis par le noyau du moteur s'il en a un. */
+export async function runGraphQueries(e: GraphEngine, p: Params, n: number, budgetMs: number, log: (s: string) => void): Promise<Measure[]> {
+  const rng = createRng(p.gt.network.relay, 'bench-params');
+  const cases = drawGraphCases(p, n, rng);
+  const out: Measure[] = [];
+  await graphQueries(sharedAlgorithms(e), p, cases, budgetMs, adder(out, log));
+  if (e.kernel !== undefined) await graphQueries(kernelAlgorithms(e.kernel), p, cases, budgetMs, adder(out, log, 'noyau'));
+  return out;
+}
+
+export async function runQueries(e: QueryEngine, p: Params, n: number, budgetMs: number, log: (s: string) => void): Promise<Measure[]> {
+  const rng = createRng(p.gt.network.relay, 'bench-params');
+  const cases = drawGraphCases(p, n, rng);
+  const randomPersons = (k: number) => Array.from({ length: k }, () => pick(rng, p.persons));
+  const { gt } = p;
+  const at = (m: Meeting, h0: number, h1: number): Window => [m.date + (h0 - 21) * HOUR_MS, m.date + (h1 - 21) * HOUR_MS];
+  const meetings = gt.network.meetings.slice(0, Math.min(n, gt.network.meetings.length));
+  const positionIds = (r: PositionRow[]) => ids(r.map((x) => x.id));
+  const out: Measure[] = [];
+  const add = adder(out, log);
+
+  await graphQueries(sharedAlgorithms(e), p, cases, budgetMs, add);
 
   // Q4 : co-présence à 500 m entre 22 h et 23 h, et contact avec le relais dans la semaine.
   await add(
@@ -436,5 +511,6 @@ export async function runQueries(e: Engine, p: Params, n: number, budgetMs: numb
     ),
   );
 
+  if (e.kernel !== undefined) await graphQueries(kernelAlgorithms(e.kernel), p, cases, budgetMs, adder(out, log, 'noyau'));
   return out;
 }

@@ -5,13 +5,15 @@ import { DAY_MS, DAYS, PERIOD_START } from '../generator/presets';
 import { createRng, pick } from '../generator/rng';
 import type { CallRecord, GroundTruth, IdentifierRecord, Manifest } from '../generator/types';
 import { DexieEngine } from './engines/dexie';
+import { SegmentsEngine } from './engines/segments';
 import { SqliteEngine, TUNED_CACHE_KIB } from './engines/sqlite';
-import type { Engine, Kind } from './engines/types';
+import { isMutableEngine, isQueryEngine, type Engine, type GraphEngine, type Kind, type QueryEngine } from './engines/types';
 import { fetchJson, ndjsonBatches } from './ndjson';
-import { buildParams, runQueries, type Measure } from './queries';
+import { opfsInventory, plaintextScan } from './opfs';
+import { buildParams, runGraphQueries, runQueries, type Measure } from './queries';
 
 export interface BenchRequest {
-  engine: Engine['name'];
+  engine: GraphEngine['name'];
   size: string;
   runs: number;
   budgetMs: number;
@@ -32,7 +34,12 @@ export type WorkerMessage =
   | { type: 'error'; message: string; stack?: string };
 
 export interface BenchResult {
-  engine: ReturnType<Engine['info']>;
+  engine: ReturnType<GraphEngine['info']>;
+  /**
+   * `all` : Q1 à Q8 et opérations courantes ; `read` : Q1 à Q8 et réouverture seulement (moteur
+   * immuable après l'import) ; `graph` : Q1 à Q3 seulement (moteur limité au graphe).
+   */
+  suite: 'all' | 'read' | 'graph';
   dataset: { size: string; seed: string; counts: Manifest['counts'] };
   runsPerQuery: number;
   /** Vrai si la base existante a été réutilisée : import, stockage et OPFS ne sont alors pas mesurés. */
@@ -45,6 +52,15 @@ export interface BenchResult {
   opfs: { path: string; bytes: number }[];
   queries: Measure[];
   ops: OpMeasure[];
+  /** Moteur chiffré : résultat de l'ouverture avec une mauvaise clé ; null sans chiffrement. */
+  wrongKey: 'refusée' | null;
+  /**
+   * Fichiers OPFS contenant en clair un marqueur connu du jeu de données (numéro, mot de message,
+   * en-tête SQLite, chemin logique de la base), avec le décalage de la première occurrence.
+   */
+  plaintext: { path: string; marker: string; offset: number }[] | null;
+  /** Débit du chiffre seul (segments chiffrés), par taille de bloc. */
+  cipherThroughput: { blockBytes: number; sealMBps: number; openMBps: number }[];
   env: { userAgent: string; hardwareConcurrency: number; deviceMemory: number | null };
 }
 
@@ -76,19 +92,15 @@ async function run(req: BenchRequest): Promise<BenchResult> {
   const identifiers: IdentifierRecord[] = [];
   for (const f of manifest.files.identifiers) for await (const b of ndjsonBatches<IdentifierRecord>(`${base}/${f}`, BATCH)) identifiers.push(...b);
 
-  const engine: Engine =
-    req.engine === 'dexie'
-      ? new DexieEngine()
-      : new SqliteEngine({
-          cacheKiB: req.engine === 'sqlite' ? null : TUNED_CACHE_KIB,
-          bulk: req.engine === 'sqlite-bulk',
-        });
+  const engine = createEngine(req.engine);
+  const readable = isQueryEngine(engine);
+  const mutable = isMutableEngine(engine);
   const initMs = await timed(() => engine.init());
   if (req.reuse) {
     await engine.open();
     // Les documents d'un ancien passage des opérations courantes ne doivent pas fausser les requêtes.
-    await engine.deleteCalls(allOpsIds());
-    for (const kind of ['calls', 'positions', 'messages'] as const) {
+    if (mutable) await engine.deleteCalls(allOpsIds());
+    for (const kind of engine.kinds) {
       const stored = await engine.count(kind);
       if (stored !== manifest.counts[kind]) throw new Error(`Base réutilisée : ${kind} contient ${stored} lignes, ${manifest.counts[kind]} attendues`);
     }
@@ -99,7 +111,7 @@ async function run(req: BenchRequest): Promise<BenchResult> {
   }
 
   const imports: BenchResult['import'] = [];
-  for (const kind of req.reuse ? [] : (['calls', 'positions', 'messages'] as const)) {
+  for (const kind of req.reuse ? [] : engine.kinds) {
     let rows = 0;
     const t0 = performance.now();
     for (const f of manifest.files[kind]) {
@@ -121,14 +133,31 @@ async function run(req: BenchRequest): Promise<BenchResult> {
   const opfs = req.reuse ? [] : await opfsInventory();
 
   const params = buildParams(gt, identifiers);
-  const queries = await runQueries(engine, params, req.runs, req.budgetMs, log);
-  const ops = await runOps(engine, params.persons);
+  const queries = readable
+    ? await runQueries(engine, params, req.runs, req.budgetMs, log)
+    : await runGraphQueries(engine, params, req.runs, req.budgetMs, log);
+  const ops = mutable
+    ? await runOps(engine, params.persons)
+    : readable
+      ? await runReadOps(engine, await firstCall(base, manifest))
+      : [];
+  let wrongKey: BenchResult['wrongKey'] = null;
+  if (engine.verifyWrongKey !== undefined) {
+    await engine.verifyWrongKey();
+    wrongKey = 'refusée';
+    log('  mauvaise clé : refusée à l\'ouverture');
+  }
+  const cipherThroughput = engine instanceof SegmentsEngine ? await engine.cipherThroughput() : [];
+  for (const c of cipherThroughput) log(`  débit du chiffre, blocs de ${c.blockBytes >> 10} Kio : ${c.sealMBps} Mo/s en chiffrement, ${c.openMBps} Mo/s en déchiffrement`);
   const info = engine.info();
   await engine.close();
+  const plaintext = req.reuse ? null : await plaintextScan(await plaintextMarkers(base, manifest));
+  if (plaintext !== null) log(`  marqueurs en clair dans OPFS : ${plaintext.length === 0 ? 'aucun' : JSON.stringify(plaintext)}`);
 
   const nav = navigator as Navigator & { deviceMemory?: number };
   return {
     engine: info,
+    suite: mutable ? 'all' : readable ? 'read' : 'graph',
     dataset: { size: manifest.size, seed: manifest.seed, counts: manifest.counts },
     runsPerQuery: req.runs,
     reused: req.reuse,
@@ -139,22 +168,53 @@ async function run(req: BenchRequest): Promise<BenchResult> {
     opfs,
     queries,
     ops,
+    wrongKey,
+    plaintext,
+    cipherThroughput,
     env: { userAgent: nav.userAgent, hardwareConcurrency: nav.hardwareConcurrency, deviceMemory: nav.deviceMemory ?? null },
   };
 }
 
-async function opfsInventory(): Promise<{ path: string; bytes: number }[]> {
-  const out: { path: string; bytes: number }[] = [];
-  const walk = async (dir: FileSystemDirectoryHandle, prefix: string): Promise<void> => {
-    for await (const [name, handle] of (dir as unknown as AsyncIterable<[string, FileSystemHandle]>)) {
-      const path = `${prefix}/${name}`;
-      if (handle.kind === 'directory') await walk(handle as FileSystemDirectoryHandle, path);
-      else out.push({ path, bytes: (await (handle as FileSystemFileHandle).getFile()).size });
-    }
-  };
-  await walk(await navigator.storage.getDirectory(), '');
-  return out;
+/** Clé de banc (données simulées uniquement). Jamais dérivée ni réutilisée hors des bancs. */
+const BENCH_KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 37 + 11) & 0xff);
+
+function createEngine(name: BenchRequest['engine']): GraphEngine {
+  switch (name) {
+    case 'dexie':
+      return new DexieEngine();
+    case 'segments':
+      return new SegmentsEngine({ cipher: 'none' });
+    case 'segments-aes':
+      return new SegmentsEngine({ cipher: 'aes-gcm', key: BENCH_KEY });
+    case 'segments-xchacha':
+      return new SegmentsEngine({ cipher: 'xchacha20-poly1305', key: BENCH_KEY });
+    case 'sqlite3mc':
+    case 'sqlite3mc-key':
+      return new SqliteEngine({ cacheKiB: TUNED_CACHE_KIB, bulk: true, csr: true, sqlite3mc: { key: name === 'sqlite3mc' ? null : BENCH_KEY } });
+    case 'sqlite':
+    case 'sqlite-cache':
+    case 'sqlite-bulk':
+    case 'sqlite-csr':
+      return new SqliteEngine({
+        cacheKiB: name === 'sqlite' ? null : TUNED_CACHE_KIB,
+        bulk: name === 'sqlite-bulk' || name === 'sqlite-csr',
+        csr: name === 'sqlite-csr',
+      });
+  }
 }
+
+/** Marqueurs qui ne doivent jamais apparaître en clair dans une base chiffrée. */
+async function plaintextMarkers(base: string, manifest: Manifest): Promise<string[]> {
+  const call = await firstCall(base, manifest);
+  let text = '';
+  for await (const batch of ndjsonBatches<{ text: string }>(`${base}/${manifest.files.messages[0]!}`, 1)) {
+    text = batch[0]!.text;
+    break;
+  }
+  const word = text.split(/\s+/).find((w) => /^[\x21-\x7e]{6,}$/.test(w));
+  return [call.caller, call.cell, ...(word === undefined ? [] : [word]), 'SQLite format 3', '/bench.sqlite3', '"formatVersion"'];
+}
+
 
 /** Opérations courantes (DESIGN §7, P0) : écriture de 20 000 documents en un lot, ouverture, 500 mises à jour, 500 suppressions. */
 async function runOps(engine: Engine, persons: string[]): Promise<OpMeasure[]> {
@@ -195,6 +255,28 @@ async function runOps(engine: Engine, persons: string[]): Promise<OpMeasure[]> {
     { op: 'mise à jour 500 par id', ms: update, p50: median(update) },
     { op: 'suppression 500 par id', ms: del, p50: median(del) },
   ];
+}
+
+/** Premier appel du jeu de données, tel qu'il a été importé. */
+async function firstCall(base: string, manifest: Manifest): Promise<CallRecord> {
+  for await (const batch of ndjsonBatches<CallRecord>(`${base}/${manifest.files.calls[0]!}`, 1)) return batch[0]!;
+  throw new Error('Aucun appel dans le jeu de données');
+}
+
+/** Moteur immuable : seulement la réouverture suivie d'une lecture par id, vérifiée champ par champ. */
+async function runReadOps(engine: QueryEngine, expected: CallRecord): Promise<OpMeasure[]> {
+  const open: number[] = [];
+  for (let rep = 0; rep < OPS_REPS; rep++) {
+    await engine.close();
+    open.push(
+      await timed(async () => {
+        await engine.open();
+        const doc = await engine.getCall(expected.id);
+        if (JSON.stringify(doc) !== JSON.stringify(expected)) throw new Error(`Relecture après réouverture incorrecte : ${JSON.stringify(doc)}`);
+      }),
+    );
+  }
+  return [{ op: 'ouverture + première lecture par id', ms: open, p50: median(open), notes: 'sans écriture préalable : moteur immuable après l\'import' }];
 }
 
 scope.onmessage = (ev: MessageEvent<BenchRequest>) => {

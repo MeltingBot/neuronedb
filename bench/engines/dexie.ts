@@ -48,6 +48,7 @@ function inBox(box: Box): (p: PositionRecord) => boolean {
 
 export class DexieEngine implements Engine {
   readonly name = 'dexie' as const;
+  readonly kinds = ['calls', 'positions', 'messages'] as const;
   private db: BenchDb | null = null;
 
   async init(): Promise<void> {}

@@ -30,10 +30,15 @@ row('Taille de la base SQLite (Mo)', (r) => {
   return typeof b === 'number' ? String(Math.round(b / 2 ** 20)) : '–';
 });
 row('Stockage estimé par le navigateur (Mo)', (r) => (r.storageBytes === null ? '–' : String(Math.round(r.storageBytes / 2 ** 20))));
-for (const op of results[0]?.ops ?? []) row(`${op.op}, p50 (ms)`, (r) => fmt(r.ops.find((o) => o.op === op.op)?.p50));
-for (const [i, q] of (results[0]?.queries ?? []).entries()) {
-  row(`${q.query} ${q.label}, p95 (ms)`, (r) => {
-    const m = r.queries[i];
+for (const op of new Set(results.flatMap((r) => r.ops.map((o) => o.op)))) row(`${op}, p50 (ms)`, (r) => fmt(r.ops.find((o) => o.op === op)?.p50));
+// Lignes appariées par requête, libellé et variante : les suites diffèrent selon les moteurs.
+const qkey = (q: { query: string; label: string; variant?: string }) => `${q.query}|${q.label}|${q.variant ?? ''}`;
+const allQueries = new Map<string, { query: string; label: string; variant?: string }>();
+for (const r of results) for (const q of r.queries) if (!allQueries.has(qkey(q))) allQueries.set(qkey(q), q);
+for (const q of allQueries.values()) {
+  const tag = q.variant === undefined ? '' : ` [${q.variant}]`;
+  row(`${q.query} ${q.label}${tag}, p95 (ms)`, (r) => {
+    const m = r.queries.find((x) => qkey(x) === qkey(q));
     if (m === undefined) return '–';
     if (m.error !== undefined) return 'erreur';
     const flag = m.correct === false ? ' ✗' : '';

@@ -7,7 +7,9 @@ import sqlite3InitModule, {
   type Sqlite3Static,
 } from '@sqlite.org/sqlite-wasm';
 import type { CallRecord } from '../../generator/types';
-import type { Box, Engine, EngineInfo, Histogram, Kind, PositionRow, RecordOf, Window } from './types';
+import { csrBytes } from '../../src/indexes/adjacency/csr';
+import { CsrGraph, csrKernel } from './csrGraph';
+import { WrongKeyError, type Box, type Engine, type EngineInfo, type GraphKernel, type Histogram, type Kind, type PositionRow, type RecordOf, type Window } from './types';
 
 // « SQLite WASM seul » : ce que SQLite offre sans couche NeuroneDB. Index B-tree classiques,
 // R*Tree pour les positions, FTS5 en contenu externe pour les messages, réglages par défaut
@@ -87,10 +89,35 @@ export interface SqliteOptions {
   cacheKiB: number | null;
   /** Import en masse : index, R*Tree et FTS5 construits en une passe après le chargement. */
   bulk: boolean;
+  /**
+   * Variante A′ de BIGDATA.md §8 : SQLite reste le stockage, et le graphe des appels est reconstruit
+   * en mémoire (même CSR et mêmes parcours que le moteur segments) à chaque ouverture.
+   */
+  csr?: boolean;
+  /**
+   * Build SQLite3MultipleCiphers (bench/vendor) au lieu du build officiel, avec sa couche de
+   * chiffrement posée sur opfs-sahpool. Sans clé, la base reste en clair : c'est la référence du
+   * surcoût, avec le même binaire.
+   */
+  sqlite3mc?: { key: Uint8Array | null };
 }
 
+/** Nom du VFS de SQLite3MultipleCiphers posé sur opfs-sahpool (sqlite3mc_vfs_create). */
+const MC_VFS = 'multipleciphers-opfs-sahpool';
+
+interface McCapi {
+  sqlite3mc_vfs_create(vfs: string, makeDefault: number): number;
+  sqlite3mc_version(): string;
+}
+
+const hex = (key: Uint8Array) => Array.from(key, (b) => b.toString(16).padStart(2, '0')).join('');
+
 export class SqliteEngine implements Engine {
-  readonly name: 'sqlite' | 'sqlite-cache' | 'sqlite-bulk';
+  readonly name: 'sqlite' | 'sqlite-cache' | 'sqlite-bulk' | 'sqlite-csr' | 'sqlite3mc' | 'sqlite3mc-key';
+  readonly kernel?: GraphKernel;
+  private graph: CsrGraph | null = null;
+  private csrLoadMs: number[] = [];
+  readonly kinds = ['calls', 'positions', 'messages'] as const;
   private sqlite3: Sqlite3Static | null = null;
   private pool: SAHPoolUtil | null = null;
   private db: Database | null = null;
@@ -98,22 +125,75 @@ export class SqliteEngine implements Engine {
 
   private readonly cacheKiB: number | null;
   private readonly bulk: boolean;
+  private readonly csr: boolean;
+  private readonly mc: { key: Uint8Array | null } | null;
+  private mcVersion: string | null = null;
+  readonly verifyWrongKey?: () => Promise<void>;
 
   constructor(opts: SqliteOptions = { cacheKiB: null, bulk: false }) {
     this.cacheKiB = opts.cacheKiB;
     this.bulk = opts.bulk;
-    this.name = opts.bulk ? 'sqlite-bulk' : opts.cacheKiB === null ? 'sqlite' : 'sqlite-cache';
+    this.csr = opts.csr ?? false;
+    this.mc = opts.sqlite3mc ?? null;
+    if (this.mc?.key !== null && this.mc?.key !== undefined && this.mc.key.length !== 32) throw new Error('Clé de 32 octets attendue');
+    if (this.mc?.key) this.verifyWrongKey = () => this.checkWrongKey();
+    this.name = this.mc !== null ? (this.mc.key === null ? 'sqlite3mc' : 'sqlite3mc-key') : this.csr ? 'sqlite-csr' : opts.bulk ? 'sqlite-bulk' : opts.cacheKiB === null ? 'sqlite' : 'sqlite-cache';
+    if (this.csr) {
+      this.kernel = csrKernel(() => {
+        if (this.graph === null) throw new Error('Graphe en mémoire non chargé');
+        return this.graph;
+      });
+    }
   }
 
   async init(): Promise<void> {
-    this.sqlite3 = await sqlite3InitModule();
+    const initModule = this.mc === null ? sqlite3InitModule : (await import('../vendor/sqlite3mc-2.6.1-simd128/sqlite3.mjs')).default;
+    this.sqlite3 = await initModule();
     this.pool = await this.sqlite3.installOpfsSAHPoolVfs({ initialCapacity: 8 });
+    if (this.mc !== null) {
+      // La couche de chiffrement se pose sur un VFS déjà enregistré : après opfs-sahpool, donc.
+      const capi = this.sqlite3.capi as unknown as McCapi;
+      const rc = capi.sqlite3mc_vfs_create('opfs-sahpool', 0);
+      if (rc !== 0) throw new Error(`sqlite3mc_vfs_create : code ${rc}`);
+      this.mcVersion = capi.sqlite3mc_version();
+    }
+  }
+
+  /** Ouvre la base : par le pool officiel, ou par la couche SQLite3MC, clé posée avant toute autre instruction. */
+  private connect(key: Uint8Array | null | undefined = this.mc?.key): Database {
+    if (this.mc === null) return new (this.requirePool().OpfsSAHPoolDb)(DB_NAME);
+    const db = new this.sqlite3!.oo1.DB({ filename: DB_NAME, flags: 'c', vfs: MC_VFS });
+    if (key !== null && key !== undefined) {
+      db.exec(`PRAGMA cipher = 'chacha20'; PRAGMA key = 'raw:${hex(key)}';`);
+      // PRAGMA key répond toujours ok : seule une lecture révèle une mauvaise clé.
+      try {
+        db.exec('SELECT count(*) FROM sqlite_master');
+      } catch (err) {
+        db.close();
+        throw new WrongKeyError(`Clé refusée par SQLite3MultipleCiphers : ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return db;
+  }
+
+  private async checkWrongKey(): Promise<void> {
+    await this.close();
+    const wrong = Uint8Array.from(this.mc!.key!, (b) => b ^ 0xff);
+    let refused = false;
+    try {
+      this.connect(wrong).close();
+    } catch (err) {
+      if (!(err instanceof WrongKeyError)) throw err;
+      refused = true;
+    }
+    if (!refused) throw new Error('Mauvaise clé acceptée par SQLite3MultipleCiphers');
+    await this.open();
   }
 
   async recreate(): Promise<void> {
     await this.close();
     this.requirePool().unlink(DB_NAME);
-    this.db = new (this.requirePool().OpfsSAHPoolDb)(DB_NAME);
+    this.db = this.connect();
     this.setupConnection();
     this.db.exec(TABLES);
     if (!this.bulk) this.db.exec(INDEXES);
@@ -121,8 +201,24 @@ export class SqliteEngine implements Engine {
 
   async open(): Promise<void> {
     if (this.db !== null) return;
-    this.db = new (this.requirePool().OpfsSAHPoolDb)(DB_NAME);
+    this.db = this.connect();
     this.setupConnection();
+    if (this.csr) this.loadGraph();
+  }
+
+  /** Relit tous les appels (appelant, appelé, horodatage) et reconstruit le CSR en mémoire. */
+  private loadGraph(): void {
+    const t0 = performance.now();
+    const st = this.requireDb().prepare('SELECT caller, callee, ts FROM calls');
+    try {
+      this.graph = CsrGraph.build((add) => {
+        // get() rend un nombre exact pour un horodatage en ms (bien en deçà de 2^53).
+        while (st.step()) add(st.get(0) as string, st.get(1) as string, st.get(2) as number);
+      });
+    } finally {
+      st.finalize();
+    }
+    this.csrLoadMs.push(Math.round(performance.now() - t0));
   }
 
   private setupConnection(): void {
@@ -136,6 +232,7 @@ export class SqliteEngine implements Engine {
     this.statements.clear();
     this.db?.close();
     this.db = null;
+    this.graph = null;
   }
 
   async insert<K extends Kind>(kind: K, rows: RecordOf<K>[]): Promise<void> {
@@ -154,6 +251,7 @@ export class SqliteEngine implements Engine {
     const db = this.requireDb();
     if (this.bulk) this.transaction(() => db.exec(INDEXES));
     db.exec('ANALYZE');
+    if (this.csr) this.loadGraph();
   }
 
   async count(kind: Kind): Promise<number> {
@@ -248,15 +346,24 @@ export class SqliteEngine implements Engine {
     const pragma = (name: string) => this.all(`PRAGMA ${name}`)[0]?.[0] ?? null;
     const pageSize = pragma('page_size') as number;
     return {
-      name: `sqlite-wasm${this.cacheKiB === null ? '' : ` cache ${this.cacheKiB / 1024} Mo`}${this.bulk ? ' import en masse' : ''}`,
+      name: `${this.mc === null ? 'sqlite-wasm' : `sqlite3mc ${this.mc.key === null ? 'sans clé' : 'chacha20'}`}${this.cacheKiB === null ? '' : ` cache ${this.cacheKiB / 1024} Mo`}${this.bulk ? ' import en masse' : ''}`,
       version: this.sqlite3?.version.libVersion ?? 'inconnue',
       notes: {
-        vfs: 'opfs-sahpool',
+        vfs: this.mc === null ? 'opfs-sahpool' : `${MC_VFS} (SQLite3MultipleCiphers ${this.mcVersion})`,
+        encrypted: this.mc?.key != null,
+        ...(this.mc?.key != null ? { cipher: pragma('cipher'), key: 'brute, 32 octets (raw:), sans dérivation' } : {}),
         page_size: pragma('page_size'),
         journal_mode: pragma('journal_mode'),
         synchronous: pragma('synchronous'),
         cache_size: pragma('cache_size'),
         db_bytes: (pragma('page_count') as number) * pageSize,
+        ...(this.csr
+          ? {
+              csr: 'graphe des appels reconstruit depuis SQLite à chaque ouverture (CSR temporel, mêmes parcours que segments)',
+              csrLoadMs: this.csrLoadMs,
+              csrBytes: this.graph === null ? null : csrBytes(this.graph.g),
+            }
+          : {}),
         freelist_bytes: (pragma('freelist_count') as number) * pageSize,
         temp_store: pragma('temp_store'),
         import: this.bulk ? 'tables seules, puis index, R*Tree et FTS5 en une passe' : 'index maintenus ligne par ligne',

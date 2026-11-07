@@ -1,3 +1,4 @@
+import { ENGINE_NAMES, type EngineName } from './engines/types';
 import type { BenchRequest, BenchResult, WorkerMessage } from './worker';
 
 declare global {
@@ -7,8 +8,19 @@ declare global {
 }
 
 const params = new URLSearchParams(location.search);
+// Un nom inconnu est une erreur : retomber sur un autre moteur écrirait ses résultats sous le mauvais nom.
+function engineParam(): EngineName {
+  const name = params.get('engine') ?? 'sqlite';
+  const found = ENGINE_NAMES.find((e) => e === name);
+  if (found === undefined) {
+    const message = `Moteur inconnu : ${name}`;
+    window.__benchResult = { ok: false, message };
+    throw new Error(message);
+  }
+  return found;
+}
 const req: BenchRequest = {
-  engine: (['sqlite', 'sqlite-cache', 'sqlite-bulk', 'dexie'] as const).find((e) => e === params.get('engine')) ?? 'sqlite',
+  engine: engineParam(),
   reuse: params.get('reuse') === '1',
   size: params.get('size') ?? 'small',
   runs: Number(params.get('runs') ?? 20),

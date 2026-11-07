@@ -1,5 +1,6 @@
-// Pilote des bancs P0 : npm run bench -- --size small --engines sqlite,dexie --browsers chromium,firefox
+// Pilote des bancs P0 : npm run bench -- --size small --engines sqlite,dexie --browsers chromium,firefox [--label simd]
 // Écrit un fichier par (taille, moteur, navigateur) dans bench/results/, plus une comparaison des moteurs.
+// `--label` s'ajoute aux noms de fichiers, pour ne pas écraser un passage du même jour.
 
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { cpus, platform, release, totalmem } from 'node:os';
@@ -18,8 +19,11 @@ const { values } = parseArgs({
     budget: { type: 'string', default: '120' },
     // Rejoue requêtes et opérations sur les bases déjà importées ; garde les mesures d'import existantes.
     reuse: { type: 'boolean', default: false },
+    label: { type: 'string', default: '' },
   },
 });
+if (!/^[a-z0-9-]*$/.test(values.label)) throw new Error(`Libellé invalide (a-z, 0-9, -) : ${values.label}`);
+const suffix = values.label === '' ? '' : `-${values.label}`;
 
 const BROWSERS: Record<string, BrowserType> = { chromium, firefox };
 const root = resolve(import.meta.dirname, '..');
@@ -69,14 +73,14 @@ try {
       }
       await ctx.close().catch(() => {});
       if (!outcome.ok) {
-        const file = join(resultsDir, `${date}-${values.size}-${engine}-${browserName}-echec.json`);
+        const file = join(resultsDir, `${date}-${values.size}-${engine}-${browserName}${suffix}-echec.json`);
         await writeFile(file, JSON.stringify({ date, browser: { name: browserName, version: browserVersion }, machine, engine, ...outcome }, null, 2) + '\n');
         process.stdout.write(`échec : ${engine} sur ${browserName} : ${outcome.message}\n`);
         continue;
       }
 
       byEngine.set(engine, outcome.result);
-      const file = join(resultsDir, `${date}-${values.size}-${engine}-${browserName}.json`);
+      const file = join(resultsDir, `${date}-${values.size}-${engine}-${browserName}${suffix}.json`);
       let record: Record<string, unknown> = { date, browser: { name: browserName, version: browserVersion }, machine, ...outcome.result };
       if (values.reuse) {
         // Les mesures d'import viennent du passage qui a créé la base ; seules requêtes et opérations sont remplacées.
@@ -87,17 +91,22 @@ try {
       process.stdout.write(`résultats : ${file}\n`);
     }
 
-    if (byEngine.size > 1) {
+    if (byEngine.size > 1 || [...byEngine.values()].some((r) => r.queries.some((q) => q.variant !== undefined))) {
       const [first, ...others] = [...byEngine];
-      const mismatches: { query: string; label: string; engine: string; cases: number[] }[] = [];
-      for (const [name, res] of others) {
-        res.queries.forEach((q, qi) => {
-          const ref = first![1].queries[qi]!;
+      // Mesures appariées par requête et libellé : les suites peuvent différer d'un moteur à l'autre,
+      // et la variante « noyau » doit donner les mêmes résultats que l'algorithme commun de référence.
+      const key = (q: { query: string; label: string }) => `${q.query}|${q.label}`;
+      const reference = new Map(first![1].queries.filter((q) => q.variant === undefined).map((q) => [key(q), q]));
+      const mismatches: { query: string; label: string; variant?: string; engine: string; cases: number[] }[] = [];
+      for (const [name, res] of [first!, ...others]) {
+        for (const q of res.queries) {
+          const ref = reference.get(key(q));
+          if (ref === undefined || ref === q) continue;
           const cases = q.hashes.flatMap((h, i) => (ref.hashes[i] !== undefined && ref.hashes[i] !== h ? [i] : []));
-          if (cases.length > 0) mismatches.push({ query: q.query, label: q.label, engine: name, cases });
-        });
+          if (cases.length > 0) mismatches.push({ query: q.query, label: q.label, variant: q.variant, engine: name, cases });
+        }
       }
-      const file = join(resultsDir, `${date}-${values.size}-${browserName}-comparaison.json`);
+      const file = join(resultsDir, `${date}-${values.size}-${browserName}-comparaison${suffix}.json`);
       await writeFile(file, JSON.stringify({ date, reference: first![0], mismatches }, null, 2) + '\n');
       process.stdout.write(
         mismatches.length === 0
@@ -109,3 +118,5 @@ try {
 } finally {
   await server.close();
 }
+// Le serveur Vite peut garder des poignées ouvertes : on sort explicitement.
+process.exit(0);
