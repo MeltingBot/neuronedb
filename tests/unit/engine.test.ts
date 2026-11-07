@@ -121,7 +121,7 @@ function randomGraph(seed: string, nodes: number, edges: number): EdgeInput[] {
   const out: EdgeInput[] = [];
   for (let i = 0; i < edges; i++) {
     const hub = randInt(rng, 5) === 0;
-    out.push({ from: hub ? 'hub' : `n${randInt(rng, nodes)}`, to: `n${randInt(rng, nodes)}`, at: 1_000 * randInt(rng, 400) + randInt(rng, 3) * 500 });
+    out.push({ id: `e${i}`, from: hub ? 'hub' : `n${randInt(rng, nodes)}`, to: `n${randInt(rng, nodes)}`, at: 1_000 * randInt(rng, 400) + randInt(rng, 3) * 500 });
   }
   return out;
 }
@@ -219,6 +219,9 @@ describe('Engine', () => {
           expect(new Set(got)).toEqual(naiveNeighbors(edges, start, depth, w));
           expect(got.length).toBe(new Set(got).size);
         }
+        for (const i of [0, 1, 777, edges.length - 1]) expect(await db.get('calls', edges[i]!.id)).toEqual(edges[i]);
+        expect(await db.get('calls', 'absent')).toBeNull();
+        expect(await db.get('calls', '')).toBeNull();
         const st = db.stats();
         expect(st.cachedNames).toBeLessThanOrEqual(nameCacheEntries);
         expect(st.cache.blocksRead).toBeGreaterThan(st.cacheAllocatedBytes / 256); // plus de blocs lus que d'emplacements : évictions
@@ -238,7 +241,7 @@ describe('Engine', () => {
     const dir = new MemoryDir();
     const db = await Engine.open(dir, { key: KEY, blockBytes: 512 });
     const l = db.bulkLoad('calls');
-    l.add([{ from: '+33612345678', to: 'MARQUEUR-SECRET', at: 1_700_000_000_000 }]);
+    l.add([{ id: 'ID-SECRET', from: '+33612345678', to: 'MARQUEUR-SECRET', at: 1_700_000_000_000 }]);
     await l.commit();
     db.close();
     const names = await dir.list();
@@ -247,6 +250,7 @@ describe('Engine', () => {
     for (const n of names) {
       const text = latin1.decode(dir.bytes(n));
       expect(text).not.toContain('MARQUEUR-SECRET');
+      expect(text).not.toContain('ID-SECRET');
       expect(text).not.toContain('33612345678');
       expect(text).not.toContain('calls');
     }
@@ -254,6 +258,7 @@ describe('Engine', () => {
     await expect(Engine.open(dir, {})).rejects.toBeInstanceOf(WrongKeyError);
     const again = await Engine.open(dir, { key: KEY });
     expect(await again.adjacent('calls', ['MARQUEUR-SECRET'])).toEqual([['MARQUEUR-SECRET', '+33612345678']]);
+    expect(await again.get('calls', 'ID-SECRET')).toEqual({ id: 'ID-SECRET', from: '+33612345678', to: 'MARQUEUR-SECRET', at: 1_700_000_000_000 });
     again.close();
   });
 
@@ -277,16 +282,43 @@ describe('Engine', () => {
     db.close();
   });
 
+  it('get : toutes les arêtes relues par id (boucles, triplets en double, ids non triés)', async () => {
+    const edges: EdgeInput[] = [
+      ...randomGraph('get', 40, 2000).map((e, i) => ({ ...e, id: `z${(i * 7919) % 2000}-${i}` })),
+      { id: 'boucle', from: 'n1', to: 'n1', at: 5_000 },
+      { id: 'double-a', from: 'n2', to: 'n3', at: 7_000 },
+      { id: 'double-b', from: 'n2', to: 'n3', at: 7_000 },
+      { id: 'idé-😀', from: 'nœud-é', to: '日本語', at: 9_000 },
+      { id: 'zz-ascii-après', from: 'nœud-é', to: 'n4', at: 9_500 },
+    ];
+    for (const key of [null, KEY]) {
+      const dir = new MemoryDir();
+      let db = await Engine.open(dir, { key, blockBytes: 256, cacheBytes: 4096 });
+      const l = db.bulkLoad('c');
+      l.add(edges);
+      await l.commit();
+      db.close();
+      db = await Engine.open(dir, { key, blockBytes: 256, cacheBytes: 4096 });
+      for (const e of edges) expect(await db.get('c', e.id)).toEqual(e);
+      expect(new Set((await db.adjacent('c', ['nœud-é'])).map(([, v]) => v))).toEqual(new Set(['日本語', 'n4']));
+      db.close();
+    }
+  });
+
   it('erreurs typées', async () => {
     const db = await Engine.open(new MemoryDir());
     expect(() => db.bulkLoad('')).toThrow(NeuroneDBError);
     const l = db.bulkLoad('c');
     expect(() => db.bulkLoad('c')).toThrow(/déjà/);
-    expect(() => l.add([{ from: 'a', to: 'b', at: -1 }])).toThrow(/Horodatage/);
-    expect(() => l.add([{ from: '', to: 'b', at: 1 }])).toThrow(/Arête/);
+    expect(() => l.add([{ id: 'x', from: 'a', to: 'b', at: -1 }])).toThrow(/Horodatage/);
+    expect(() => l.add([{ id: 'x', from: '', to: 'b', at: 1 }])).toThrow(/Arête/);
+    expect(() => l.add([{ id: '', from: 'a', to: 'b', at: 1 }])).toThrow(/id/);
     expect(l.count).toBe(0);
-    l.add([{ from: 'a', to: 'b', at: 1 }]);
+    l.add([{ id: 'x', from: 'a', to: 'b', at: 1 }]);
     await l.commit();
+    const dup = db.bulkLoad('d');
+    dup.add([{ id: 'same', from: 'a', to: 'b', at: 1 }, { id: 'same', from: 'b', to: 'c', at: 2 }]);
+    await expect(dup.commit()).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.adjacent('autre', ['a'])).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.adjacent('c', ['a'], [5, 1])).rejects.toMatchObject({ code: 'INVALID' });
     await expect(Engine.open(new MemoryDir(), { key: new Uint8Array(3) })).rejects.toMatchObject({ code: 'INVALID' });

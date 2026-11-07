@@ -9,6 +9,7 @@ export interface OpenArgs {
   cacheBytes?: number;
   blockBytes?: number;
   busyTimeoutMs?: number;
+  deltaMaxRows?: number;
 }
 
 export type Request =
@@ -18,6 +19,10 @@ export type Request =
   | { op: 'bulkLoad.commit'; loader: number }
   | { op: 'bulkLoad.abort'; loader: number }
   | { op: 'adjacent'; collection: string; ids: string[]; window?: TimeWindow }
+  | { op: 'get'; collection: string; id: string }
+  | { op: 'putMany'; collection: string; docs: EdgeInput[] }
+  | { op: 'deleteMany'; collection: string; ids: string[] }
+  | { op: 'flush' }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
   | { op: 'stats' }
   | { op: 'close' };

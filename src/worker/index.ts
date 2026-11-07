@@ -5,6 +5,7 @@
 import { BulkLoader, Engine } from '../engine';
 import { NeuroneDBError, toShape } from '../errors';
 import type { Reply, Request } from '../protocol';
+import { isBusyError, loadSqlite, opfsDeltaVfs } from '../delta/sqlite';
 import { OpfsDir } from '../storage/fs';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
@@ -32,7 +33,21 @@ async function handle(req: Request): Promise<unknown> {
       const { name, key, ...opts } = req.args;
       if (typeof name !== 'string' || !NAME.test(name) || name === '.' || name === '..') throw new NeuroneDBError('INVALID', `Nom de base invalide : ${String(name)}`);
       try {
-        engine = await Engine.open(await OpfsDir.at(['neuronedb', name]), { ...opts, key });
+        // Delta : pool opfs-sahpool propre à la base, sous neuronedb/<nom>/delta (hors de la purge des orphelins).
+        const sqlite3 = await loadSqlite();
+        const deadline = Date.now() + (opts.busyTimeoutMs ?? 5000);
+        let vfs: string;
+        for (;;) {
+          try {
+            vfs = await opfsDeltaVfs(sqlite3, name);
+            break;
+          } catch (err) {
+            if (!isBusyError(err)) throw err;
+            if (Date.now() > deadline) throw new NeuroneDBError('BUSY', 'Delta de la base encore pris (autre onglet, ou Worker précédent pas encore libéré)');
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        }
+        engine = await Engine.open(await OpfsDir.at(['neuronedb', name]), { ...opts, key, delta: { sqlite3, vfs, filename: '/delta.sqlite3' } });
       } finally {
         key?.fill(0); // copie reçue du client : elle n'est plus utile une fois les clés importées
       }
@@ -57,6 +72,14 @@ async function handle(req: Request): Promise<unknown> {
       return null;
     case 'adjacent':
       return need().adjacentPacked(req.collection, req.ids, req.window);
+    case 'get':
+      return need().get(req.collection, req.id);
+    case 'putMany':
+      return need().putMany(req.collection, req.docs);
+    case 'deleteMany':
+      return need().deleteMany(req.collection, req.ids);
+    case 'flush':
+      return need().flush();
     case 'neighbors':
       return need().neighbors(req.collection, req.id, { depth: req.depth, window: req.window, limit: req.limit });
     case 'stats':

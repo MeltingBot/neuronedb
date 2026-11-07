@@ -16,6 +16,8 @@ export interface OpenOptions {
   blockBytes?: number;
   /** Attente maximale de fichiers encore pris, en ms (5 000 par défaut). */
   busyTimeoutMs?: number;
+  /** Lignes du delta au-delà desquelles il est vidé en segment (50 000 par défaut). */
+  deltaMaxRows?: number;
 }
 
 class Rpc {
@@ -83,7 +85,10 @@ export class NeuroneDB {
     // Copie de la clé, transférée au Worker : celle de l'hôte reste à l'hôte.
     const key = opts.key === undefined ? null : new Uint8Array(opts.key);
     try {
-      await rpc.call({ op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs } }, key === null ? [] : [key.buffer]);
+      await rpc.call(
+        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows } },
+        key === null ? [] : [key.buffer],
+      );
     } catch (err) {
       worker.terminate();
       throw err;
@@ -104,6 +109,29 @@ export class NeuroneDB {
   /** Paires (nœud demandé, voisin) des arêtes de la fenêtre, dans les deux sens, chaque voisin une fois par nœud. */
   async adjacent(collection: string, ids: string[], opts: { window?: TimeWindow } = {}): Promise<[string, string][]> {
     return unpackAdjacent(ids, await this.call<PackedAdjacent>({ op: 'adjacent', collection, ids, window: opts.window }));
+  }
+
+  /**
+   * Écrit des arêtes (nouvelles ou retouchées) en une transaction du delta ; dans un lot, le dernier
+   * document d'un id l'emporte. Grouper les écritures : une transaction par lot, pas par document.
+   */
+  putMany(collection: string, docs: EdgeInput[]): Promise<void> {
+    return this.call({ op: 'putMany', collection, docs });
+  }
+
+  /** Supprime des arêtes par id, en une transaction du delta ; un id inconnu est ignoré. */
+  deleteMany(collection: string, ids: string[]): Promise<void> {
+    return this.call({ op: 'deleteMany', collection, ids });
+  }
+
+  /** Vide le delta en segments (sinon fait automatiquement au-delà de `deltaMaxRows`). */
+  flush(): Promise<void> {
+    return this.call({ op: 'flush' });
+  }
+
+  /** Arête d'id donné, ou null. */
+  get(collection: string, id: string): Promise<EdgeInput | null> {
+    return this.call({ op: 'get', collection, id });
   }
 
   /** Nœuds atteints en au plus `depth` sauts (sans le nœud de départ), par ordre de découverte. */

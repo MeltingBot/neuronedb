@@ -27,6 +27,9 @@ const { values } = parseArgs({
     block: { type: 'string', default: '' },
     // Supprime le profil du navigateur (et donc la base) une fois le moteur mesuré.
     cleanup: { type: 'boolean', default: false },
+    // Moteurs « neuronedb* » : segments supplémentaires après l'import (appels réels réécrits à
+    // l'identique puis vidés), pour mesurer les parcours sur plusieurs segments et des masques.
+    segments: { type: 'string', default: '0' },
   },
 });
 if (!/^[a-z0-9-]*$/.test(values.label)) throw new Error(`Libellé invalide (a-z, 0-9, -) : ${values.label}`);
@@ -81,7 +84,7 @@ try {
         if (m.text().startsWith('[bench]')) process.stdout.write(`${browserName} ${m.text()}\n`);
       });
       page.on('pageerror', (err) => process.stderr.write(`${browserName} erreur de page : ${err.message}\n`));
-      const url = `http://localhost:5179/bench/index.html?engine=${engine}&size=${values.size}&runs=${values.runs}&budget=${Number(values.budget) * 1000}${reuse ? '&reuse=1' : ''}${cache === null ? '' : `&cache=${cache}`}${block === null ? '' : `&block=${block}`}`;
+      const url = `http://localhost:5179/bench/index.html?engine=${engine}&size=${values.size}&runs=${values.runs}&budget=${Number(values.budget) * 1000}${reuse ? '&reuse=1' : ''}${cache === null ? '' : `&cache=${cache}`}${block === null ? '' : `&block=${block}`}${values.segments === '0' ? '' : `&segments=${Number(values.segments)}`}`;
       let outcome: NonNullable<Window['__benchResult']>;
       try {
         await page.goto(url);

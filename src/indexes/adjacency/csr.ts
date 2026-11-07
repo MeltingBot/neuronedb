@@ -80,8 +80,12 @@ export function chronologicalOrder(e: EdgeBuffer): Uint32Array {
   return order;
 }
 
-/** Construit le CSR symétrique : chaque arête (a, b, t) donne a → b et b → a, plages triées par t. */
-export function buildSymmetricCsr(n: number, e: EdgeBuffer): TemporalCsr {
+/**
+ * Construit le CSR symétrique : chaque arête (a, b, t) donne a → b et b → a, plages triées par t.
+ * `positions`, s'il est fourni (longueur e.length), reçoit pour chaque arête i l'indice de son entrée
+ * a → b dans `nbr` (une boucle a → a y occupe deux entrées consécutives ou non : la première).
+ */
+export function buildSymmetricCsr(n: number, e: EdgeBuffer, positions?: Uint32Array): TemporalCsr {
   const m = e.length;
   const offsets = new Uint32Array(n + 1);
   for (let i = 0; i < m; i++) {
@@ -104,6 +108,7 @@ export function buildSymmetricCsr(n: number, e: EdgeBuffer): TemporalCsr {
     const s = e.sec[i]!;
     const t = e.ms[i]!;
     let p = cursor[a]!++;
+    if (positions !== undefined) positions[i] = p;
     nbr[p] = b;
     sec[p] = s;
     ms[p] = t;

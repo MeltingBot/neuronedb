@@ -110,7 +110,8 @@ neuronedb/
 │   ├── planner/           # statistiques exactes des segments et ordre d'exécution
 │   └── types.ts           # types publics
 ├── generator/             # générateur de jeu de données simulé (fadettes, GPS, messages, vérité de terrain)
-├── bench/                 # bancs : Dexie, SQLite, SQLite3MC (A′), prototypes segments, delta ; vendor/ SQLite3MC
+├── bench/                 # bancs : Dexie, SQLite, SQLite3MC (A′), prototypes segments, delta
+├── vendor/                # SQLite3MultipleCiphers (build officiel, provenance et sommes)
 ├── rust/neuronedb-crypto/  # XChaCha20-Poly1305 en Rust/WASM : module de banc, non utilisé en production
 ├── tests/
 │   ├── unit/              # logique pure (Node)
@@ -167,7 +168,7 @@ npm run test:crypto   # tests natifs du module Rust
 - `--label` s'ajoute aux noms des fichiers de résultats : sans lui, deux passages du même jour s'écrasent.
 - `--cache 16,64,256` (moteurs `segments-*-paged`) : budgets du cache de blocs en clair, en Mio ; la base est importée une fois puis réutilisée. `--block 64,256` : tailles des blocs de scellement, en Kio (une base par taille). `--cleanup` supprime le profil du navigateur après chaque moteur : un profil du jeu large pèse de 0,4 à 3 Go.
 - Le binaire `rust/neuronedb-crypto/neuronedb_crypto.wasm` est **versionné**, pour que les tests et les bancs tournent sans chaîne Rust. On ne le régénère (`npm run build:crypto`) qu'après une modification du crate. Il faut pour cela `rustup target add wasm32-unknown-unknown`. Les options de compilation (`+simd128`) sont dans `rust/neuronedb-crypto/.cargo/config.toml`.
-- `bench/vendor/sqlite3mc-2.6.1-simd128/` : build officiel de SQLite3MultipleCiphers, réservé aux bancs (provenance et sommes dans son README).
+- `vendor/sqlite3mc-2.6.1-simd128/` : build officiel de SQLite3MultipleCiphers, pour le delta du moteur et les bancs (provenance et sommes dans son README). Chargé seulement à `open()`.
 
 ## Règles de dev
 
@@ -176,7 +177,7 @@ npm run test:crypto   # tests natifs du module Rust
 - **Tester la durabilité** de tout ce qui touche au stockage ou au chiffrement : fermeture brutale pendant une transaction, quota atteint, réouverture, mauvaise clé.
 - **Toujours passer par des transactions** pour les écritures en lot.
 - Gérer les erreurs sans faire tomber l'hôte : messages d'erreur typés côté client, jamais de rejet non capturé.
-- **Vérifier la version des dépendances WASM** (SQLite3MultipleCiphers pour le delta, aujourd'hui dans `bench/vendor/` avec sa provenance) et leur compatibilité avec OPFS sur Chrome, Firefox et Safari avant de les adopter ou de les mettre à jour.
+- **Vérifier la version des dépendances WASM** (SQLite3MultipleCiphers pour le delta, dans `vendor/` avec sa provenance) et leur compatibilité avec OPFS sur Chrome, Firefox et Safari avant de les adopter ou de les mettre à jour.
 
 ### Jamais
 - Importer du code de ZN ou d'un plugin.

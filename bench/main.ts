@@ -27,6 +27,7 @@ const req: BenchRequest = {
   budgetMs: Number(params.get('budget') ?? 120_000),
   cacheMiB: params.get('cache') === null ? null : Number(params.get('cache')),
   blockKiB: params.get('block') === null ? null : Number(params.get('block')),
+  segments: Number(params.get('segments') ?? 0),
 };
 const out = document.getElementById('log')!;
 const print = (text: string) => {

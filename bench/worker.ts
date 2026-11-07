@@ -25,6 +25,8 @@ export interface BenchRequest {
   cacheMiB: number | null;
   /** Moteurs segments : taille des blocs de scellement à l'import, en Kio (256 par défaut). */
   blockKiB: number | null;
+  /** Moteurs neuronedb* : segments supplémentaires après l'import. */
+  segments: number;
 }
 
 export interface OpMeasure {
@@ -98,7 +100,7 @@ async function run(req: BenchRequest): Promise<BenchResult> {
   const identifiers: IdentifierRecord[] = [];
   for (const f of manifest.files.identifiers) for await (const b of ndjsonBatches<IdentifierRecord>(`${base}/${f}`, BATCH)) identifiers.push(...b);
 
-  const engine = createEngine(req.engine, req.cacheMiB, req.blockKiB);
+  const engine = createEngine(req.engine, req.cacheMiB, req.blockKiB, req.segments);
   const readable = isQueryEngine(engine);
   const mutable = isMutableEngine(engine);
   const initMs = await timed(() => engine.init());
@@ -202,7 +204,7 @@ async function run(req: BenchRequest): Promise<BenchResult> {
 /** Clé de banc (données simulées uniquement). Jamais dérivée ni réutilisée hors des bancs. */
 const BENCH_KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 37 + 11) & 0xff);
 
-function createEngine(name: BenchRequest['engine'], cacheMiB: number | null, blockKiB: number | null): GraphEngine {
+function createEngine(name: BenchRequest['engine'], cacheMiB: number | null, blockKiB: number | null, segments = 0): GraphEngine {
   const blockBytes = blockKiB === null ? undefined : blockKiB * 1024;
   const paged = (cipher: SegmentsCipher) => {
     if (cacheMiB === null) throw new Error(`${name} : budget de cache requis (paramètre cache, en Mio)`);
@@ -211,7 +213,7 @@ function createEngine(name: BenchRequest['engine'], cacheMiB: number | null, blo
   switch (name) {
     case 'neuronedb':
     case 'neuronedb-key':
-      return new NeuroneDBEngine({ key: name === 'neuronedb' ? null : BENCH_KEY, cacheBytes: cacheMiB === null ? undefined : cacheMiB * 2 ** 20 });
+      return new NeuroneDBEngine({ key: name === 'neuronedb' ? null : BENCH_KEY, cacheBytes: cacheMiB === null ? undefined : cacheMiB * 2 ** 20, extraSegments: segments });
     case 'segments-paged':
       return paged('none');
     case 'segments-aes-paged':

@@ -1,6 +1,6 @@
 # SQLite3 Multiple Ciphers 2.6.1 (WASM, SIMD128)
 
-Build officiel de SQLite3MultipleCiphers, utilisé seulement par les bancs (variantes `sqlite3mc` et `sqlite3mc-key`, BIGDATA.md §9). Aucun code de `src/` n'en dépend.
+Build officiel de SQLite3MultipleCiphers. Il porte le delta du moteur (`src/delta/`, DESIGN §5) et sert aux bancs (variantes `sqlite3mc` et `sqlite3mc-key`, banc 6 du delta, BIGDATA.md §9). Il n'est chargé qu'à l'ouverture d'une base, jamais à l'import du package. Avant toute mise à jour : vérifier la version, les sommes et la compatibilité OPFS sous Chrome, Firefox et Safari.
 
 - Source : <https://github.com/utelle/SQLite3MultipleCiphers/releases/tag/v2.6.1>, archive `sqlite3mc-2.6.1-sqlite-3.54.0-wasm-simd128.zip` (publiée le 2026-10-12).
 - SQLite 3.54.0. Le banc de référence (`@sqlite.org/sqlite-wasm`) est en 3.53.4 : on compare donc chaque variante chiffrée à la même variante sans clé, avec ce même binaire.

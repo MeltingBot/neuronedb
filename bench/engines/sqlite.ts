@@ -147,7 +147,7 @@ export class SqliteEngine implements Engine {
   }
 
   async init(): Promise<void> {
-    const initModule = this.mc === null ? sqlite3InitModule : (await import('../vendor/sqlite3mc-2.6.1-simd128/sqlite3.mjs')).default;
+    const initModule = this.mc === null ? sqlite3InitModule : (await import('../../vendor/sqlite3mc-2.6.1-simd128/sqlite3.mjs')).default;
     this.sqlite3 = await initModule();
     this.pool = await this.sqlite3.installOpfsSAHPoolVfs({ initialCapacity: 8 });
     if (this.mc !== null) {

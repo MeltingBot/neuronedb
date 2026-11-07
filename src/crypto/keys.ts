@@ -86,6 +86,19 @@ export class KeyRing {
     return c;
   }
 
+  /**
+   * Sous-clé brute de 32 octets (HKDF, même dérivation que `cipher`, avec un `purpose` distinct), pour
+   * un composant qui veut des octets (le delta SQLite3MC). L'appelant l'efface après usage.
+   */
+  async rawSubkey(purpose: string): Promise<Uint8Array> {
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: encoder.encode(`neuronedb/subkey/v1/raw/${purpose}`) },
+      this.hkdf,
+      256,
+    );
+    return new Uint8Array(bits);
+  }
+
   /** Oublie les sous-clés dérivées (les CryptoKey non extractibles partent avec le ramasse-miettes). */
   close(): void {
     this.ciphers.clear();

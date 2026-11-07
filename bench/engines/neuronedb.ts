@@ -11,7 +11,12 @@ const NAME = 'bench';
 export interface NeuroneDBBenchOptions {
   key: Uint8Array | null;
   cacheBytes?: number;
+  /** Segments ajoutés après l'import : chacun réécrit à l'identique EXTRA_PER_SEGMENT appels réels, puis est vidé. */
+  extraSegments?: number;
 }
+
+/** Appels réécrits par segment supplémentaire. */
+const EXTRA_PER_SEGMENT = 5000;
 
 export class NeuroneDBEngine implements GraphEngine {
   readonly name: 'neuronedb' | 'neuronedb-key';
@@ -23,6 +28,11 @@ export class NeuroneDBEngine implements GraphEngine {
   private last: EngineStats | null = null;
   /** Arêtes envoyées au chargement en cours (le segment n'est visible qu'après `commit`). */
   private pending = 0;
+  /** Premier appel importé : sert de sonde d'écriture dans le delta. */
+  private first: CallRecord | null = null;
+  /** Appels gardés pour les segments supplémentaires (un sur 97, au plus ce qu'il faut). */
+  private sample: CallRecord[] = [];
+  private seen = 0;
 
   constructor(private readonly opts: NeuroneDBBenchOptions) {
     this.name = opts.key === null ? 'neuronedb' : 'neuronedb-key';
@@ -76,7 +86,10 @@ export class NeuroneDBEngine implements GraphEngine {
 
   async insert<K extends Kind>(kind: K, rows: RecordOf<K>[]): Promise<void> {
     if (kind !== 'calls' || this.loader === null) throw new Error(`${this.name} : seuls les appels sont chargés`);
-    await this.loader.add((rows as CallRecord[]).map((c) => ({ from: c.caller, to: c.callee, at: c.ts })));
+    this.first ??= (rows as CallRecord[])[0] ?? null;
+    const want = (this.opts.extraSegments ?? 0) * EXTRA_PER_SEGMENT;
+    for (const c of rows as CallRecord[]) if (this.seen++ % 97 === 0 && this.sample.length < want) this.sample.push(c);
+    await this.loader.add((rows as CallRecord[]).map((c) => ({ id: c.id, from: c.caller, to: c.callee, at: c.ts })));
     this.pending += rows.length;
   }
 
@@ -86,6 +99,28 @@ export class NeuroneDBEngine implements GraphEngine {
     this.notes['commit'] = await this.loader.commit();
     this.notes['commitMs'] = Math.round(performance.now() - t0);
     this.loader = null;
+    // Sonde du delta : une arête écrite puis supprimée, entre deux numéros réels. Le delta revient vide
+    // (les requêtes ne changent pas), mais ses pages ont porté ces numéros : l'inventaire en clair
+    // d'OPFS vérifie qu'ils n'y apparaissent pas quand la base est chiffrée.
+    if (this.first !== null) {
+      const t1 = performance.now();
+      await this.need().putMany('calls', [{ id: 'bench-delta-probe', from: this.first.caller, to: this.first.callee, at: this.first.ts }]);
+      await this.need().deleteMany('calls', ['bench-delta-probe']);
+      this.notes['deltaProbeMs'] = Math.round(performance.now() - t1);
+    }
+    // Segments supplémentaires : des appels réels réécrits à l'identique (le graphe logique ne change
+    // pas, les empreintes restent celles de la référence), chaque lot vidé en un segment.
+    const extra = this.opts.extraSegments ?? 0;
+    if (extra > 0) {
+      const t2 = performance.now();
+      for (let s = 0; s < extra; s++) {
+        const part = this.sample.slice(s * EXTRA_PER_SEGMENT, (s + 1) * EXTRA_PER_SEGMENT);
+        await this.need().putMany('calls', part.map((c) => ({ id: c.id, from: c.caller, to: c.callee, at: c.ts })));
+        await this.need().flush();
+      }
+      this.notes['extraSegments'] = { segments: extra, perSegment: EXTRA_PER_SEGMENT, ms: Math.round(performance.now() - t2) };
+      this.sample = [];
+    }
     // On rouvre : les requêtes portent sur ce qu'une ouverture réelle charge.
     await this.close();
     await this.open();

@@ -85,7 +85,7 @@ function doc(n: number, tag: string, padBytes = 0) {
 async function open(key: Uint8Array | null, create: boolean): Promise<unknown> {
   const t0 = performance.now();
   if (sqlite3 === null) {
-    sqlite3 = await (await import('./vendor/sqlite3mc-2.6.1-simd128/sqlite3.mjs')).default();
+    sqlite3 = await (await import('../vendor/sqlite3mc-2.6.1-simd128/sqlite3.mjs')).default();
     pool = await sqlite3.installOpfsSAHPoolVfs({ initialCapacity: 6 });
     const rc = (sqlite3.capi as unknown as McCapi).sqlite3mc_vfs_create('opfs-sahpool', 0);
     if (rc !== 0) throw new Error(`sqlite3mc_vfs_create : code ${rc}`);
