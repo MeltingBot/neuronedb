@@ -1,6 +1,6 @@
 // Moteur NeuroneDB (DESIGN §5), indépendant du Worker : il ne voit qu'un répertoire de fichiers
-// synchrones (`Dir`) et, s'il en reçoit un, un delta SQLite3MC. Le Worker (src/worker/) l'instancie
-// sur OPFS ; les tests, sur un répertoire en mémoire et le système de fichiers en mémoire de SQLite.
+// synchrones (`Dir`). Le Worker (src/worker/) l'instancie sur OPFS ; les tests, sur un répertoire en
+// mémoire. Le delta est un journal chiffré en ajout seul (src/delta/journal.ts), dans le même répertoire.
 //
 // Une collection = des documents JSON `{ id, ... }`. Une collection déclarée « arêtes » indexe en plus
 // ses documents dans le voisinage (champs `from`, `to` et, facultatif, `at`). Ses documents vivent dans
@@ -8,14 +8,13 @@
 // miroir en mémoire. Les versions retouchées ou supprimées dans un segment sont cachées par des
 // masques. Lecture = union des segments, moins les masques, plus le miroir du delta.
 
-import type { Sqlite3Static } from '@sqlite.org/sqlite-wasm';
 import { EdgeBuffer } from './indexes/adjacency/csr';
-import { DeltaStore, type DeltaDoc, type DeltaMask } from './delta/store';
+import { Journal, type DeltaDoc, type DeltaMask } from './delta/journal';
 import { NeuroneDBError } from './errors';
 import { BlockCache, type CacheStats } from './storage/cache';
-import { FileBusyError, type Dir } from './storage/fs';
+import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { Manifest } from './storage/manifest';
-import { FILE_ROLES, NAME_CACHE_ENTRIES, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
+import { FILE_ROLES, NAME_CACHE_ENTRIES, opaqueName, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { foldCondition, idOfKey, keysOf, matches, parsePath, rangeOf, type Condition } from './indexes/fields';
 import { mergeSegments } from './storage/compact';
 import { BloomFilter } from './storage/bloom';
@@ -53,13 +52,6 @@ export interface EdgeInput extends Doc {
 /** Fenêtre de temps inclusive, en millisecondes. */
 export type TimeWindow = readonly [number, number];
 
-/** Delta fourni par l'hôte du moteur : module SQLite3MC chargé, VFS (chiffré) et nom du fichier. */
-export interface DeltaOptions {
-  sqlite3: Sqlite3Static;
-  vfs: string;
-  filename: string;
-}
-
 export interface EngineOptions {
   /** Clé brute de 32 octets ; absente : base en clair. */
   key?: Uint8Array | null;
@@ -71,8 +63,6 @@ export interface EngineOptions {
   busyTimeoutMs?: number;
   /** Entrées au plus du cache d'identifiants, par segment (65 536 par défaut ; 0 : désactivé). */
   nameCacheEntries?: number;
-  /** Delta des écritures courantes ; sans lui, la base est en lecture et en chargement en masse seulement. */
-  delta?: DeltaOptions;
   /** Lignes du delta (documents et masques) au-delà desquelles il est vidé en segment (50 000 par défaut). */
   deltaMaxRows?: number;
   /**
@@ -85,7 +75,7 @@ export interface EngineOptions {
    * niveau de taille, eux seuls sont fusionnés. La compaction complète reste à `compact()`.
    */
   maxSegments?: number;
-  /** @internal Tests : appelé entre la publication d'un vidage et la purge du delta. */
+  /** @internal Tests : appelé entre la publication d'un vidage et la suppression de l'ancien journal. */
   afterFlushPublish?: () => void;
 }
 
@@ -110,8 +100,8 @@ interface CollectionMeta {
 interface Body {
   blockBytes: number;
   collections: Record<string, CollectionMeta>;
-  /** Id du delta apparié à la base (null : pas encore de delta). */
-  deltaId: string | null;
+  /** Fichier du journal courant (null : base pas encore initialisée). */
+  journal: string | null;
   /** Dernier seq du delta déjà vidé en segment. */
   flushedSeq: number;
 }
@@ -351,7 +341,7 @@ export class Engine {
     private readonly afterFlushPublish: (() => void) | undefined,
     private readonly bulkChunkDocs: number,
     private readonly maxSegments: number,
-    private delta: DeltaStore | null = null,
+    private journal: Journal | null = null,
   ) {}
 
   /** Ouvre (ou crée) la base du répertoire. */
@@ -380,13 +370,12 @@ export class Engine {
     let body: Body;
     if (found === null) {
       manifest = await Manifest.create<Body>(dir, key);
-      body = { blockBytes: opts.blockBytes ?? DEFAULT_SEGMENT_BLOCK_BYTES, collections: {}, deltaId: null, flushedSeq: 0 };
+      body = { blockBytes: opts.blockBytes ?? DEFAULT_SEGMENT_BLOCK_BYTES, collections: {}, journal: null, flushedSeq: 0 };
     } else {
       ({ manifest, body } = found);
-      const ok = Number.isInteger(body.flushedSeq) && typeof body.collections === 'object' && Object.values(body.collections).every((c) => c !== null && 'edges' in c && Array.isArray(c.segments));
-      if (!ok) throw new NeuroneDBError('FORMAT', "Manifeste d'une version antérieure aux documents JSON : base à recréer");
+      const ok = Number.isInteger(body.flushedSeq) && 'journal' in body && typeof body.collections === 'object' && Object.values(body.collections).every((c) => c !== null && 'edges' in c && Array.isArray(c.segments));
+      if (!ok) throw new NeuroneDBError('FORMAT', "Manifeste d'une version antérieure (delta SQLite, ou d'avant les documents JSON) : base à recréer");
     }
-    if (body.deltaId !== null && opts.delta === undefined) throw new NeuroneDBError('INVALID', 'Cette base a un delta : elle ne peut pas être ouverte sans lui');
     const cache = new BlockCache(cacheBytes, body.blockBytes);
     const chunk = opts.bulkChunkDocs ?? DEFAULT_BULK_CHUNK_DOCS;
     if (!Number.isInteger(chunk) || chunk < 1) throw new NeuroneDBError('INVALID', 'Taille de lot du chargement en masse invalide');
@@ -406,7 +395,7 @@ export class Engine {
         }
       }
       await engine.removeOrphans();
-      if (opts.delta !== undefined) await engine.openDelta(opts.delta);
+      await engine.openJournal();
     } catch (err) {
       engine.closeAll();
       throw err;
@@ -414,30 +403,38 @@ export class Engine {
     return engine;
   }
 
-  /** Ouvre le delta, rejoue la purge d'un vidage interrompu, puis reconstruit le miroir en mémoire. */
-  private async openDelta(o: DeltaOptions): Promise<void> {
+  /**
+   * Ouvre le journal (le crée pour une base neuve), puis reconstruit le miroir en mémoire en rejouant
+   * ses enregistrements, qui suivent `flushedSeq`.
+   */
+  private async openJournal(): Promise<void> {
     const ring = this.manifest.ring;
-    const raw = ring === null ? null : await ring.rawSubkey('delta');
+    if (this.body.journal === null) {
+      const j = await Journal.create(this.dir, ring, opaqueName(), this.body.flushedSeq);
+      this.journal = j;
+      await this.publish({ ...this.body, journal: j.name });
+      return;
+    }
+    let opened: Awaited<ReturnType<typeof Journal.open>>;
     try {
-      this.delta = DeltaStore.open(o.sqlite3, o.vfs, o.filename, raw, this.body.deltaId, this.body.flushedSeq);
-    } finally {
-      raw?.fill(0);
+      opened = await Journal.open(this.dir, ring, this.body.journal, this.body.flushedSeq);
+    } catch (err) {
+      if (err instanceof FileNotFoundError) throw new NeuroneDBError('CORRUPT', 'Journal manquant : la base en attend un');
+      throw err;
     }
-    if (this.body.deltaId === null) {
-      // Base neuve, ou ouverte pour la première fois avec un delta : on publie l'appariement.
-      await this.publish({ ...this.body, deltaId: this.delta.deltaId });
-    }
-    this.delta.purge(this.body.flushedSeq);
-    const { docs, masks } = this.delta.load();
-    for (const d of docs) {
-      const c = this.colls.get(d.coll);
-      if (c === undefined) throw new NeuroneDBError('CORRUPT', `Delta : collection non déclarée ${d.coll}`);
-      c.putDoc(JSON.parse(d.body) as Doc);
-    }
-    for (const m of masks) {
-      const c = this.colls.get(m.coll);
-      if (c === undefined) throw new NeuroneDBError('CORRUPT', `Delta : collection non déclarée ${m.coll}`);
-      if (c.maskSet(m.seg).add(m.id, m.u, m.v, m.at)) c.deltaMasks.push({ seg: m.seg, id: m.id, u: m.u, v: m.v, at: m.at });
+    this.journal = opened.journal;
+    for (const b of opened.batches) {
+      for (const m of b.masks) {
+        const c = this.colls.get(m.coll);
+        if (c === undefined) throw new NeuroneDBError('CORRUPT', `Journal : collection non déclarée ${m.coll}`);
+        if (c.maskSet(m.seg).add(m.id, m.u, m.v, m.at)) c.deltaMasks.push({ seg: m.seg, id: m.id, u: m.u, v: m.v, at: m.at });
+      }
+      for (const d of b.deletes) this.colls.get(d.coll)?.dropDoc(d.id);
+      for (const d of b.puts) {
+        const c = this.colls.get(d.coll);
+        if (c === undefined) throw new NeuroneDBError('CORRUPT', `Journal : collection non déclarée ${d.coll}`);
+        c.putDoc(JSON.parse(d.body) as Doc);
+      }
     }
   }
 
@@ -449,6 +446,7 @@ export class Engine {
   /** Supprime les fichiers qu'aucun manifeste ne référence (chargement ou vidage interrompu avant publication). */
   private async removeOrphans(): Promise<void> {
     const live = new Set<string>(['manifest-0', 'manifest-1']);
+    if (this.body.journal !== null) live.add(this.body.journal);
     for (const { segments } of Object.values(this.body.collections)) {
       for (const meta of segments) {
         for (const role of FILE_ROLES) live.add(meta.files[role]);
@@ -550,10 +548,9 @@ export class Engine {
 
   // ---------- écritures courantes (delta) ----------
 
-  private needDelta(): DeltaStore {
+  private needJournal(): Journal {
     this.check();
-    if (this.delta === null) throw new NeuroneDBError('INVALID', 'Base ouverte sans delta : écritures courantes indisponibles');
-    return this.delta;
+    return this.journal!;
   }
 
   /**
@@ -588,7 +585,7 @@ export class Engine {
    * document d'un id l'emporte. Une collection non déclarée est créée (documents simples).
    */
   async putMany(collection: string, docs: readonly Doc[]): Promise<void> {
-    const delta = this.needDelta();
+    const journal = this.needJournal();
     checkCollection(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     if (!Array.isArray(docs)) throw new NeuroneDBError('INVALID', 'Tableau de documents attendu');
@@ -606,7 +603,7 @@ export class Engine {
       [...last.keys()].filter((id) => !c.docs.has(id)),
     );
     const puts: DeltaDoc[] = [...last.values()].map(({ doc, text }) => ({ coll: collection, id: doc.id, body: text }));
-    delta.apply({ puts, deletes: [], masks });
+    await journal.append({ puts, deletes: [], masks });
     // Le miroir ne change qu'une fois la transaction validée.
     this.mirrorMasks(c, masks);
     for (const { doc } of last.values()) c.putDoc(doc);
@@ -615,7 +612,7 @@ export class Engine {
 
   /** Supprime des documents par id, en une transaction du delta. Un id inconnu est ignoré. */
   async deleteMany(collection: string, ids: readonly string[]): Promise<void> {
-    const delta = this.needDelta();
+    const journal = this.needJournal();
     checkCollection(collection);
     if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) throw new NeuroneDBError('INVALID', "Tableau d'ids attendu");
     const c = this.colls.get(collection);
@@ -628,7 +625,7 @@ export class Engine {
       uniq.filter((id) => !c.docs.has(id)),
     );
     if (inDelta.length === 0 && masks.length === 0) return;
-    delta.apply({ puts: [], deletes: inDelta.map((id) => ({ coll: collection, id })), masks });
+    await journal.append({ puts: [], deletes: inDelta.map((id) => ({ coll: collection, id })), masks });
     this.mirrorMasks(c, masks);
     for (const id of inDelta) c.dropDoc(id);
     await this.flushIfFull();
@@ -650,13 +647,14 @@ export class Engine {
 
   /**
    * Vide le delta : un nouveau segment par collection touchée (documents du delta, et masques sur les
-   * segments plus anciens), publié avec `flushedSeq`, puis purge des lignes vidées. Un crash avant la
-   * publication laisse des fichiers orphelins ; après, la purge est rejouée à l'ouverture.
+   * segments plus anciens) et un nouveau journal vide, publiés ensemble avec `flushedSeq` ; l'ancien
+   * journal est ensuite supprimé. Un crash avant la publication laisse des fichiers orphelins (purgés à
+   * l'ouverture), l'ancien journal restant le journal courant.
    */
   async flush(): Promise<void> {
-    const delta = this.needDelta();
+    const old = this.needJournal();
     if (this.deltaRows === 0) return;
-    const flushedSeq = delta.lastSeq;
+    const flushedSeq = old.lastSeq;
     const written = new Map<string, SegmentMeta>();
     for (const [name, c] of this.colls) {
       if (c.docs.size === 0 && c.deltaMasks.length === 0) continue;
@@ -680,9 +678,17 @@ export class Engine {
     }
     const collections = { ...this.body.collections };
     for (const [name, meta] of written) collections[name] = { ...collections[name]!, segments: [...collections[name]!.segments, meta] };
-    await this.publish({ ...this.body, collections, flushedSeq });
+    const next = await Journal.create(this.dir, this.manifest.ring, opaqueName(), flushedSeq);
+    try {
+      await this.publish({ ...this.body, collections, flushedSeq, journal: next.name });
+    } catch (err) {
+      next.close();
+      throw err;
+    }
+    this.journal = next;
+    old.close();
     this.afterFlushPublish?.();
-    delta.purge(flushedSeq);
+    await this.dir.remove(old.name);
     for (const [name, meta] of written) {
       const c = this.colls.get(name)!;
       c.meta = collections[name]!;
@@ -761,7 +767,7 @@ export class Engine {
   async compact(collection: string): Promise<void> {
     const c = this.existing(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
-    if (this.delta !== null && this.deltaRows > 0) await this.flush();
+    if (this.deltaRows > 0) await this.flush();
     if (c.segments.length <= 1 && c.maskCount === 0) return;
     await this.mergeMembers(collection, c, [...c.segments]);
     c.masks = new Map();
@@ -1171,8 +1177,8 @@ export class Engine {
     for (const c of this.colls.values()) for (const s of c.segments) s.close();
     this.colls.clear();
     this.cache.clear();
-    this.delta?.close();
-    this.delta = null;
+    this.journal?.close();
+    this.journal = null;
   }
 
   /** Ferme tous les fichiers (les handles synchrones sont relâchés tout de suite) et efface le cache. */

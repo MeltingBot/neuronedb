@@ -1,26 +1,13 @@
 // Documents JSON sans schéma : collections simples et collections d'arêtes à champs déclarés, en
 // chargement en masse, dans le delta et dans les segments de vidage. Référence : le modèle logique.
 
-import { readFileSync } from 'node:fs';
-import type { Sqlite3Static } from '@sqlite.org/sqlite-wasm';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
-import { cipherVfs, loadSqlite } from '../../src/delta/sqlite';
 import { Engine, type Doc, type EngineOptions } from '../../src/engine';
 import { MemoryDir } from '../../src/storage/fs';
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 29 + 3) & 0xff);
-const WASM = new URL('../../vendor/sqlite3mc-2.6.1-simd128/sqlite3.wasm', import.meta.url);
 
-let sqlite3: Sqlite3Static;
-let vfs: string;
-let files = 0;
-const freshFile = () => `/documents-test-${files++}.sqlite3`;
-
-beforeAll(async () => {
-  sqlite3 = await loadSqlite(readFileSync(WASM));
-  vfs = cipherVfs(sqlite3, 'unix');
-});
 
 /** Document simple aléatoire : imbrication, tableaux, Unicode, flottants, null, booléens. */
 function randomDoc(rng: () => number, id: string): Doc {
@@ -47,7 +34,7 @@ describe('Documents', () => {
     it(`${key === null ? 'en clair' : 'chiffré'} : documents simples, chargement en masse, écritures, vidages, réouvertures`, async () => {
       const rng = createRng('docs', key === null ? 'clair' : 'clé');
       const dir = new MemoryDir();
-      const opts: EngineOptions = { key, blockBytes: 256, cacheBytes: 8192, deltaMaxRows: 120, delta: { sqlite3, vfs, filename: freshFile() } };
+      const opts: EngineOptions = { key, blockBytes: 256, cacheBytes: 8192, deltaMaxRows: 120 };
       let db = await Engine.open(dir, opts);
       const model = new Map<string, Doc>();
       const base = Array.from({ length: 800 }, (_, i) => randomDoc(rng, `o${String(i * 7919 % 800).padStart(4, '0')}-${i}`));
@@ -90,7 +77,7 @@ describe('Documents', () => {
 
   it("arêtes à champs déclarés (sans date) : documents complets, voisinage, arêtes sans date hors des fenêtres", async () => {
     const dir = new MemoryDir();
-    const opts: EngineOptions = { key: KEY, blockBytes: 256, delta: { sqlite3, vfs, filename: freshFile() } };
+    const opts: EngineOptions = { key: KEY, blockBytes: 256 };
     let db = await Engine.open(dir, opts);
     const fields = { from: 'source', to: 'cible', at: 'date' };
     const l = await db.bulkLoad('liens', { edges: fields });
@@ -138,7 +125,7 @@ describe('Documents', () => {
   });
 
   it('déclarations : par défaut des documents simples ; champs invalides ; redéclaration', async () => {
-    const db = await Engine.open(new MemoryDir(), { delta: { sqlite3, vfs, filename: freshFile() } });
+    const db = await Engine.open(new MemoryDir(), {});
     await db.putMany('simple', [{ id: 'a', from: 'x', to: 'y' }]);
     await expect(db.adjacent('simple', ['x'])).rejects.toMatchObject({ code: 'INVALID' });
     expect(await db.get('simple', 'a')).toEqual({ id: 'a', from: 'x', to: 'y' });

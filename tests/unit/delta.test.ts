@@ -2,26 +2,13 @@
 // posée sur le VFS `unix`) : écritures courantes, fusion à la lecture, vidage en segments, masques,
 // réouverture et pannes. La référence est le modèle logique : une table id → arête.
 
-import { readFileSync } from 'node:fs';
-import type { Sqlite3Static } from '@sqlite.org/sqlite-wasm';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
-import { cipherVfs, loadSqlite } from '../../src/delta/sqlite';
 import { DEFAULT_EDGE_FIELDS, Engine, type EdgeInput, type EngineOptions } from '../../src/engine';
 import { MemoryDir } from '../../src/storage/fs';
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 13 + 5) & 0xff);
-const WASM = new URL('../../vendor/sqlite3mc-2.6.1-simd128/sqlite3.wasm', import.meta.url);
 
-let sqlite3: Sqlite3Static;
-let vfs: string;
-let files = 0;
-const freshFile = () => `/delta-test-${files++}.sqlite3`;
-
-beforeAll(async () => {
-  sqlite3 = await loadSqlite(readFileSync(WASM));
-  vfs = cipherVfs(sqlite3, 'unix');
-});
 
 type Win = readonly [number, number];
 const ALL: Win = [-Infinity, Infinity];
@@ -78,7 +65,7 @@ describe('Delta', () => {
     it(`${key === null ? 'en clair' : 'chiffré'} : écritures, vidages et réouvertures identiques au modèle logique`, async () => {
       const rng = createRng('delta', key === null ? 'clair' : 'clé');
       const dir = new MemoryDir();
-      const opts: EngineOptions = { key, blockBytes: 256, cacheBytes: 8192, nameCacheEntries: 16, deltaMaxRows: 150, delta: { sqlite3, vfs, filename: freshFile() } };
+      const opts: EngineOptions = { key, blockBytes: 256, cacheBytes: 8192, nameCacheEntries: 16, deltaMaxRows: 150 };
       let db = await Engine.open(dir, opts);
       const model = new Map<string, EdgeInput>();
       const base = Array.from({ length: 1500 }, (_, i) => edge(rng, `b${String(i).padStart(5, '0')}`, 60));
@@ -123,7 +110,7 @@ describe('Delta', () => {
   }
 
   it('collection créée par putMany seul, puis vidée en segment', async () => {
-    const opts: EngineOptions = { delta: { sqlite3, vfs, filename: freshFile() } };
+    const opts: EngineOptions = {};
     const dir = new MemoryDir();
     let db = await Engine.open(dir, opts);
     await db.ensureCollection('c', { edges: DEFAULT_EDGE_FIELDS });
@@ -152,7 +139,7 @@ describe('Delta', () => {
     const label = key === null ? 'en clair' : 'chiffré';
     it(`${label} : vidage interrompu avant la publication (écriture d'un segment) : rien n'est perdu`, async () => {
       const dir = new MemoryDir();
-      const opts: EngineOptions = { key, blockBytes: 256, delta: { sqlite3, vfs, filename: freshFile() } };
+      const opts: EngineOptions = { key, blockBytes: 256 };
       let db = await Engine.open(dir, opts);
       const model = new Map<string, EdgeInput>();
       const rng = createRng('panne-a', label);
@@ -175,15 +162,13 @@ describe('Delta', () => {
       db.close();
     });
 
-    it(`${label} : vidage interrompu après la publication : la purge du delta est rejouée à l'ouverture`, async () => {
+    it(`${label} : vidage interrompu après la publication : l'ancien journal est purgé à l'ouverture`, async () => {
       const dir = new MemoryDir();
-      const filename = freshFile();
       const model = new Map<string, EdgeInput>();
       const rng = createRng('panne-b', label);
       const crashing: EngineOptions = {
         key,
         blockBytes: 256,
-        delta: { sqlite3, vfs, filename },
         afterFlushPublish: () => {
           throw new Error('panne simulée après publication');
         },
@@ -203,9 +188,9 @@ describe('Delta', () => {
       db.close();
       const opts: EngineOptions = { ...crashing, afterFlushPublish: undefined };
       db = await Engine.open(dir, opts);
-      expect(db.stats().deltaRows).toBe(0); // purgé à l'ouverture : les lignes sont dans le segment publié
+      expect(db.stats().deltaRows).toBe(0); // le journal courant est le nouveau, vide : les lignes sont dans le segment publié
       await expectModel(db, model, ['n0', 'n1', 'n5', 'n29'], ['b1', 'b2', 'b7', 'n3', 'n4']);
-      // Écritures après la reprise : le compteur seq ne repasse pas sous flushedSeq.
+      // Écritures après la reprise, dans le nouveau journal.
       await db.putMany('c', [{ id: 'après', from: 'n0', to: 'n1', at: 9 }]);
       model.set('après', { id: 'après', from: 'n0', to: 'n1', at: 9 });
       db.close();
@@ -215,38 +200,78 @@ describe('Delta', () => {
     });
   }
 
-  it('delta manquant, delta étranger, base à delta ouverte sans delta', async () => {
+  const journalOf = async (dir: MemoryDir) => (await dir.list()).filter((n) => !n.startsWith('manifest-'))[0]!;
+
+  for (const key of [null, KEY]) {
+    const label = key === null ? 'en clair' : 'chiffré';
+    it(`${label} : fin de journal interrompue coupée ; trame invalide au milieu, journal manquant ou étranger : CORRUPT`, async () => {
+      const dir = new MemoryDir();
+      let db = await Engine.open(dir, { key });
+      await db.ensureCollection('c', { edges: DEFAULT_EDGE_FIELDS });
+      await db.putMany('c', [{ id: 'a', from: 'x', to: 'y', at: 1 }]);
+      await db.putMany('c', [{ id: 'b', from: 'y', to: 'z', at: 2 }]);
+      db.close();
+      const name = await journalOf(dir);
+      const full = dir.bytes(name).slice();
+      // Dernière trame à moitié écrite (jamais annoncée) : coupée, la base reprend.
+      for (const cut of [1, 5, 17]) {
+        dir.store(name, full.subarray(0, full.length - cut));
+        db = await Engine.open(dir, { key });
+        expect(await db.get('c', 'a')).toEqual({ id: 'a', from: 'x', to: 'y', at: 1 });
+        expect(await db.get('c', 'b')).toBeNull();
+        await db.putMany('c', [{ id: 'c', from: 'z', to: 'x', at: 3 }]);
+        db.close();
+        db = await Engine.open(dir, { key });
+        expect(await db.get('c', 'c')).toEqual({ id: 'c', from: 'z', to: 'x', at: 3 });
+        db.close();
+      }
+      // Octet altéré dans la première trame de données (suivie d'une trame valide) : CORRUPT.
+      const bad = full.slice();
+      const firstData = full.length - 2 * Math.floor((full.length - 8) / 3); // dans le corps d'une trame du milieu
+      bad[firstData]! ^= 0xff;
+      dir.store(name, bad);
+      await expect(Engine.open(dir, { key })).rejects.toMatchObject({ code: 'CORRUPT' });
+      // Trame d'identité altérée : CORRUPT, jamais une coupure silencieuse.
+      const id = full.slice();
+      id[14]! ^= 0xff;
+      dir.store(name, id);
+      await expect(Engine.open(dir, { key })).rejects.toMatchObject({ code: 'CORRUPT' });
+      // Journal manquant.
+      dir.store(name, full);
+      await dir.remove(name);
+      await expect(Engine.open(dir, { key })).rejects.toMatchObject({ code: 'CORRUPT' });
+      // Journal d'une autre base, mis à la place.
+      const other = new MemoryDir();
+      const o = await Engine.open(other, { key });
+      await o.putMany('c', [{ id: 'z', v: 1 }]);
+      o.close();
+      dir.store(name, other.bytes(await journalOf(other)));
+      if (key !== null) await expect(Engine.open(dir, { key })).rejects.toMatchObject({ code: 'CORRUPT' });
+      dir.store(name, full);
+      db = await Engine.open(dir, { key });
+      expect(await db.getMany('c', ['a', 'b'])).toEqual([
+        { id: 'a', from: 'x', to: 'y', at: 1 },
+        { id: 'b', from: 'y', to: 'z', at: 2 },
+      ]);
+      db.close();
+    });
+  }
+
+  it('journal chiffré : aucun identifiant ni contenu en clair sur le disque', async () => {
     const dir = new MemoryDir();
-    const filename = freshFile();
-    let db = await Engine.open(dir, { key: KEY, delta: { sqlite3, vfs, filename } });
-    await db.putMany('c', [{ id: 'a', from: 'x', to: 'y', at: 1 }]);
+    const db = await Engine.open(dir, { key: KEY });
+    await db.putMany('c', [{ id: 'SECRET-ID', from: 'SECRET-A', to: 'SECRET-B', at: 1, note: 'MARQUEUR-CLAIR' }]);
+    await db.deleteMany('c', ['SECRET-ID']);
     db.close();
-    await expect(Engine.open(dir, { key: KEY })).rejects.toMatchObject({ code: 'INVALID' });
-    await expect(Engine.open(dir, { key: KEY, delta: { sqlite3, vfs, filename: freshFile() } })).rejects.toMatchObject({ code: 'CORRUPT' });
-    const other = new MemoryDir();
-    const otherFile = freshFile();
-    (await Engine.open(other, { key: KEY, delta: { sqlite3, vfs, filename: otherFile } })).close();
-    await expect(Engine.open(dir, { key: KEY, delta: { sqlite3, vfs, filename: otherFile } })).rejects.toMatchObject({ code: 'CORRUPT' });
-    db = await Engine.open(dir, { key: KEY, delta: { sqlite3, vfs, filename } });
-    expect(await db.get('c', 'a')).toEqual({ id: 'a', from: 'x', to: 'y', at: 1 });
-    db.close();
+    const latin1 = new TextDecoder('latin1');
+    for (const n of await dir.list()) {
+      const text = latin1.decode(dir.bytes(n));
+      for (const m of ['SECRET-ID', 'SECRET-A', 'MARQUEUR-CLAIR', '"c"']) expect(text, n).not.toContain(m);
+    }
   });
 
-  it('delta chiffré : illisible sans la couche de chiffrement, ou avec une autre clé', async () => {
-    const filename = freshFile();
-    const db = await Engine.open(new MemoryDir(), { key: KEY, delta: { sqlite3, vfs, filename } });
-    await db.putMany('c', [{ id: 'SECRET-ID', from: 'SECRET-A', to: 'SECRET-B', at: 1 }]);
-    db.close();
-    const plain = new sqlite3.oo1.DB({ filename, flags: 'w', vfs: 'unix' });
-    expect(() => plain.selectValue('SELECT count(*) FROM docs')).toThrow(/not a database|NOTADB/);
-    plain.close();
-  });
-
-  it('écritures refusées : sans delta, documents invalides', async () => {
-    const ro = await Engine.open(new MemoryDir());
-    await expect(ro.putMany('c', [{ id: 'a', from: 'x', to: 'y', at: 1 }])).rejects.toMatchObject({ code: 'INVALID' });
-    ro.close();
-    const db = await Engine.open(new MemoryDir(), { delta: { sqlite3, vfs, filename: freshFile() } });
+  it('écritures refusées : documents invalides', async () => {
+    const db = await Engine.open(new MemoryDir(), {});
     await db.ensureCollection('c', { edges: DEFAULT_EDGE_FIELDS });
     await expect(db.putMany('c', [{ id: '', from: 'x', to: 'y', at: 1 }])).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.putMany('c', [{ id: 'a', from: 'x', at: 1 }])).rejects.toMatchObject({ code: 'INVALID' });

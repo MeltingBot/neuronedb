@@ -99,7 +99,8 @@ describe('Chargement en masse par lots', () => {
     db.close();
     db = await Engine.open(dir, { key: KEY });
     expect(db.stats().collections['c']).toMatchObject({ segments: 0, docs: 0 });
-    expect((await dir.list()).every((n) => n.startsWith('manifest-'))).toBe(true);
+    // Il ne reste que les manifestes et le journal (vide) : aucun fichier de segment.
+    expect((await dir.list()).filter((n) => !n.startsWith('manifest-'))).toHaveLength(1);
     db.close();
   });
 });

@@ -2,27 +2,14 @@
 // pagination, sur segments (chargement en masse, vidages) et delta, avant et après réouverture.
 // Référence : filtre et tri du modèle logique.
 
-import { readFileSync } from 'node:fs';
-import type { Sqlite3Static } from '@sqlite.org/sqlite-wasm';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
-import { cipherVfs, loadSqlite } from '../../src/delta/sqlite';
 import { Engine, type Doc, type EngineOptions } from '../../src/engine';
 import { encodeValue, matches, valuesAt, type Condition, type Scalar } from '../../src/indexes/fields';
 import { MemoryDir } from '../../src/storage/fs';
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 7 + 1) & 0xff);
-const WASM = new URL('../../vendor/sqlite3mc-2.6.1-simd128/sqlite3.wasm', import.meta.url);
 
-let sqlite3: Sqlite3Static;
-let vfs: string;
-let files = 0;
-const freshFile = () => `/find-test-${files++}.sqlite3`;
-
-beforeAll(async () => {
-  sqlite3 = await loadSqlite(readFileSync(WASM));
-  vfs = cipherVfs(sqlite3, 'unix');
-});
 
 describe('Clés d\'index', () => {
   it("l'ordre des clés est celui des valeurs : types, nombres, chaînes", () => {
@@ -87,7 +74,7 @@ describe('find', () => {
     it(`${key === null ? 'en clair' : 'chiffré'} : égalité, intervalles, tableaux, chemins imbriqués, pagination, retouches, vidages, réouverture`, async () => {
       const rng = createRng('find', key === null ? 'clair' : 'clé');
       const dir = new MemoryDir();
-      const opts: EngineOptions = { key, blockBytes: 256, cacheBytes: 8192, deltaMaxRows: 100, delta: { sqlite3, vfs, filename: freshFile() } };
+      const opts: EngineOptions = { key, blockBytes: 256, cacheBytes: 8192, deltaMaxRows: 100 };
       let db = await Engine.open(dir, opts);
       await db.ensureCollection('fiches');
       await db.ensureIndex('fiches', 'pays'); // déclaré avant le chargement en masse
@@ -145,7 +132,7 @@ describe('find', () => {
   }
 
   it("collection d'arêtes : find sur une extrémité et sur une propriété", async () => {
-    const db = await Engine.open(new MemoryDir(), { delta: { sqlite3, vfs, filename: freshFile() } });
+    const db = await Engine.open(new MemoryDir(), {});
     await db.ensureCollection('liens', { edges: { from: 'source', to: 'cible' } });
     await db.ensureIndex('liens', 'source');
     await db.ensureIndex('liens', 'nature');
@@ -165,7 +152,7 @@ describe('find', () => {
 
   it("index replié (fold) : égalité et ordre sans accents ni majuscules, à travers chargement, delta, compaction et réouverture", async () => {
     const dir = new MemoryDir();
-    const opts: EngineOptions = { key: KEY, bulkChunkDocs: 3, delta: { sqlite3, vfs, filename: freshFile() } };
+    const opts: EngineOptions = { key: KEY, bulkChunkDocs: 3 };
     let db = await Engine.open(dir, opts);
     await db.ensureCollection('personnes');
     await db.ensureIndex('personnes', 'nom', { fold: true });
@@ -208,7 +195,7 @@ describe('find', () => {
 
   it('index conservé à la réouverture (fichiers annexes hors de la purge) ; erreurs', async () => {
     const dir = new MemoryDir();
-    const opts: EngineOptions = { key: KEY, delta: { sqlite3, vfs, filename: freshFile() } };
+    const opts: EngineOptions = { key: KEY };
     let db = await Engine.open(dir, opts);
     const l = await db.bulkLoad('c');
     await l.add([{ id: 'a', v: 1 }, { id: 'b', v: 2 }, { id: 'c', v: 3 }]);

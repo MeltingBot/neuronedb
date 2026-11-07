@@ -1,27 +1,14 @@
 // Compaction : segments de vidage et de chargement réunis en un seul, versions masquées écartées.
 // Référence : le modèle logique (voisins, parcours, get, find), avant et après réouverture.
 
-import { readFileSync } from 'node:fs';
-import type { Sqlite3Static } from '@sqlite.org/sqlite-wasm';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
-import { cipherVfs, loadSqlite } from '../../src/delta/sqlite';
 import { DEFAULT_EDGE_FIELDS, Engine, type Doc, type EngineOptions } from '../../src/engine';
 import { MemoryDir } from '../../src/storage/fs';
 import { FILE_ROLES } from '../../src/storage/segment';
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 17 + 9) & 0xff);
-const WASM = new URL('../../vendor/sqlite3mc-2.6.1-simd128/sqlite3.wasm', import.meta.url);
 
-let sqlite3: Sqlite3Static;
-let vfs: string;
-let files = 0;
-const freshFile = () => `/compact-test-${files++}.sqlite3`;
-
-beforeAll(async () => {
-  sqlite3 = await loadSqlite(readFileSync(WASM));
-  vfs = cipherVfs(sqlite3, 'unix');
-});
 
 type Win = readonly [number, number];
 
@@ -70,7 +57,7 @@ describe('Compaction', () => {
     it(`${key === null ? 'en clair' : 'chiffré'} : masques, boucles, triplets en double, arêtes sans date, réunis en un segment`, async () => {
       const rng = createRng('compact', key === null ? 'clair' : 'clé');
       const dir = new MemoryDir();
-      const opts: EngineOptions = { key, blockBytes: 256, cacheBytes: 8192, deltaMaxRows: 90, maxSegments: 1000, bulkChunkDocs: 400, delta: { sqlite3, vfs, filename: freshFile() } };
+      const opts: EngineOptions = { key, blockBytes: 256, cacheBytes: 8192, deltaMaxRows: 90, maxSegments: 1000, bulkChunkDocs: 400 };
       let db = await Engine.open(dir, opts);
       await db.ensureCollection('c', { edges: DEFAULT_EDGE_FIELDS });
       await db.ensureIndex('c', 'kind');
@@ -116,7 +103,7 @@ describe('Compaction', () => {
       await db.compact('c');
       await expectModel(db, model, nodes);
       // Les fichiers des anciens segments sont supprimés : il ne reste que le segment, son index et les manifestes.
-      expect((await dir.list()).length).toBe(2 + FILE_ROLES.length + 3);
+      expect((await dir.list()).length).toBe(2 + 1 + FILE_ROLES.length + 3); // manifestes, journal, segment, index
       db.close();
     });
   }
@@ -124,7 +111,7 @@ describe('Compaction', () => {
   it('compaction par niveaux : la base reste intacte, les masques passent de fusion en fusion', async () => {
     const rng = createRng('niveaux');
     const dir = new MemoryDir();
-    const opts: EngineOptions = { deltaMaxRows: 20, maxSegments: 3, bulkChunkDocs: 100_000, delta: { sqlite3, vfs, filename: freshFile() } };
+    const opts: EngineOptions = { deltaMaxRows: 20, maxSegments: 3, bulkChunkDocs: 100_000 };
     let db = await Engine.open(dir, opts);
     await db.ensureCollection('c', { edges: DEFAULT_EDGE_FIELDS });
     await db.ensureIndex('c', 'kind');
@@ -166,7 +153,7 @@ describe('Compaction', () => {
 
   it('documents simples ; collection entièrement supprimée', async () => {
     const dir = new MemoryDir();
-    const opts: EngineOptions = { key: KEY, deltaMaxRows: 10, delta: { sqlite3, vfs, filename: freshFile() } };
+    const opts: EngineOptions = { key: KEY, deltaMaxRows: 10 };
     let db = await Engine.open(dir, opts);
     const docs: Doc[] = Array.from({ length: 35 }, (_, i) => ({ id: `d${i}`, v: i, nested: { a: [i, 'x'] } }));
     await db.putMany('s', docs);
@@ -190,7 +177,7 @@ describe('Compaction', () => {
   it('panne pendant la compaction : la base reste dans son état précédent', async () => {
     const rng = createRng('panne');
     const dir = new MemoryDir();
-    const opts: EngineOptions = { key: KEY, blockBytes: 256, deltaMaxRows: 50, maxSegments: 1000, delta: { sqlite3, vfs, filename: freshFile() } };
+    const opts: EngineOptions = { key: KEY, blockBytes: 256, deltaMaxRows: 50, maxSegments: 1000 };
     let db = await Engine.open(dir, opts);
     await db.ensureCollection('c', { edges: DEFAULT_EDGE_FIELDS });
     await db.ensureIndex('c', 'kind');
