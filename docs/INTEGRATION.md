@@ -44,7 +44,7 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   `deltaMaxRows` (50 000 : lignes du journal avant un vidage automatique), `upgrade` (§9).
 - **Une base par quoi ?** C'est à l'hôte de choisir, mais le verrou est par base (§4) : avec une seule
   base pour tous les dossiers, un second onglet ne pourrait ouvrir aucun dossier. Une base par dossier
-  laisse deux dossiers dans deux onglets. Dans ce cas, voir le manque du §12 (suppression d'une base).
+  laisse deux dossiers dans deux onglets ; supprimer le dossier supprime alors sa base (§12).
 
 ## 4. Un seul onglet par base
 
@@ -225,10 +225,16 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
   `writeMany`) des documents exportés.
 - **Copie brute** : `NeuroneDB.copy` (§10), pour garder une base telle quelle, chiffrée comprise.
 
-**Ce qui manque pour l'intégration** (à ajouter côté NeuroneDB si ZN en a besoin) :
-- **supprimer une base** (`NeuroneDB.delete(nom)`, par exemple à la suppression d'un dossier) : n'existe
-  pas ;
-- **lister les bases** existantes : n'existe pas ;
+- **Lister les bases** : `await NeuroneDB.list()` rend `[{ name, bytes }]` (les répertoires qui ont un
+  manifeste ; `bytes` est null si la taille n'est pas lisible).
+- **Supprimer une base** : `await NeuroneDB.delete(nom)` (irréversible ; base fermée partout, sinon
+  `BUSY` ; `false` si elle n'existait pas). Le manifeste part en premier : une suppression interrompue
+  ne laisse jamais une base qui semblerait valide, et la tentative suivante reprend les restes.
+- **Effacement physique** : supprimer des fichiers dans OPFS ne les efface pas du disque, et les
+  réécrire ne le garantirait pas non plus (SSD, stockage interne du navigateur). Pour des données
+  d'enquête, seule une base chiffrée (`key`) rend illisible ce qui resterait sur le disque.
+
+**Ce qui manque encore** (P2 et P3, DESIGN, phases) :
 - plusieurs conditions dans `find`, curseur et ordre dans `inBox`, polygone et distance géodésique,
   pertinence de `search`, vecteurs : P2 et P3 (DESIGN, phases).
 
@@ -254,7 +260,8 @@ dans un navigateur, Safari.
 
 1. Chargement par `import()` dynamique, derrière l'interface de stockage de ZN ; Dexie reste disponible
    pendant la transition.
-2. Choix d'une base par dossier (ou autre), et ce que cela implique pour `BUSY` et la suppression (§3, §12).
+2. Choix d'une base par dossier (ou autre), et ce que cela implique pour `BUSY` ; suppression d'un
+   dossier par `NeuroneDB.delete` (§3, §12).
 3. DEK de ZN passée à `open({ key })` ; sans chiffrement dans ZN, pas de clé.
 4. `BUSY` → mode collaboratif.
 5. Écritures groupées par vidage de Y.js, en `writeMany` quand elles doivent être atomiques

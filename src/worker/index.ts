@@ -7,9 +7,9 @@ import { NeuroneDBError, toShape } from '../errors';
 import type { LiveEvent, Reply, Request } from '../protocol';
 import { copyBase } from '../storage/copy';
 import { OpfsDir } from '../storage/fs';
+import { isBaseName } from '../shared';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
-const NAME = /^[A-Za-z0-9._-]{1,128}$/;
 
 let engine: Engine | null = null;
 /** Abonnements : id choisi par le client → id du moteur. */
@@ -29,7 +29,7 @@ function loader(id: number): BulkLoader {
 }
 
 function checkName(name: unknown): asserts name is string {
-  if (typeof name !== 'string' || !NAME.test(name) || name === '.' || name === '..') throw new NeuroneDBError('INVALID', `Nom de base invalide : ${String(name)}`);
+  if (!isBaseName(name)) throw new NeuroneDBError('INVALID', `Nom de base invalide : ${String(name)}`);
 }
 
 async function handle(req: Request): Promise<unknown> {

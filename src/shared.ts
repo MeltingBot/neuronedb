@@ -5,6 +5,11 @@ import type { EdgeFields } from './engine';
 
 export const DEFAULT_EDGE_FIELDS: EdgeFields = { from: 'from', to: 'to', at: 'at' };
 
+/** Nom de base valide : 1 à 128 caractères parmi [A-Za-z0-9._-], ni « . » ni « .. » (un répertoire OPFS). */
+export function isBaseName(name: unknown): name is string {
+  return typeof name === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(name) && name !== '.' && name !== '..';
+}
+
 /** Plus grand écart à 1970 d'une date de JavaScript, en ms (± 100 000 000 jours). */
 export const MAX_DATE = 8.64e15;
 

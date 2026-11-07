@@ -4,7 +4,7 @@
 import type { CollectionInfo, Doc, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
 import type { Condition } from '../indexes/fields';
 import type { Rect } from '../storage/points';
-import { unpackAdjacent, type PackedAdjacent } from '../shared';
+import { isBaseName, unpackAdjacent, type PackedAdjacent } from '../shared';
 import { fromShape, NeuroneDBError } from '../errors';
 import type { LiveEvent, Reply, Request } from '../protocol';
 
@@ -172,6 +172,82 @@ export class NeuroneDB {
       worker?.terminate();
       unlockTo?.();
       unlockFrom();
+    }
+  }
+
+  /**
+   * Bases présentes dans le stockage de l'origine (répertoires qui ont un manifeste), avec leur taille
+   * en octets (null si elle n'est pas lisible, par exemple pendant qu'un autre onglet écrit).
+   */
+  static async list(): Promise<{ name: string; bytes: number | null }[]> {
+    const root = await NeuroneDB.root(false);
+    if (root === null) return [];
+    const out: { name: string; bytes: number | null }[] = [];
+    for await (const [name, h] of root as unknown as AsyncIterable<[string, FileSystemHandle]>) {
+      if (h.kind !== 'directory' || !isBaseName(name)) continue;
+      let manifest = false;
+      let bytes: number | null = 0;
+      for await (const [fname, fh] of h as unknown as AsyncIterable<[string, FileSystemHandle]>) {
+        if (fh.kind !== 'file') continue;
+        if (fname === 'manifest-0' || fname === 'manifest-1') manifest = true;
+        try {
+          if (bytes !== null) bytes += (await (fh as FileSystemFileHandle).getFile()).size;
+        } catch {
+          bytes = null;
+        }
+      }
+      if (manifest) out.push({ name, bytes });
+    }
+    return out.sort((a, b) => (a.name < b.name ? -1 : 1));
+  }
+
+  /**
+   * Supprime une base et tous ses fichiers (irréversible). La base doit être fermée partout (sinon
+   * BUSY). Le manifeste part en premier : une suppression interrompue ne laisse jamais une base qui
+   * semblerait valide (les restes sont repris par la tentative suivante). Rend false si la base
+   * n'existait pas. Les octets ne sont pas effacés physiquement du disque : seule une base chiffrée
+   * (`key`) les rend illisibles.
+   */
+  static async delete(name: string): Promise<boolean> {
+    if (!isBaseName(name)) throw new NeuroneDBError('INVALID', `Nom de base invalide : ${String(name)}`);
+    const unlock = await NeuroneDB.lockTab(name);
+    try {
+      const root = await NeuroneDB.root(false);
+      if (root === null) return false;
+      let dir: FileSystemDirectoryHandle;
+      try {
+        dir = await root.getDirectoryHandle(name);
+      } catch {
+        return false;
+      }
+      const names: string[] = [];
+      for await (const [fname] of dir as unknown as AsyncIterable<[string, FileSystemHandle]>) names.push(fname);
+      const busy = (err: unknown) =>
+        (err as Error | null)?.name === 'NoModificationAllowedError' || (err as Error | null)?.name === 'InvalidModificationError'
+          ? new NeuroneDBError('BUSY', `Base ${name} encore ouverte (fichiers pris)`)
+          : err;
+      // Manifeste d'abord, puis le reste, puis le répertoire.
+      for (const f of [...names.filter((n) => n.startsWith('manifest-')), ...names.filter((n) => !n.startsWith('manifest-'))]) {
+        await dir.removeEntry(f, { recursive: true }).catch((err: unknown) => {
+          if ((err as Error | null)?.name !== 'NotFoundError') throw busy(err);
+        });
+      }
+      await root.removeEntry(name, { recursive: true }).catch((err: unknown) => {
+        if ((err as Error | null)?.name !== 'NotFoundError') throw busy(err);
+      });
+      return true;
+    } finally {
+      unlock();
+    }
+  }
+
+  /** Répertoire OPFS des bases (`neuronedb/`), ou null s'il n'existe pas et `create` est faux. */
+  private static async root(create: boolean): Promise<FileSystemDirectoryHandle | null> {
+    const top = await navigator.storage.getDirectory();
+    try {
+      return await top.getDirectoryHandle('neuronedb', { create });
+    } catch {
+      return null;
     }
   }
 

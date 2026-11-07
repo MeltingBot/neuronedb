@@ -101,6 +101,27 @@ try {
     code = e.code;
   }
   check(code === 'INVALID', `copie sur une base existante : ${code}`);
+  // Lister et supprimer des bases.
+  let names = (await NeuroneDB.list()).map((b) => b.name);
+  check(names.includes(name) && names.includes(`${name}-copie`), `list : ${JSON.stringify(names)}`);
+  check((await NeuroneDB.list()).find((b) => b.name === name).bytes > 0, 'list : taille');
+  db = await NeuroneDB.open({ name, key });
+  code = 'acceptée';
+  try {
+    await NeuroneDB.delete(name); // base ouverte
+  } catch (e) {
+    code = e.code;
+  }
+  check(code === 'BUSY', `suppression d'une base ouverte : ${code}`);
+  await db.close();
+  check((await NeuroneDB.delete(name)) === true, 'suppression');
+  names = (await NeuroneDB.list()).map((b) => b.name);
+  check(!names.includes(name) && names.includes(`${name}-copie`), `après suppression : ${JSON.stringify(names)}`);
+  check((await NeuroneDB.delete(name)) === false, 'seconde suppression');
+  db = await NeuroneDB.open({ name: `${name}-copie`, key });
+  await verify();
+  await db.close();
+  check((await NeuroneDB.delete(`${name}-copie`)) === true, 'suppression de la copie');
   window.__result = { ok: true };
 } catch (e) {
   window.__result = { ok: false, message: String(e), stack: e.stack };
