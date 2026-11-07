@@ -25,6 +25,7 @@ const req: BenchRequest = {
   size: params.get('size') ?? 'small',
   runs: Number(params.get('runs') ?? 20),
   budgetMs: Number(params.get('budget') ?? 120_000),
+  cacheMiB: params.get('cache') === null ? null : Number(params.get('cache')),
 };
 const out = document.getElementById('log')!;
 const print = (text: string) => {
@@ -32,7 +33,7 @@ const print = (text: string) => {
   console.log(`[bench] ${text}`);
 };
 
-print(`banc ${req.engine}, jeu ${req.size}, ${req.runs} cas par requête`);
+print(`banc ${req.engine}${req.cacheMiB === null ? '' : ` (cache ${req.cacheMiB} Mio)`}, jeu ${req.size}, ${req.runs} cas par requête`);
 const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
 worker.onmessage = (ev: MessageEvent<WorkerMessage>) => {
   const m = ev.data;

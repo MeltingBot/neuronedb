@@ -23,6 +23,8 @@ export class BudgetExceeded extends Error {
 
 /** Échéance du cas en cours, vérifiée entre deux paquets du front (même règle pour tous les moteurs). */
 let deadline = Infinity;
+/** Compteurs du moteur par cas (cache paginé), relevés puis remis à zéro autour de chaque cas. */
+let probe: (() => Record<string, number> | null) | null = null;
 
 export class CapExceeded extends Error {
   constructor(size: number) {
@@ -46,6 +48,8 @@ export interface Measure {
   error?: string;
   /** `noyau` : parcours natif du moteur (GraphKernel) ; absent : algorithme commun. */
   variant?: 'noyau';
+  /** Compteurs du moteur pour chaque cas chronométré (moteurs paginés : blocs lus, déchiffrement…). */
+  stats?: Record<string, number>[];
 }
 
 // ---------- algorithmes partagés ----------
@@ -220,10 +224,13 @@ export async function measure<T>(
   deadline = started + budgetMs;
   try {
     await cases[0]!.run(); // chauffe, non chronométrée
+    probe?.();
     for (const c of cases) {
       const t0 = performance.now();
       const result = await c.run();
       m.ms.push(performance.now() - t0);
+      const st = probe?.() ?? null;
+      if (st !== null) (m.stats ??= []).push(st);
       const s = summarize(result);
       m.counts.push(s.count);
       m.hashes.push(s.hash);
@@ -398,6 +405,16 @@ export async function runGraphQueries(e: GraphEngine, p: Params, n: number, budg
 }
 
 export async function runQueries(e: QueryEngine, p: Params, n: number, budgetMs: number, log: (s: string) => void): Promise<Measure[]> {
+  const take = (e as { takeStats?: () => Record<string, number> | null }).takeStats;
+  probe = take === undefined ? null : () => take.call(e);
+  try {
+    return await runQueries_(e, p, n, budgetMs, log);
+  } finally {
+    probe = null;
+  }
+}
+
+async function runQueries_(e: QueryEngine, p: Params, n: number, budgetMs: number, log: (s: string) => void): Promise<Measure[]> {
   const rng = createRng(p.gt.network.relay, 'bench-params');
   const cases = drawGraphCases(p, n, rng);
   const randomPersons = (k: number) => Array.from({ length: k }, () => pick(rng, p.persons));

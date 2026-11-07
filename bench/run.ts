@@ -20,6 +20,11 @@ const { values } = parseArgs({
     // Rejoue requêtes et opérations sur les bases déjà importées ; garde les mesures d'import existantes.
     reuse: { type: 'boolean', default: false },
     label: { type: 'string', default: '' },
+    // Moteurs « *-paged » : budgets du cache en Mio (ex. 16,64,256). La base est importée au premier
+    // budget, puis réutilisée pour les suivants.
+    cache: { type: 'string', default: '' },
+    // Supprime le profil du navigateur (et donc la base) une fois le moteur mesuré.
+    cleanup: { type: 'boolean', default: false },
   },
 });
 if (!/^[a-z0-9-]*$/.test(values.label)) throw new Error(`Libellé invalide (a-z, 0-9, -) : ${values.label}`);
@@ -51,17 +56,25 @@ try {
     await probe.close();
 
     const byEngine = new Map<string, BenchResult>();
-    for (const engine of values.engines.split(',')) {
+    const caches = values.cache === '' ? [null] : values.cache.split(',').map(Number);
+    // Les budgets ne s'appliquent qu'aux moteurs paginés ; les autres tournent une fois.
+    const plan = values.engines.split(',').flatMap((e) => {
+      const list = e.endsWith('-paged') ? caches : [null];
+      return list.map((c, i) => [e, c, i, list.length] as const);
+    });
+    for (const [engine, cache, ci, ncache] of plan) {
       // Profil persistant et neuf : OPFS et IndexedDB sur disque, comme pour un utilisateur.
       const profile = join(profilesDir, `${browserName}-${engine}`);
-      if (!values.reuse) await rm(profile, { recursive: true, force: true });
+      const reuse = values.reuse || ci > 0;
+      const tag = cache === null ? engine : `${engine}-c${cache}`;
+      if (!reuse) await rm(profile, { recursive: true, force: true });
       const ctx = await type.launchPersistentContext(profile, { headless: true });
       const page = await ctx.newPage();
       page.on('console', (m) => {
         if (m.text().startsWith('[bench]')) process.stdout.write(`${browserName} ${m.text()}\n`);
       });
       page.on('pageerror', (err) => process.stderr.write(`${browserName} erreur de page : ${err.message}\n`));
-      const url = `http://localhost:5179/bench/index.html?engine=${engine}&size=${values.size}&runs=${values.runs}&budget=${Number(values.budget) * 1000}${values.reuse ? '&reuse=1' : ''}`;
+      const url = `http://localhost:5179/bench/index.html?engine=${engine}&size=${values.size}&runs=${values.runs}&budget=${Number(values.budget) * 1000}${reuse ? '&reuse=1' : ''}${cache === null ? '' : `&cache=${cache}`}`;
       let outcome: NonNullable<Window['__benchResult']>;
       try {
         await page.goto(url);
@@ -73,22 +86,25 @@ try {
       }
       await ctx.close().catch(() => {});
       if (!outcome.ok) {
-        const file = join(resultsDir, `${date}-${values.size}-${engine}-${browserName}${suffix}-echec.json`);
+        const file = join(resultsDir, `${date}-${values.size}-${tag}-${browserName}${suffix}-echec.json`);
         await writeFile(file, JSON.stringify({ date, browser: { name: browserName, version: browserVersion }, machine, engine, ...outcome }, null, 2) + '\n');
-        process.stdout.write(`échec : ${engine} sur ${browserName} : ${outcome.message}\n`);
+        process.stdout.write(`échec : ${tag} sur ${browserName} : ${outcome.message}\n`);
+        if (values.cleanup && ci === ncache - 1) await rm(profile, { recursive: true, force: true });
         continue;
       }
 
-      byEngine.set(engine, outcome.result);
-      const file = join(resultsDir, `${date}-${values.size}-${engine}-${browserName}${suffix}.json`);
-      let record: Record<string, unknown> = { date, browser: { name: browserName, version: browserVersion }, machine, ...outcome.result };
-      if (values.reuse) {
+      byEngine.set(tag, outcome.result);
+      const fileOf = (t: string) => join(resultsDir, `${date}-${values.size}-${t}-${browserName}${suffix}.json`);
+      const file = fileOf(tag);
+      let record: Record<string, unknown> = { date, browser: { name: browserName, version: browserVersion }, machine, cacheMiB: cache, ...outcome.result };
+      if (reuse) {
         // Les mesures d'import viennent du passage qui a créé la base ; seules requêtes et opérations sont remplacées.
-        const previous = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
-        record = { ...previous, queries: outcome.result.queries, ops: outcome.result.ops, queriesReplayedOn: date, queriesBrowserVersion: browserVersion };
+        const previous = JSON.parse(await readFile(values.reuse ? file : fileOf(`${engine}-c${caches[0]}`), 'utf8')) as Record<string, unknown>;
+        record = { ...previous, cacheMiB: cache, engine: outcome.result.engine, queries: outcome.result.queries, ops: outcome.result.ops, queriesReplayedOn: date, queriesBrowserVersion: browserVersion };
       }
       await writeFile(file, JSON.stringify(record, null, 2) + '\n');
       process.stdout.write(`résultats : ${file}\n`);
+      if (values.cleanup && ci === ncache - 1) await rm(profile, { recursive: true, force: true });
     }
 
     if (byEngine.size > 1 || [...byEngine.values()].some((r) => r.queries.some((q) => q.variant !== undefined))) {

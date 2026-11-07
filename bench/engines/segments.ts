@@ -42,11 +42,11 @@ import { CsrGraph, csrKernel } from './csrGraph';
 import { tokenize, WrongKeyError, type Box, type EngineInfo, type GraphKernel, type Histogram, type Kind, type PositionRow, type QueryEngine, type RecordOf, type Window } from './types';
 
 const DIR = 'segments-bench';
-const FORMAT_VERSION = 2;
+export const FORMAT_VERSION = 2;
 
-type IdMeta = { kind: 'implicit'; prefix: string; width: number; length: number } | { kind: 'strings'; length: number };
+export type IdMeta = { kind: 'implicit'; prefix: string; width: number; length: number } | { kind: 'strings'; length: number };
 
-interface Meta {
+export interface Meta {
   formatVersion: typeof FORMAT_VERSION;
   n: number;
   counts: Record<Kind, number>;
@@ -61,7 +61,7 @@ interface Meta {
 
 // ---------- OPFS ----------
 
-async function benchDir(create: boolean): Promise<FileSystemDirectoryHandle> {
+export async function benchDir(create: boolean): Promise<FileSystemDirectoryHandle> {
   const root = await navigator.storage.getDirectory();
   return root.getDirectoryHandle(DIR, { create });
 }
@@ -94,7 +94,7 @@ async function readRaw(dir: FileSystemDirectoryHandle, name: string): Promise<Ui
 const bytesOf = (v: ArrayBufferView) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
 
 /** Fichiers du segment, scellés par blocs quand un chiffre est fourni. L'id d'un fichier est son nom. */
-class FileStore {
+export class FileStore {
   constructor(
     readonly dir: FileSystemDirectoryHandle,
     private readonly cipher: BlockCipher | null,
@@ -174,12 +174,14 @@ export interface SegmentsOptions {
   cipher: SegmentsCipher;
   /** Clé brute de 32 octets, obligatoire avec un chiffre. */
   key?: Uint8Array;
+  /** Mode paginé (segmentsPaged.ts) : budget du cache de blocs en clair, en octets. */
+  cacheBytes?: number;
 }
 
 /** Module WASM du chiffre XChaCha20-Poly1305 (rust/neuronedb-crypto, npm run build:crypto). */
 const XCHACHA_WASM = new URL('../../rust/neuronedb-crypto/neuronedb_crypto.wasm', import.meta.url);
 
-async function makeCipher(kind: SegmentsCipher, key: Uint8Array | undefined): Promise<BlockCipher | null> {
+export async function makeCipher(kind: SegmentsCipher, key: Uint8Array | undefined): Promise<BlockCipher | null> {
   if (kind === 'none') return null;
   if (key === undefined) throw new Error('Clé requise pour un segment chiffré');
   if (kind === 'aes-gcm') return aesGcm(key);
@@ -189,7 +191,7 @@ async function makeCipher(kind: SegmentsCipher, key: Uint8Array | undefined): Pr
 }
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+export const decoder = new TextDecoder();
 const json = (x: unknown) => encoder.encode(JSON.stringify(x));
 
 // ---------- import ----------
@@ -286,31 +288,35 @@ interface Loaded {
   loadedBytes: number;
 }
 
+export type SegmentsName = 'segments' | 'segments-aes' | 'segments-xchacha' | 'segments-paged' | 'segments-aes-paged' | 'segments-xchacha-paged';
+
 export class SegmentsEngine implements QueryEngine {
-  readonly name: 'segments' | 'segments-aes' | 'segments-xchacha';
+  readonly name: SegmentsName;
   readonly kinds = ['calls', 'positions', 'messages'] as const;
-  readonly kernel: GraphKernel;
+  /** Absent en mode paginé : le noyau lirait des tableaux creux sans les rendre présents. */
+  readonly kernel?: GraphKernel;
 
   private staging: Staging | null = new Staging();
-  private seg: Loaded | null = null;
+  protected seg: Loaded | null = null;
   private store: FileStore | null = null;
   /** Colonnes d'appels, lues à la demande à partir de la première lecture par id. */
   private reader: RandomReader | null = null;
-  private cipher: BlockCipher | null = null;
-  private readonly opts: SegmentsOptions;
+  protected cipher: BlockCipher | null = null;
+  protected readonly opts: SegmentsOptions;
   readonly verifyWrongKey?: () => Promise<void>;
   private callIdColumn: IdColumn | null = null;
   private callEnums: { cells: string[]; imeis: string[] } | null = null;
-  private stamp = new Int32Array(0);
-  private stampValue = 0;
-  private rowStamp = new Int32Array(0);
-  private rowStampValue = 0;
-  private notes: Record<string, unknown> = {};
+  protected stamp = new Int32Array(0);
+  protected stampValue = 0;
+  protected rowStamp = new Int32Array(0);
+  protected rowStampValue = 0;
+  protected notes: Record<string, unknown> = {};
 
   constructor(opts: SegmentsOptions = { cipher: 'none' }) {
     this.opts = opts;
-    this.name = opts.cipher === 'none' ? 'segments' : opts.cipher === 'aes-gcm' ? 'segments-aes' : 'segments-xchacha';
-    this.kernel = csrKernel(() => this.open_().view);
+    const base = opts.cipher === 'none' ? 'segments' : opts.cipher === 'aes-gcm' ? 'segments-aes' : 'segments-xchacha';
+    this.name = opts.cacheBytes === undefined ? base : `${base}-paged`;
+    if (opts.cacheBytes === undefined) this.kernel = csrKernel(() => this.open_().view);
     if (opts.cipher !== 'none') this.verifyWrongKey = () => this.checkWrongKey();
   }
 

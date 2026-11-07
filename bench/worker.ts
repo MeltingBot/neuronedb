@@ -5,7 +5,8 @@ import { DAY_MS, DAYS, PERIOD_START } from '../generator/presets';
 import { createRng, pick } from '../generator/rng';
 import type { CallRecord, GroundTruth, IdentifierRecord, Manifest } from '../generator/types';
 import { DexieEngine } from './engines/dexie';
-import { SegmentsEngine } from './engines/segments';
+import { SegmentsEngine, type SegmentsCipher } from './engines/segments';
+import { PagedSegmentsEngine } from './engines/segmentsPaged';
 import { SqliteEngine, TUNED_CACHE_KIB } from './engines/sqlite';
 import { isMutableEngine, isQueryEngine, type Engine, type GraphEngine, type Kind, type QueryEngine } from './engines/types';
 import { fetchJson, ndjsonBatches } from './ndjson';
@@ -19,6 +20,8 @@ export interface BenchRequest {
   budgetMs: number;
   /** Rejoue requêtes et opérations sur la base déjà importée, sans la recréer. */
   reuse: boolean;
+  /** Moteurs « *-paged » : budget du cache de blocs en clair, en Mio. */
+  cacheMiB: number | null;
 }
 
 export interface OpMeasure {
@@ -92,7 +95,7 @@ async function run(req: BenchRequest): Promise<BenchResult> {
   const identifiers: IdentifierRecord[] = [];
   for (const f of manifest.files.identifiers) for await (const b of ndjsonBatches<IdentifierRecord>(`${base}/${f}`, BATCH)) identifiers.push(...b);
 
-  const engine = createEngine(req.engine);
+  const engine = createEngine(req.engine, req.cacheMiB);
   const readable = isQueryEngine(engine);
   const mutable = isMutableEngine(engine);
   const initMs = await timed(() => engine.init());
@@ -178,8 +181,18 @@ async function run(req: BenchRequest): Promise<BenchResult> {
 /** Clé de banc (données simulées uniquement). Jamais dérivée ni réutilisée hors des bancs. */
 const BENCH_KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 37 + 11) & 0xff);
 
-function createEngine(name: BenchRequest['engine']): GraphEngine {
+function createEngine(name: BenchRequest['engine'], cacheMiB: number | null): GraphEngine {
+  const paged = (cipher: SegmentsCipher) => {
+    if (cacheMiB === null) throw new Error(`${name} : budget de cache requis (paramètre cache, en Mio)`);
+    return new PagedSegmentsEngine({ cipher, key: cipher === 'none' ? undefined : BENCH_KEY, cacheBytes: cacheMiB * 2 ** 20 });
+  };
   switch (name) {
+    case 'segments-paged':
+      return paged('none');
+    case 'segments-aes-paged':
+      return paged('aes-gcm');
+    case 'segments-xchacha-paged':
+      return paged('xchacha20-poly1305');
     case 'dexie':
       return new DexieEngine();
     case 'segments':

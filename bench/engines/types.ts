@@ -51,6 +51,10 @@ export const ENGINE_NAMES = [
   'segments',
   'segments-aes',
   'segments-xchacha',
+  // Mode paginé : cache borné de blocs en clair (budget par --cache, BIGDATA.md §9.5).
+  'segments-paged',
+  'segments-aes-paged',
+  'segments-xchacha-paged',
 ] as const;
 export type EngineName = (typeof ENGINE_NAMES)[number];
 

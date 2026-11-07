@@ -373,6 +373,7 @@ Avant tout code de production, des bancs dans `bench/`, sur le jeu de données e
 - Option B : un écart net sur Q2 sur l'année, sur la taille et sur l'import, avec un surcoût de chiffrement inférieur à 30 %. Sinon, on revient à l'option A.
 - Couche découverte : Q9 à Q11 trouvés. Sinon, elle reste en recherche, sans bloquer la couche exacte.
 - Delta : D1 si les tests de crash passent et que son module WASM reste acceptable ; sinon D2.
+- *Décision (2026-11-07)* : le critère de l'option B reste le surcoût de chiffrement relatif inférieur à 30 %. **À défaut, on juge en absolu** : l'option B chiffrée contre l'option A′ chiffrée, au même budget de mémoire. Application au §9.5.
 - Statistiques et motifs : Q12 à Q14 retrouvés, avec un surcoût d'import modéré (seuil à fixer).
 
 ### 9.1 Banc 1 : premiers résultats (2026-11-07, Chromium 156 et Firefox 157)
@@ -538,7 +539,7 @@ Sous Chromium, le gain est de 10 à 20 %. Sous Firefox, il va de 28 à 44 % par 
 - **Les deux moteurs ne paient pas le chiffrement au même endroit**, et le critère « surcoût inférieur à 30 % » ne se lit pas de la même façon des deux côtés :
   - SQLite3MC déchiffre chaque page lue sur disque, à chaque requête. Les requêtes qui lisent beaucoup de pages (Q2 et Q3 par l'algorithme commun, Q7, Q8) **dépassent les 30 %** : de +32 à +210 %, plus sous Chromium que sous Firefox. Celles qui en lisent peu (Q4 à Q6) et les parcours du noyau en mémoire ne bougent pas.
   - Segments déchiffre une fois, à l'ouverture, tout ce qu'il charge (202 Mo), puis travaille sur des données en clair en mémoire. **Ses requêtes ne bougent pas** (écarts dans le bruit, sur des durées de 0,3 à 45 ms). Le coût se reporte sur l'ouverture : ×2 à ×4 en relatif, soit 0,3 à 1,1 s en absolu, contre 10 à 16 s pour sqlite3mc, qui reconstruit son graphe à chaque ouverture.
-- **Ce n'est pas le modèle de mémoire du §6.** Le §6 prévoit que les blocs déchiffrés ne vivent que dans un cache borné. Ici, segments garde en clair, pendant toute la session, environ 202 Mo de tableaux typés (graphe, colonnes des positions, index et colonnes des messages), plus 32 blocs de 256 Kio au plus pour les lectures par id. SQLite3MC, lui, ne garde en clair que son cache de pages (64 Mo ici) et le graphe reconstruit (102 Mo). Un segments à cache borné paierait du déchiffrement pendant les requêtes : **ce coût n'est pas mesuré.**
+- **Ce n'est pas le modèle de mémoire du §6.** Le §6 prévoit que les blocs déchiffrés ne vivent que dans un cache borné. Ici, segments garde en clair, pendant toute la session, environ 202 Mo de tableaux typés (graphe, colonnes des positions, index et colonnes des messages), plus 32 blocs de 256 Kio au plus pour les lectures par id. SQLite3MC, lui, ne garde en clair que son cache de pages (64 Mo ici) et le graphe reconstruit (102 Mo). Un segments à cache borné paie du déchiffrement pendant les requêtes : mesuré au §9.5.
 - **Import** : sous le seuil pour SQLite3MC (+7 et +22 %) et pour segments XChaCha (+19 et +23 %). Le +53 % de segments AES sous Chromium vient de l'écriture OPFS (9,2 s contre 1,0 s en clair et 3,5 s en XChaCha) et non du chiffre : sceller 362 Mo à 1,2 Go/s prend environ 0,3 s. Cette écriture varie déjà fortement sous Chromium d'un passage à l'autre (§9.1 et §9.2).
 - **Ouverture de SQLite3MC** : non concluante. La mesure est dominée par la reconstruction du graphe (10 à 16 s), dont la variation d'un passage à l'autre dépasse l'écart dû au chiffrement. Sous Chromium, la variante chiffrée s'ouvre même plus vite que la variante en clair.
 - **AES-GCM contre XChaCha** : sur segments, la différence ne se voit qu'à l'ouverture sous Chromium (0,33–0,45 contre 0,63–0,72 s). Sous Firefox, les deux sont proches et dispersées (0,49 à 1,14 s), peut-être à cause des allers-retours asynchrones de WebCrypto (un par bloc, environ 800 blocs à l'ouverture) : non vérifié. Le §6 garde XChaCha pour ses nonces de 192 bits et son exécution synchrone. Le banc ne montre pas AES-GCM « nettement plus rapide » de bout en bout, sauf à l'ouverture sous Chromium.
@@ -557,7 +558,7 @@ Sous Chromium, le gain est de 10 à 20 %. Sous Firefox, il va de 28 à 44 % par 
 
 **Reste à faire pour trancher entre A′ et B**
 1. ~~Delta (banc 6), avec ses tests de crash~~ : fait pour D1 au §9.4.
-2. Segments avec un cache borné de blocs déchiffrés (modèle du §6), pour mesurer le coût du chiffrement pendant les requêtes, et non plus seulement à l'ouverture.
+2. ~~Segments avec un cache borné de blocs déchiffrés (modèle du §6)~~ : mesuré au §9.5.
 3. Hiérarchie de clés et noms de fichiers opaques (§6).
 4. A/B entre TypeScript et Rust sur le noyau (banc 2) : il n'est utile que si un cas reste lent, ce qui n'est le cas d'aucune requête aujourd'hui. Un cœur ChaCha20 vectorisé à la main ne se justifie que si le déchiffrement devient le point dur avec le cache borné (point 2).
 
@@ -623,6 +624,92 @@ Une longue transaction retouche 3 000 documents déjà validés (leurs anciennes
 - Un seul client par base : le pool SAH prend tous ses fichiers en exclusivité. L'ouverture de la même base par deux Workers (ZN et un plugin, par exemple) n'est pas traitée ici.
 - Non testés non plus : la corruption (bit modifié dans une page, page déplacée) et `PRAGMA rekey`.
 - Une seule machine, et des passages de 3 mesures : les écarts de moins de 20 % entre navigateurs ne sont pas significatifs.
+
+### 9.5 Banc 1, quatrième étape : segments avec un cache borné de blocs déchiffrés (2026-11-07, Chromium 156 et Firefox 157)
+
+**Verdict**
+- **Le chiffrement coûte peu tant que les blocs dont une requête a besoin tiennent dans le cache.** C'est le cas des requêtes spatiales à partir de 64 Mio, et de presque toutes les requêtes à 256 Mio.
+- **Dès que ces blocs ne tiennent plus dans le cache, le chiffrement coûte beaucoup.** Chaque cas redéchiffre ce dont il a besoin, et le déchiffrement prend alors 24 à 81 % du temps avec AES-GCM, 59 à 88 % avec XChaCha20 (Q7 excepté : ses blocs tiennent dans le cache). Le surcoût par rapport à la même pagination sans chiffre dépasse alors largement le seuil de 30 % : × 2 à × 16. Plus le cache est petit, plus de requêtes sont dans ce cas.
+- **En temps absolu, segments paginé et chiffré reste bien plus rapide que SQLite3MC chiffré** sur les requêtes lourdes. Avec un budget de 64 Mio, proche des 64 Mo de cache de pages de SQLite3MC, et au p95 sous Chromium :
+
+| Requête | SQLite3MC avec clé (§9.3, algorithme commun, cache de pages de 64 Mo) | Segments AES, 64 Mio | Segments XChaCha, 64 Mio |
+|---|---|---|---|
+| Q2 sur l'année | 246 ms | 13 ms | 27 ms |
+| Q3 | 7 241 ms | 390 ms | 1 258 ms |
+| Q2 depuis un numéro de service | 3 192 ms | 610 ms | 1 105 ms |
+| Q8, rectangle de 2 km | 294 ms | 138 ms | 96 ms |
+
+  Ces deux colonnes viennent de deux passages différents. Dans le passage du §9.5, la référence `segments` en mémoire est **1,2 à 5 fois plus lente** que dans celui du §9.3, sur la même machine et avec les mêmes navigateurs (par exemple Q4 : 1,2 → 6,0 ms ; Q3 : 19 → 39 ms ; Q8 : 6,7 → 14,6 ms au p95 sous Chromium). La cause n'est pas identifiée : charge ou fréquence de la machine, non mesurées. L'écart joue contre segments : la comparaison absolue est donc prudente. La variante « noyau » de SQLite3MC (Q2 et Q3 en quelques ms) n'entre pas dans ce tableau : elle garde 102 Mo de graphe en clair en mémoire, comme `segments` tout en mémoire.
+  Sur les petites requêtes, c'est l'inverse : SQLite3MC avec clé répond en 0,4 à 10 ms (Q1, Q2 à 2 sauts sur 30 jours, Q4, Q5, Q6, Q8 limité à 1 000 résultats), et segments AES à 64 Mio en 0,6 à 91 ms, soit 1,4 à 110 fois plus lentement. C'est surtout le coût CPU de la pagination (voir **Lecture**), puis la taille des blocs.
+- **Le critère du §9 (« surcoût de chiffrement inférieur à 30 % ») ne départage plus A′ et B.** Il est relatif au même moteur sans clé. Sous cache borné, ni SQLite3MC (+32 à +210 %, §9.3) ni segments ne le tiennent sur les requêtes lourdes. Appliqué à la lettre (« sinon, on revient à l'option A »), il renverrait à A′, qui échoue au même test et perd en temps absolu sur toutes les requêtes lourdes.
+- **Décision (2026-11-07) : on garde le critère relatif de 30 % ; à défaut, on juge en absolu**, l'option B chiffrée contre A′ chiffrée, au même budget de mémoire. Sur la requête que vise le critère, Q2 sur l'année (p95, même budget, sans chiffre → avec chiffre) :
+
+  | Budget | Chromium, AES | Chromium, XChaCha | Firefox, AES | Firefox, XChaCha |
+  |---|---|---|---|---|
+  | 16 Mio | 5,8 → 20 ms (× 3,4) | 5,8 → 24 ms (× 4,1) | 9 → 19 ms (× 2,1) | 9 → 30 ms (× 3,3) |
+  | 64 Mio | 4,3 → 13 ms (× 3,0) | 4,3 → 27 ms (× 6,3) | 6 → 10 ms (+67 %) | 6 → 18 ms (× 3,0) |
+  | 256 Mio | 4,4 → 4,5 ms (+2 %) | 4,4 → 4,8 ms (+9 %) | 6 → 4 ms | 6 → 9 ms (+50 %) |
+
+  - **En relatif**, l'option B tient le critère avec un cache de 256 Mio sous Chromium. Elle ne le tient pas à 16 ou 64 Mio. Sous Firefox, à 256 Mio, la résolution de 1 ms ne permet pas de conclure.
+  - **En absolu**, l'option B chiffrée l'emporte à tous les budgets mesurés. Sur Q2 sur l'année, elle met 13 à 27 ms à 64 Mio, et 20 à 30 ms à 16 Mio. SQLite3MC avec clé et son cache de 64 Mo met 246 ms sous Chromium et 476 ms sous Firefox (§9.3, autre passage, dont la référence était plus rapide). Elle l'emporte aussi sur Q3, Q2 depuis un numéro de service et Q8, et fait jeu égal sur Q7 (111 à 144 ms contre 155 ms). Elle perd sur les petites requêtes (Q1, Q2 sur 30 jours, Q4, Q5), qui restent sous 100 ms des deux côtés.
+  - **Conclusion : l'option B passe le critère**, en relatif à 256 Mio sous Chromium et en absolu à tous les budgets. L'autre moitié du critère, l'écart sur l'import et la taille, est déjà mesurée (§9.2 et §9.3) : chiffré, segments importe 6 à 9 fois plus vite (21 à 27 s contre 162 à 180 s) et occupe 3 à 4 fois moins de place (362 à 492 Mo contre 1 527 Mo). Pour faire tenir le critère relatif à un budget plus petit, les leviers sont la taille des blocs et la disposition des colonnes (voir **Lecture**).
+
+Fichiers `bench/results/2026-11-07-large-{segments,segments-paged-c*,segments-aes-paged-c*,segments-xchacha-paged-c*}-{chromium,firefox}-paged.json`. La référence en mémoire, `segments`, a été remesurée dans le même passage. Comparaisons à `mismatches: []` dans les deux navigateurs : **les dix moteurs ou budgets donnent les mêmes résultats sur Q1 à Q8.**
+
+**Montage**
+- Même format sur disque que §9.2 et §9.3 : blocs scellés de 256 Kio. Trois moteurs, `segments-paged`, `segments-aes-paged` et `segments-xchacha-paged` (`bench/engines/segmentsPaged.ts`), et trois budgets de cache : 16, 64 et 256 Mio (`--cache 16,64,256`). La base est importée une fois par moteur, puis réutilisée pour chaque budget.
+- **Le témoin sans chiffre (`segments-paged`) mesure la pagination seule.** L'effet du chiffre est l'écart entre ce témoin et `*-aes-paged` ou `*-xchacha-paged`, au même budget.
+- Le cache (`bench/engines/paged.ts`) :
+  - une requête annonce les plages qu'elle va lire ; les blocs manquants sont lus puis déchiffrés **en lot** (`Promise.all`, ce qui laisse WebCrypto paralléliser), et épinglés jusqu'à la fin de l'étape ;
+  - les blocs les plus anciens sont ensuite évincés au-delà du budget, et **remis à zéro** ;
+  - les étapes sont découpées en lots dont les blocs tiennent dans le budget : front de parcours (traité par id croissant, et rendu dans l'ordre du front), blocs spatiaux, listes de lignes.
+- **Ce qui est borné, c'est le clair résident, pas la mémoire.** Chaque fichier paginé a un tampon à sa taille pleine, dont seuls les blocs présents sont non nuls. Les pages déjà écrites restent engagées par le système : la mémoire occupée peut monter jusqu'à la taille des fichiers ouverts, plusieurs centaines de Mo sur le jeu large. **Ce banc ne montre donc pas qu'un dossier de 5 M d'événements tient dans 16 Mo de mémoire.** Il faudrait pour cela un autre montage, qui libère les tampons pour de bon.
+- Pas de variante « noyau » en mode paginé : seul l'algorithme commun est mesuré. Le noyau lit les tableaux directement, sans annoncer ses lectures.
+- Compteurs par cas, dans `queries[].stats` : blocs lus, temps de déchiffrement, temps de lecture, évictions, pic de blocs épinglés.
+
+**Requêtes** (p95 en ms, algorithme commun ; « mém. » : `segments` tout en mémoire, remesuré dans ce passage ; colonnes : sans chiffre / AES-GCM / XChaCha20)
+
+| Requête | Chromium, mém. | Chromium, 16 Mio | Chromium, 64 Mio | Chromium, 256 Mio | Firefox, mém. | Firefox, 16 Mio | Firefox, 64 Mio | Firefox, 256 Mio |
+|---|---|---|---|---|---|---|---|---|
+| Q1, voisins communs | 0,1 | 1,0 / 4,6 / 4,8 | 1,3 / 4,6 / 9,8 | 1,5 / 3,7 / 5,4 | 1 | 2 / 3 / 4 | 1 / 4 / 9 | 2 / 4 / 10 |
+| Q2, 2 sauts, 30 jours | 0,3 | 1,2 / 5,0 / 10 | 1,6 / 5,5 / 12 | 1,8 / 3,0 / 6,4 | 1 | 3 / 5 / 8 | 2 / 4 / 8 | 2 / 4 / 13 |
+| Q2, 3 sauts, 30 jours | 1,8 | 20 / 123 / 207 | 17 / 99 / 267 | 4,8 / 5,4 / 17 | 4 | 29 / 104 / 196 | 22 / 67 / 158 | 5 / 4 / 18 |
+| Q2, 2 sauts, l'année | 3,9 | 5,8 / 20 / 24 | 4,3 / 13 / 27 | 4,4 / 4,5 / 4,8 | 6 | 9 / 19 / 30 | 6 / 10 / 18 | 6 / 4 / 9 |
+| Q3, plus court chemin | 39 | 119 / 513 / 807 | 77 / 390 / 1 258 | 49 / 64 / 38 | 63 | 139 / 623 / 729 | 125 / 266 / 540 | 80 / 58 / 109 |
+| Q2 depuis un numéro de service | 40 | 143 / 619 / 1 030 | 87 / 610 / 1 105 | 34 / 43 / 32 | 143 | 188 / 607 / 951 | 143 / 278 / 669 | 81 / 58 / 98 |
+| Q4, co-présence | 6,0 | 1 715 / 11 372* / 21 189* | 92 / 91 / 66 | 87 / 102 / 73 | 3 | 1 752 / 7 796 / 12 280* | 129 / 130 / 113 | 189 / 144 / 181 |
+| Q5, hexagone | 3,6 | 777 / 3 927 / 11 232* | 57 / 65 / 42 | 64 / 90 / 66 | 3 | 810 / 2 568 / 7 701* | 84 / 80 / 72 | 115 / 80 / 98 |
+| Q6, histogramme | 0,1 | 0,2 / 0,7 / 1,4 | 0,2 / 0,6 / 1,3 | 0,1 / 0,1 / 0,1 | 0 | 1 / 1 / 3 | 1 / 1 / 2 | 0 / 0 / 0 |
+| Q7, plein texte | 8,0 | 184 / 87 / 161 | 135 / 144 / 111 | 168 / 264 / 157 | 6 | 135 / 121 / 181 | 204 / 144 / 188 | 251 / 137 / 208 |
+| Q8, rectangle de 2 km | 15 | 3 537 / 27 232* / 44 410* | 109 / 138 / 96 | 102 / 153 / 86 | 21 | 4 176 / 14 756* / 46 716* | 184 / 145 / 167 | 173 / 116 / 184 |
+| Q8, 1 000 premiers | 0,6 | 130 / 868 / 2 428 | 22 / 25 / 31 | 21 / 38 / 22 | 1 | 217 / 502 / 1 671 | 42 / 35 / 73 | 36 / 28 / 41 |
+
+\* Budget de temps de 120 s par requête épuisé : seuls les premiers cas tirés ont été mesurés, et le p95 porte sur moins de cas. Firefox arrondit les durées à la milliseconde.
+
+**Ouverture et mémoire en clair**
+
+| | Tout en mémoire | Paginé, 16 Mio | Paginé, 64 Mio | Paginé, 256 Mio |
+|---|---|---|---|---|
+| Ouverture, Chromium | 0,51 s | 0,07 à 0,13 s | 0,07 à 0,13 s | 0,06 à 0,15 s |
+| Ouverture, Firefox | 0,32 s | 0,16 à 0,23 s | 0,19 à 0,25 s | 0,17 à 0,29 s |
+| Clair résident en permanence | 202 Mo | 5,3 Mo | 5,3 Mo | 5,3 Mo |
+| Pic de clair résident pendant les requêtes | — | 32 Mo | 95 Mo | 149 Mo |
+
+- Le clair résident en permanence, environ 5 Mo, comprend : l'en-tête, le dictionnaire des numéros et sa table, les offsets du CSR et de l'index (numéro, temps), les rectangles de Hilbert, et les termes et offsets de l'index inversé. S'y ajoutent les dictionnaires des cellules et IMEI après la première lecture par id. **Le dictionnaire des numéros, ce sont des identifiants en clair** : un moteur abouti le paginerait aussi.
+- Le pic dépasse le budget quand les blocs épinglés d'une seule étape ne tiennent pas dedans, par exemple les colonnes d'un bloc spatial de 128 points dispersés dans le fichier. La borne réelle est donc « budget, ou le plus gros lot d'une étape s'il est plus grand ».
+- Les copies de travail d'une requête (listes de lignes, clés de temps, résultats) vivent dans le tas JS le temps de la requête, en dehors de ce compte.
+
+**Lecture**
+- **La disposition des colonnes compte plus que le chiffre pour les requêtes spatiales.** Les coordonnées sont rangées dans l'ordre d'import, et l'index de Hilbert renvoie vers des lignes dispersées : un bloc spatial de 128 points touche souvent toute la colonne : une colonne de 2 M de positions fait 8 Mo, soit 31 blocs de 256 Kio, et les quatre colonnes d'une étape font 32 Mio, d'où le pic à 32 Mo pour un budget de 16 Mio. À 16 Mio, Q8 lit environ 35 000 blocs par cas (8,6 Gio), même sans chiffre. Ranger les colonnes des positions dans l'ordre de Hilbert (§3, §5) réduirait ce volume. Non fait ici, pour garder le format du §9.2.
+- **La taille des blocs compte pour les petites requêtes.** Q1 et les petits Q2 lisent 4 à 6 blocs de 256 Kio par cas pour quelques entrées : 0,1 à 2 ms en mémoire, 3 à 13 ms chiffré. Le §6 laisse le choix entre 64 Kio et 1 Mio. Des blocs de 64 Kio diviseraient ce volume par 4 : non mesuré.
+- **AES-GCM contre XChaCha20** : quand le cache sature, XChaCha est 1,2 à 3,2 fois plus lent qu'AES. Ce sont les écarts de débit du §9.3, et AES profite en plus du déchiffrement en lot. Quand le cache suffit, les deux se valent.
+- **La pagination a aussi un coût CPU propre à cette implémentation.** À 64 et 256 Mio, sans chiffre et sans presque aucune lecture, les requêtes spatiales restent 7 à 40 fois plus lentes qu'en mémoire, et Q7 17 à 42 fois. Le découpage en lots tient une table de clés texte par ligne demandée. Ce coût ne vient pas du chiffrement (le témoin le paie aussi), mais il fausse la comparaison avec le mode « tout en mémoire ». Il est aussi bruité : Q7 à 16 Mio prend 184 ms sans chiffre contre 87 ms avec AES sous Chromium.
+
+**Limites**
+- Une seule taille de bloc (256 Kio), une seule disposition (ordre d'import), un seul segment, pas de partitions.
+- Les cas se suivent avec un cache chaud : chaque cas profite des blocs laissés par les précédents. Une requête isolée, cache froid, coûte davantage.
+- Le noyau de parcours n'est pas mesuré en mode paginé.
+- La mémoire allouée n'est pas bornée, seul le clair l'est (voir **Montage**).
 
 ## 10. Questions ouvertes
 

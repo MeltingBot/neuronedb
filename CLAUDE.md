@@ -13,7 +13,7 @@ Guide de développement de NeuroneDB, à l'usage de Claude Code.
 
 Il tourne dans un Worker, stocke ses données sur OPFS et les chiffre avec une clé fournie par l'application qui l'utilise.
 
-- **Statut** : POC, P0 terminée (générateur et bancs de référence, voir `docs/DESIGN.md` §7.1). Le moteur lui-même n'est pas implémenté. Une réorientation est en réflexion dans [docs/BIGDATA.md](docs/BIGDATA.md) : moteur relationnel-vectoriel, noyau Rust/WASM, chiffrement natif. Elle remet en question la v0 sur SQLite décrite plus bas. Le banc 1 de cette note (segments en colonnes contre SQLite, coût du chiffrement des deux côtés) est fait : résultats au §9.1 à §9.3 de BIGDATA.md, code des prototypes dans `bench/engines/` et `src/{storage,indexes,crypto}/`.
+- **Statut** : POC, P0 terminée (générateur et bancs de référence, voir `docs/DESIGN.md` §7.1). Le moteur lui-même n'est pas implémenté. Une réorientation est en réflexion dans [docs/BIGDATA.md](docs/BIGDATA.md) : moteur relationnel-vectoriel, noyau Rust/WASM, chiffrement natif. Elle remet en question la v0 sur SQLite décrite plus bas. Le banc 1 de cette note (segments en colonnes contre SQLite, coût du chiffrement des deux côtés) est fait : résultats au §9.1 à §9.5 de BIGDATA.md (§9.4 : delta, §9.5 : cache borné), code des prototypes dans `bench/engines/` et `src/{storage,indexes,crypto}/`.
 - **Premier consommateur prévu** : ZeroNeurone (ZN), où il remplacera Dexie à terme, sans changer l'usage de ZN.
 - **Licence envisagée** : MIT.
 
@@ -136,7 +136,7 @@ Seuil de référence validé : **2 sauts en moins de 100 ms (p95) sur 5 M d'év�
 npm run typecheck     # tsc --noEmit
 npm run test          # vitest (unitaires, Node) ; charge rust/neuronedb-crypto/neuronedb_crypto.wasm
 npm run generate      # génération des jeux de données simulés
-npm run bench         # bancs de mesure, résultats dans bench/results/ (--size, --engines, --browsers, --label)
+npm run bench         # bancs de mesure, résultats dans bench/results/ (--size, --engines, --browsers, --label, --cache, --cleanup)
 npm run bench:summary # synthèse des résultats
 npm run bench:delta   # banc 6 : delta SQLite3MC, écritures et tests de crash (BIGDATA.md §9.4)
 npm run dev           # page de banc interactive, port 5179
@@ -147,6 +147,7 @@ npm run test:crypto   # tests natifs du module Rust
 À créer : `npm run build` (tsc + vite en mode bibliothèque) et `npm run test:browser` (Vitest browser mode : OPFS, Worker, crash).
 
 - `--label` s'ajoute aux noms des fichiers de résultats : sans lui, deux passages du même jour s'écrasent.
+- `--cache 16,64,256` (moteurs `segments-*-paged`) : budgets du cache de blocs en clair, en Mio ; la base est importée une fois puis réutilisée. `--cleanup` supprime le profil du navigateur après chaque moteur : un profil du jeu large pèse de 0,4 à 3 Go.
 - Le binaire `rust/neuronedb-crypto/neuronedb_crypto.wasm` est **versionné**, pour que les tests et les bancs tournent sans chaîne Rust. On ne le régénère (`npm run build:crypto`) qu'après une modification du crate. Il faut pour cela `rustup target add wasm32-unknown-unknown`. Les options de compilation (`+simd128`) sont dans `rust/neuronedb-crypto/.cargo/config.toml`.
 - `bench/vendor/sqlite3mc-2.6.1-simd128/` : build officiel de SQLite3MultipleCiphers, réservé aux bancs (provenance et sommes dans son README).
 
