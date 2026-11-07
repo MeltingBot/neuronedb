@@ -169,6 +169,7 @@ npm run generate      # génération des jeux de données simulés
 npm run bench         # bancs de mesure, résultats dans bench/results/ (--size, --engines, --browsers, --label, --cache, --block, --cleanup)
 npm run bench:summary # synthèse des résultats
 npm run bench:delta   # banc 6 : delta SQLite3MC (option D1, abandonnée), écritures et tests de crash (BIGDATA.md §9.4)
+npm run bench:ops     # écritures courantes : NeuroneDB contre IndexedDB (en clair, chiffré, durabilité stricte)
 npm run bench:crash   # tests de crash du moteur : SIGKILL ou onglet fermé pendant écritures, vidages, compactions (--browsers, --kills, --how)
 npm run dev           # page de banc interactive, port 5179
 npm run build:crypto  # recompile le module Rust/WASM (XChaCha20-Poly1305, SIMD128)

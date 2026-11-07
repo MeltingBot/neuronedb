@@ -32,7 +32,8 @@
     "bench:delta": "tsx bench/delta-run.ts",
     "build:crypto": "cargo build --release --target wasm32-unknown-unknown --config rust/neuronedb-crypto/.cargo/config.toml --manifest-path rust/neuronedb-crypto/Cargo.toml && cp rust/neuronedb-crypto/target/wasm32-unknown-unknown/release/neuronedb_crypto.wasm rust/neuronedb-crypto/",
     "test:crypto": "cargo test --release --manifest-path rust/neuronedb-crypto/Cargo.toml",
-    "bench:crash": "tsx bench/crash-run.ts"
+    "bench:crash": "tsx bench/crash-run.ts",
+    "bench:ops": "tsx bench/ops-run.ts"
   },
   "devDependencies": {
     "@sqlite.org/sqlite-wasm": "3.53.4-build2",

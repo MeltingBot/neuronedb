@@ -241,7 +241,20 @@ Règle : on ne passe à la phase suivante que si la précédente justifie de con
   - **Tests** : modèle logique, à travers chargement par lots, delta, vidages, fusion par niveaux, compaction, réouverture, retouches et suppressions ; bords du rectangle, coordonnées négatives et géographiques, valeurs non numériques ignorées ; intervalles qui débordent des deux côtés, instants, sans date, un intervalle de vingt ans. Trois mutations (masques retirés d'`inBox`, intervalles longs ignorés, revérification retirée) font échouer les tests.
   - **Mesures sous Node, avec clé** (non mesuré dans le navigateur) : 2 M de points chargés, indexés et compactés en 7,7 s, 1 Mio résident ; `inBox` sur 1 % de la surface (19 813 points) en 172 ms à froid et 135 ms à chaud, l'essentiel pour relire les documents ; sur 0,01 % (199 points) en 10 ms. `inWindow` sur un mois parmi 200 000 éléments étalés sur 10 ans : 6,9 ms, et 6,1 ms avec un élément de 30 ans en plus.
   - **Écarts** : pas de requête par polygone (`inArea`) ni de distance géodésique (le rectangle est en coordonnées brutes) ; plus de 256 intervalles longs dans un segment font de nouveau remonter loin (arbre d'intervalles : P2).
-- **Reste à faire** : mesure des écritures courantes ; `get`, `find`, `putMany`, `deleteMany` ; positions et texte dans les segments ; tests de crash dans le navigateur.
+- **Écritures courantes** (`npm run bench:ops`, `bench/ops-*.ts`, `bench/results/2026-11-07-ops-{chromium,firefox}.json`). Documents de la taille d'un élément de ZN (environ 350 octets), une transaction par appel. Comparés : NeuroneDB sans et avec clé (chaque lot forcé sur le disque avant d'être annoncé) ; IndexedDB (Dexie) en clair ; IndexedDB avec chaque document scellé en AES-256-GCM avant l'écriture (« IndexedDB chiffré ») ; le même en durabilité stricte (Chromium : par défaut, IndexedDB n'y force pas chaque transaction sur le disque). p50, avec clé, NeuroneDB contre IndexedDB chiffré :
+
+  | | Chromium 156 | Firefox 157 |
+  |---|---|---|
+  | lot de 1 | 0,6 contre 0,3 ms (0,9 en strict) | 1 contre 1 ms |
+  | lot de 10 | 0,7 contre 0,9 ms | 1 contre 2 ms |
+  | lot de 100 | 1,4 contre 6 ms | 2 contre 7 ms |
+  | lot de 1 000 | 8,5 contre 59 ms | 15 contre 44 ms |
+  | retouches par 100 | 1,4 contre 5,4 ms | 2 contre 8 ms |
+  | réouverture, 16 200 documents dans le delta | **97 contre 1,2 ms** | **201 contre 22 ms** |
+  | pire lot de 1 000 (vidage du delta à 50 000 lignes) | 215 contre 67 ms | 432 contre 364 ms |
+
+  À partir de 10 documents par lot, NeuroneDB écrit **3 à 7 fois plus vite** qu'IndexedDB chiffré. Il perd à la réouverture, qui rejoue le journal pour reconstruire le miroir (coût borné par `deltaMaxRows`), et sur le lot qui déclenche un vidage. Pour ZN : grouper les écritures (une transaction par vidage de Y.js), et baisser `deltaMaxRows` si la réouverture compte plus que le débit. Les forçages sur le disque sont peu coûteux ici (0,6 ms pour un lot d'un document) : machine de développement, disque rapide, non mesuré ailleurs.
+- **Reste à faire dans la P1** : le texte (index inversé) dans les segments ; Q3 sous Firefox avec clé (au-delà de 500 ms au pire) ; plusieurs onglets sur une même base (aujourd'hui `BUSY`), à trancher avant l'intégration dans ZN ; les mesures de mémoire du Worker dans le navigateur (`performance.memory` n'y existe pas).
 
 ### 7.1 Bancs P0 (`bench/`, `npm run bench -- --size … --engines sqlite,sqlite-cache,dexie --browsers chromium,firefox`)
 
@@ -299,7 +312,7 @@ Mesures du prototype retenu : option B, AES-256-GCM, blocs de 64 Kio, cache de 6
 | Import de 5 M d'événements, index compris | quelques minutes, dans le Worker (proposé) | 19 s ✓ | 35 s ✓ |
 | Surcoût du chiffrement | < 30 % en relatif ; à défaut, meilleur en absolu que A′ chiffrée au même budget (décidé) | passé : spatial et texte 0 à 16 %, Q2 sur l'année +18 à +41 % selon la méthode, absolu meilleur sur les requêtes lourdes (BIGDATA §9.6) | idem, mesures plus bruitées |
 | Mémoire du Worker | < 500 Mo (proposé) | **non mesurée** ; le prototype ne borne que le clair (§5, Mémoire) | idem |
-| Opérations courantes dans le delta, chiffré | meilleures qu'IndexedDB chiffré (proposé) | **non comparé** : delta mesuré seul (BIGDATA §9.4), Dexie n'est pas chiffré dans les bancs | idem |
+| Opérations courantes dans le delta, chiffré | meilleures qu'IndexedDB chiffré (proposé) | moteur de `src/`, journal (`*-ops-chromium.json`) : lots de 100 en 1,4 ms contre 6 ms, de 1 000 en 8,5 contre 59 ms ✓ ; lot de 1 : 0,6 contre 0,3 ms ; réouverture 97 contre 1,2 ms ✗ | lots de 100 en 2 contre 7 ms, de 1 000 en 15 contre 44 ms ✓ ; réouverture 201 contre 22 ms ✗ |
 
 Le moteur de `src/` (P1, tranche 1, graphe seulement), avec clé : Q2 sur l'année à 10 et 16 ms ✓ ; Q3 au pire à 340 à 411 ms sous Chromium ✓, mais de 498 à 895 ms sous Firefox selon le passage ✗ (§7, État de la P1).
 
