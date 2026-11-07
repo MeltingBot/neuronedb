@@ -89,7 +89,7 @@ function decodeBatch(bytes: Uint8Array): { seq: number; batch: DeltaBatch } {
     !Number.isSafeInteger(f.s) ||
     !rows(f.p, (r) => r.length === 3 && r.every(str)) ||
     !rows(f.d, (r) => r.length === 2 && r.every(str)) ||
-    !rows(f.m, (r) => r.length === 6 && r.slice(0, 3).every(str) && r.slice(3).every(int))
+    !rows(f.m, (r) => r.length === 6 && r.slice(0, 3).every(str) && r.slice(3, 5).every(int) && Number.isSafeInteger(r[5]))
   ) {
     throw new NeuroneDBError('CORRUPT', 'Journal : trame mal formée');
   }

@@ -8,6 +8,7 @@ import { CHECKSUM } from '../../src/crypto/cipher';
 import { DEFAULT_SEGMENT_BLOCK_BYTES as BB, Engine } from '../../src/engine';
 import { NeuroneDBError, toShape } from '../../src/errors';
 import { MemoryDir } from '../../src/storage/fs';
+import { FORMAT_VERSION } from '../../src/storage/manifest';
 import { checkOffsets, checkRows, MAX_ROWS, OFFSET_BYTES, type SegmentMeta } from '../../src/storage/segment';
 
 /** Segments publiés d'une collection (lecture interne, pour altérer leurs fichiers). */
@@ -107,6 +108,44 @@ describe('Limites du format', () => {
     again.close();
   });
 
+  it("dates d'arêtes sur toute la plage de JavaScript (avant 1970, après 2106), à travers delta, masques, compaction et réouverture", async () => {
+    const dir = new MemoryDir();
+    const opts = { deltaMaxRows: 4, maxSegments: 2 };
+    let db = await Engine.open(dir, opts);
+    await db.ensureCollection('liens', { edges: { from: 'a', to: 'b', at: 't' } });
+    await db.ensureIntervalIndex('liens', 'quand', { start: 't' });
+    const dates = [-8.64e15, -62_135_596_800_000 /* an 1 */, -1_000_000_000_000 /* 1938 */, -1, 0, 1_700_000_000_000, 5_000_000_000_000 /* 2128 */, 8.64e15];
+    const model = new Map(dates.map((t, i) => [`e${i}`, { id: `e${i}`, a: `n${i % 3}`, b: `n${(i + 1) % 3}`, t }]));
+    await db.putMany('liens', [...model.values()]);
+    await db.flush();
+    // Retouche d'une date ancienne (masque à date négative), suppression d'une autre.
+    model.set('e2', { id: 'e2', a: 'n0', b: 'n2', t: -2_000_000_000_000 });
+    await db.putMany('liens', [model.get('e2')!]);
+    await db.deleteMany('liens', ['e1']);
+    model.delete('e1');
+    const check = async () => {
+      for (const [w0, w1] of [[-9e15, -1], [-1, 0], [0, 9e15], [-Infinity, Infinity], [-2_500_000_000_000, -1_500_000_000_000]] as const) {
+        const want = [...model.values()].filter((e) => e.t >= w0 && e.t <= w1);
+        const got = (await db.inWindow('liens', 'quand', [w0, w1], { limit: 100 })).docs.map((d) => d.id).sort();
+        expect(got, `${w0}..${w1}`).toEqual(want.map((e) => e.id).sort());
+        const pairs = (await db.adjacent('liens', ['n0', 'n1', 'n2'], [w0, w1])).map((p) => p.join('>')).sort();
+        const wantPairs = [...new Set(want.flatMap((e) => [`${e.a}>${e.b}`, `${e.b}>${e.a}`]))].sort();
+        expect(pairs, `adjacent ${w0}..${w1}`).toEqual(wantPairs);
+      }
+      expect(await db.getMany('liens', [...model.keys()])).toEqual([...model.values()]);
+    };
+    await check();
+    await db.flush();
+    await check();
+    await db.compact('liens');
+    await check();
+    db.close();
+    db = await Engine.open(dir, opts);
+    await check();
+    await expect(db.putMany('liens', [{ id: 'x', a: 'p', b: 'q', t: 8.64e15 + 1 }])).rejects.toMatchObject({ code: 'INVALID' });
+    db.close();
+  });
+
   it("collection d'arêtes entièrement supprimée, compactée puis rouverte : la base reste lisible", async () => {
     const dir = new MemoryDir();
     let db = await Engine.open(dir);
@@ -123,11 +162,11 @@ describe('Limites du format', () => {
     db.close();
   });
 
-  it('formats 1 (offsets u32) et 2 (sans CRC en clair) : refusés, FORMAT, sans migration possible', async () => {
-    for (const old of [1, 2]) {
+  it('formats 1 (offsets u32), 2 (sans CRC en clair) et 3 (dates u32) : refusés, FORMAT, sans migration possible', async () => {
+    for (const old of [1, 2, 3]) {
       const dir = new MemoryDir();
       (await Engine.open(dir, { formats: { current: old, migrations: [], oldest: 1 } })).close(); // base écrite à ce format
-      await expect(Engine.open(dir)).rejects.toMatchObject({ code: 'FORMAT', info: { found: old, current: 3, upgradable: false } });
+      await expect(Engine.open(dir)).rejects.toMatchObject({ code: 'FORMAT', info: { found: old, current: FORMAT_VERSION, upgradable: false } });
       await expect(Engine.open(dir, { upgrade: true })).rejects.toMatchObject({ code: 'FORMAT', info: { upgradable: false } });
     }
   });

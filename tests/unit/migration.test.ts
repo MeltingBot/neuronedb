@@ -15,6 +15,8 @@ import type { Migration } from '../../src/storage/migrations';
 import { indexFileNames, opaqueName, type SegmentMeta } from '../../src/storage/segment';
 import { FIXTURE_KEY, FIXTURE_OPTS, queryAll } from '../fixtures/base';
 
+/** Format courant : la base figée de ce format sert de départ aux migrations factices F → F + 1 → F + 2. */
+const F = FORMAT_VERSION;
 const FIXTURES = resolve(import.meta.dirname, '../fixtures');
 
 async function fixture(format: number, variant: 'clair' | 'cle'): Promise<MemoryDir> {
@@ -90,62 +92,62 @@ describe('Format et migrations', () => {
     });
 
     it(`${variant} : sans accord, refus (FORMAT, upgradable) et base intacte ; avec accord, migrée et identique`, async () => {
-      const dir = await fixture(3, variant);
+      const dir = await fixture(F, variant);
       const before = new Map((await dir.list()).map((n) => [n, new Uint8Array(dir.bytes(n))]));
-      const steps = [rewriteMasks(3)];
-      await expect(Engine.open(dir, at(4, steps, { key }))).rejects.toMatchObject({ code: 'FORMAT', info: { found: 3, current: 4, upgradable: true } });
+      const steps = [rewriteMasks(F)];
+      await expect(Engine.open(dir, at(F + 1, steps, { key }))).rejects.toMatchObject({ code: 'FORMAT', info: { found: F, current: F + 1, upgradable: true } });
       expect(new Map((await dir.list()).map((n) => [n, dir.bytes(n)]))).toEqual(before); // rien n'a été écrit
 
-      const db = await Engine.open(dir, at(4, steps, { key, upgrade: true }));
-      expect(await queryAll(db)).toEqual(await expected(3));
+      const db = await Engine.open(dir, at(F + 1, steps, { key, upgrade: true }));
+      expect(await queryAll(db)).toEqual(await expected(F));
       db.close();
-      const m = (await Manifest.open<Body>(dir, key, 4))!;
-      expect(m.formatVersion).toBe(4);
+      const m = (await Manifest.open<Body>(dir, key, F + 1))!;
+      expect(m.formatVersion).toBe(F + 1);
       expect(new Set(await dir.list())).toEqual(referenced(m.body)); // anciens fichiers des masques supprimés
-      // Rouverte au format 4 sans accord (rien à migrer) ; refusée par un moteur du format 3.
-      const again = await Engine.open(dir, at(4, steps, { key }));
-      expect(await queryAll(again)).toEqual(await expected(3));
+      // Rouverte au format F + 1 sans accord (rien à migrer) ; refusée par un moteur du format F.
+      const again = await Engine.open(dir, at(F + 1, steps, { key }));
+      expect(await queryAll(again)).toEqual(await expected(F));
       again.close();
-      await expect(Engine.open(dir, { ...FIXTURE_OPTS, key })).rejects.toMatchObject({ code: 'FORMAT', info: { found: 4, current: 3, upgradable: false } });
+      await expect(Engine.open(dir, { ...FIXTURE_OPTS, key })).rejects.toMatchObject({ code: 'FORMAT', info: { found: F + 1, current: F, upgradable: false } });
     });
   }
 
   it('panne pendant une étape : la base reste au format de départ, encore migrable, sans fichier en trop', async () => {
-    const dir = await fixture(3, 'clair');
-    await expect(Engine.open(dir, at(4, [rewriteMasks(3, { failAfter: 2 })], { upgrade: true }))).rejects.toThrow(/panne simulée/);
-    expect((await Manifest.open<Body>(dir, null, 4))!.formatVersion).toBe(3);
-    await expect(Engine.open(dir, at(4, [rewriteMasks(3)]))).rejects.toMatchObject({ code: 'FORMAT', info: { upgradable: true } });
-    const db = await Engine.open(dir, at(4, [rewriteMasks(3)], { upgrade: true }));
-    expect(await queryAll(db)).toEqual(await expected(3));
+    const dir = await fixture(F, 'clair');
+    await expect(Engine.open(dir, at(F + 1, [rewriteMasks(F, { failAfter: 2 })], { upgrade: true }))).rejects.toThrow(/panne simulée/);
+    expect((await Manifest.open<Body>(dir, null, F + 1))!.formatVersion).toBe(F);
+    await expect(Engine.open(dir, at(F + 1, [rewriteMasks(F)]))).rejects.toMatchObject({ code: 'FORMAT', info: { upgradable: true } });
+    const db = await Engine.open(dir, at(F + 1, [rewriteMasks(F)], { upgrade: true }));
+    expect(await queryAll(db)).toEqual(await expected(F));
     db.close();
-    const m = (await Manifest.open<Body>(dir, null, 4))!;
+    const m = (await Manifest.open<Body>(dir, null, F + 1))!;
     expect(new Set(await dir.list())).toEqual(referenced(m.body)); // fichiers de l'étape interrompue purgés
   });
 
   it('deux étapes, panne entre elles : la migration reprend de la version intermédiaire', async () => {
-    const dir = await fixture(3, 'cle');
+    const dir = await fixture(F, 'cle');
     const key = FIXTURE_KEY;
-    await expect(Engine.open(dir, at(5, [rewriteMasks(3), rewriteMasks(4, { failAfter: 1 })], { key, upgrade: true }))).rejects.toThrow(/panne simulée/);
-    expect((await Manifest.open<Body>(dir, key, 5))!.formatVersion).toBe(4);
-    await expect(Engine.open(dir, at(5, [rewriteMasks(3), rewriteMasks(4)], { key }))).rejects.toMatchObject({ code: 'FORMAT', info: { found: 4, current: 5, upgradable: true } });
-    const db = await Engine.open(dir, at(5, [rewriteMasks(3), rewriteMasks(4)], { key, upgrade: true }));
-    expect(await queryAll(db)).toEqual(await expected(3));
+    await expect(Engine.open(dir, at(F + 2, [rewriteMasks(F), rewriteMasks(F + 1, { failAfter: 1 })], { key, upgrade: true }))).rejects.toThrow(/panne simulée/);
+    expect((await Manifest.open<Body>(dir, key, F + 2))!.formatVersion).toBe(F + 1);
+    await expect(Engine.open(dir, at(F + 2, [rewriteMasks(F), rewriteMasks(F + 1)], { key }))).rejects.toMatchObject({ code: 'FORMAT', info: { found: F + 1, current: F + 2, upgradable: true } });
+    const db = await Engine.open(dir, at(F + 2, [rewriteMasks(F), rewriteMasks(F + 1)], { key, upgrade: true }));
+    expect(await queryAll(db)).toEqual(await expected(F));
     db.close();
-    expect((await Manifest.open<Body>(dir, key, 5))!.formatVersion).toBe(5);
+    expect((await Manifest.open<Body>(dir, key, F + 2))!.formatVersion).toBe(F + 2);
   });
 
   it('étape manquante : FORMAT, sans migration possible', async () => {
-    const dir = await fixture(3, 'clair');
-    await expect(Engine.open(dir, at(5, [rewriteMasks(4)], { upgrade: true }))).rejects.toMatchObject({ code: 'FORMAT', info: { found: 3, current: 5, upgradable: false } });
+    const dir = await fixture(F, 'clair');
+    await expect(Engine.open(dir, at(F + 2, [rewriteMasks(F + 1)], { upgrade: true }))).rejects.toMatchObject({ code: 'FORMAT', info: { found: F, current: F + 2, upgradable: false } });
   });
 
   it('copie brute (copyBase) : s’ouvre avec la même clé ; source absente ou cible existante refusées ; copie interrompue sans manifeste', async () => {
-    const src = await fixture(3, 'cle');
+    const src = await fixture(F, 'cle');
     const copy = new MemoryDir();
     const r = await copyBase(src, copy);
     expect(r.files).toBe((await src.list()).length);
     const db = await Engine.open(copy, { ...FIXTURE_OPTS, key: FIXTURE_KEY });
-    expect(await queryAll(db)).toEqual(await expected(3));
+    expect(await queryAll(db)).toEqual(await expected(F));
     db.close();
     await expect(copyBase(new MemoryDir(), new MemoryDir())).rejects.toMatchObject({ code: 'INVALID' });
     await expect(copyBase(src, copy)).rejects.toMatchObject({ code: 'INVALID' });
@@ -166,8 +168,8 @@ describe('Format et migrations', () => {
   });
 
   it('FORMAT et son détail traversent le Worker (forme sérialisée)', () => {
-    const err = fromShape(toShape(new NeuroneDBError('FORMAT', 'migration requise', { found: 3, current: 4, upgradable: true })));
-    expect(err).toMatchObject({ code: 'FORMAT', info: { found: 3, current: 4, upgradable: true } });
+    const err = fromShape(toShape(new NeuroneDBError('FORMAT', 'migration requise', { found: F, current: F + 1, upgradable: true })));
+    expect(err).toMatchObject({ code: 'FORMAT', info: { found: F, current: F + 1, upgradable: true } });
     expect(toShape(new NeuroneDBError('CORRUPT', 'x'))).not.toHaveProperty('info');
   });
 });

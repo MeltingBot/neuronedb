@@ -2,8 +2,8 @@
 // dictionnaire d'identifiants (entiers denses) + CSR temporel + parcours de src/indexes/adjacency.
 // Le moteur « segments » le persiste tel quel ; la variante « sqlite-csr » le reconstruit depuis SQLite.
 
-import { buildSymmetricCsr, EdgeBuffer, type TemporalCsr } from '../../src/indexes/adjacency/csr';
-import { commonNeighbors, neighborhood, shortestPath } from '../../src/indexes/adjacency/traverse';
+import { buildSymmetricCsr, EdgeBuffer, type TemporalCsr } from './csr';
+import { commonNeighbors, neighborhood, shortestPath } from './traverse';
 import type { GraphKernel } from './types';
 
 export class CsrGraph {

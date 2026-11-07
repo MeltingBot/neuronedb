@@ -27,10 +27,10 @@ export interface Migration {
   run(body: unknown, ctx: MigrationContext): Promise<unknown>;
 }
 
-/** Format le plus ancien qu'une migration sait encore lire : le format 3 est le premier diffusé. */
-export const OLDEST_MIGRATABLE = 3;
+/** Format le plus ancien qu'une migration sait encore lire : le format 4 est le premier diffusé. */
+export const OLDEST_MIGRATABLE = 4;
 
-/** Étapes du format, dans l'ordre (aucune tant que le format 3 est le seul diffusé). */
+/** Étapes du format, dans l'ordre (aucune tant que le format 4 est le seul diffusé). */
 export const MIGRATIONS: readonly Migration[] = [];
 
 /** Étapes de `found` à `current`, ou null s'il en manque une. */

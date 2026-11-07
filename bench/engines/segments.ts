@@ -13,7 +13,7 @@
 // Pas encore de partitions par période, de delta, de hiérarchie de clés ni de sous-clés par fichier.
 
 import type { CallRecord, MessageRecord, PositionRecord } from '../../generator/types';
-import { buildSymmetricCsr, coversAll, csrBytes, EdgeBuffer, lowerBound, type TemporalCsr } from '../../src/indexes/adjacency/csr';
+import { buildSymmetricCsr, coversAll, csrBytes, EdgeBuffer, lowerBound, type TemporalCsr } from './csr';
 import { InvertedIndexBuilder, postingsOf, type InvertedIndex } from '../../src/indexes/fulltext/inverted';
 import { buildHilbertIndex, DEFAULT_BLOCK, searchBox, type HilbertIndex } from '../../src/indexes/spatial/hilbert';
 import { buildGroupedIndex, rowsInWindow, type GroupedIndex } from '../../src/indexes/temporal/grouped';

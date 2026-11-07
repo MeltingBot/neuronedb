@@ -11,7 +11,7 @@ import { NeuroneDBError, WrongKeyError } from '../../src/errors';
 import { buildSymmetricCsr, EdgeBuffer, lowerBound } from '../../src/indexes/adjacency/csr';
 import { BlockCache } from '../../src/storage/cache';
 import { MemoryDir } from '../../src/storage/fs';
-import { Manifest } from '../../src/storage/manifest';
+import { FORMAT_VERSION, Manifest } from '../../src/storage/manifest';
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 13 + 5) & 0xff);
 const OTHER = Uint8Array.from(KEY, (b) => b ^ 0x5a);
@@ -110,7 +110,7 @@ describe('Manifest', () => {
     await (await Manifest.create(dir, null)).publish({});
     const raw = dir.bytes('manifest-1');
     const text = new TextDecoder().decode(raw);
-    dir.store('manifest-1', new TextEncoder().encode(text.replace('"formatVersion":3', '"formatVersion":9')));
+    dir.store('manifest-1', new TextEncoder().encode(text.replace(`"formatVersion":${FORMAT_VERSION}`, '"formatVersion":9')));
     await expect(Manifest.open(dir, null)).rejects.toMatchObject({ code: 'FORMAT' });
   });
 });
@@ -146,7 +146,7 @@ function reference(edges: EdgeInput[]) {
       if (u === undefined) continue;
       const seen = new Set<number>();
       for (let i = all ? g.offsets[u]! : lowerBound(g, u, w[0]); i < g.offsets[u + 1]!; i++) {
-        if (!all && g.sec[i]! * 1000 + g.ms[i]! > w[1]) break;
+        if (!all && g.t[i]! > w[1]) break;
         const v = g.nbr[i]!;
         if (seen.has(v)) continue;
         seen.add(v);
@@ -324,7 +324,8 @@ describe('Engine', () => {
     await expect(db.bulkLoad('')).rejects.toBeInstanceOf(NeuroneDBError);
     const l = (await db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS }));
     await expect(db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS })).rejects.toThrow(/déjà/);
-    await expect(l.add([{ id: 'x', from: 'a', to: 'b', at: -1 }])).rejects.toThrow(/Horodatage/);
+    await expect(l.add([{ id: 'x', from: 'a', to: 'b', at: 1.5 }])).rejects.toThrow(/Horodatage/);
+    await expect(l.add([{ id: 'x', from: 'a', to: 'b', at: 9e15 }])).rejects.toThrow(/Horodatage/); // au-delà des dates de JavaScript
     await expect(l.add([{ id: 'x', from: '', to: 'b', at: 1 }])).rejects.toThrow(/Arête/);
     await expect(l.add([{ id: '', from: 'a', to: 'b', at: 1 }])).rejects.toThrow(/id/);
     expect(l.count).toBe(0);

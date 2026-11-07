@@ -20,7 +20,7 @@ import { StreamWriter } from './writer';
 const encoder = new TextEncoder();
 const NONE = 0xffffffff;
 const CHUNK = 4096;
-/** Entrées de CSR copiées au plus par lot (10 octets chacune). */
+/** Entrées de CSR copiées au plus par lot (12 octets chacune). */
 const MAX_ENTRIES = 1 << 20;
 
 /** Masques visant un segment (vue de `MaskSet` du moteur). */
@@ -277,8 +277,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   const spare = sources.map(() => new Map<string, number>());
   const offsets = new Uint32Array(n + 1);
   const nbr = new NumStream(await ws.open(), new Uint32Array(CHUNK));
-  const sec = new NumStream(await ws.open(), new Uint32Array(CHUNK));
-  const ms = new NumStream(await ws.open(), new Uint16Array(CHUNK));
+  const ts = new NumStream(await ws.open(), new Float64Array(CHUNK));
   let entries = 0;
   let minKey = Infinity;
   let maxKey = -Infinity;
@@ -324,7 +323,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
       let p = 0;
       for (let rank = r; rank < r1; rank++) {
         // Entrées du nœud : (horodatage, segment, ancienne position, voisin) de chaque segment qui le contient.
-        const list: { t: number; s: number; old: number; v: number; sec: number; ms: number; spare: string | null }[] = [];
+        const list: { t: number; s: number; old: number; v: number; spare: string | null }[] = [];
         while (p < parts.length && parts[p]!.rank === rank) {
           const { s, u } = parts[p]!;
           const c = copies.get(s)!;
@@ -334,7 +333,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
           const skipOf = sources[s]!.masks?.byNode.get(u);
           let used: Map<number, number[]> | null = null;
           for (let x = a; x < b; x++) {
-            const t = c.sec[x]! * 1000 + c.ms[x]!;
+            const t = c.t[x]!;
             const v = c.nbr[x]!;
             if (skipOf !== undefined) {
               const ats = used?.get(v) ?? skipOf.get(v);
@@ -349,7 +348,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
             const nv = remap[s]![v]!;
             if (nv === NONE) throw new NeuroneDBError('CORRUPT', 'Compaction : voisin hors du dictionnaire');
             const masked = skipOf?.get(v)?.includes(t) === true;
-            list.push({ t, s, old: base + (x - a), v: nv, sec: c.sec[x]!, ms: c.ms[x]!, spare: masked ? `${u}:${v}:${t}` : null });
+            list.push({ t, s, old: base + (x - a), v: nv, spare: masked ? `${u}:${v}:${t}` : null });
           }
           p++;
         }
@@ -358,24 +357,21 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
           if (e.spare !== null) spare[e.s]!.set(e.spare, entries);
           entryMap[e.s]![e.old] = entries++;
           nbr.push(e.v);
-          sec.push(e.sec);
-          ms.push(e.ms);
+          ts.push(e.t);
           if (e.t < minKey) minKey = e.t;
           if (e.t > maxKey) maxKey = e.t;
-          if (nbr.full) await Promise.all([nbr.flush(), sec.flush(), ms.flush()]);
+          if (nbr.full) await Promise.all([nbr.flush(), ts.flush()]);
         }
         offsets[rank + 1] = entries;
       }
-      for (const c of copies.values()) (c.nbr.fill(0), c.sec.fill(0), c.ms.fill(0));
+      for (const c of copies.values()) (c.nbr.fill(0), c.t.fill(0));
       r = r1;
     }
   }
   await nbr.close();
-  await sec.close();
-  await ms.close();
+  await ts.close();
   files.nbr = nbr.w.name;
-  files.sec = sec.w.name;
-  files.ms = ms.w.name;
+  files.t = ts.w.name;
   files.offsets = await ws.whole(new Uint8Array(offsets.buffer));
 
   // ---------- 3. documents, par id (fusion), versions masquées écartées ----------

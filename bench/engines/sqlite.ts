@@ -7,7 +7,7 @@ import sqlite3InitModule, {
   type Sqlite3Static,
 } from '@sqlite.org/sqlite-wasm';
 import type { CallRecord } from '../../generator/types';
-import { csrBytes } from '../../src/indexes/adjacency/csr';
+import { csrBytes } from './csr';
 import { CsrGraph, csrKernel } from './csrGraph';
 import { WrongKeyError, type Box, type Engine, type EngineInfo, type GraphKernel, type Histogram, type Kind, type PositionRow, type RecordOf, type Window } from './types';
 

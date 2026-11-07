@@ -276,7 +276,7 @@ describe('Delta', () => {
     await expect(db.putMany('c', [{ id: '', from: 'x', to: 'y', at: 1 }])).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.putMany('c', [{ id: 'a', from: 'x', at: 1 }])).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.ensureCollection('c')).rejects.toMatchObject({ code: 'INVALID' }); // déclarée autrement
-    await expect(db.putMany('c', [{ id: 'a', from: 'x', to: 'y', at: -5 }])).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(db.putMany('c', [{ id: 'a', from: 'x', to: 'y', at: 0.5 }])).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.putMany('', [{ id: 'a', from: 'x', to: 'y', at: 1 }])).rejects.toMatchObject({ code: 'INVALID' });
     await db.deleteMany('inconnue', ['a']);
     expect(db.stats().deltaRows).toBe(0);

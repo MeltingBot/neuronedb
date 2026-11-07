@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createRng, randInt, type Rng } from '../../generator/rng';
-import { buildSymmetricCsr, chronologicalOrder, EdgeBuffer, lowerBound, type Window } from '../../src/indexes/adjacency/csr';
-import { commonNeighbors, neighborhood, shortestPath, type Direction } from '../../src/indexes/adjacency/traverse';
+import { buildSymmetricCsr, chronologicalOrder, EdgeBuffer, lowerBound, type Window } from '../../bench/engines/csr';
+import { commonNeighbors, neighborhood, shortestPath, type Direction } from '../../bench/engines/traverse';
 
 interface Edge {
   a: number;

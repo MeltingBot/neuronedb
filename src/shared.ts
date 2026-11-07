@@ -5,11 +5,14 @@ import type { EdgeFields } from './engine';
 
 export const DEFAULT_EDGE_FIELDS: EdgeFields = { from: 'from', to: 'to', at: 'at' };
 
+/** Plus grand écart à 1970 d'une date de JavaScript, en ms (± 100 000 000 jours). */
+export const MAX_DATE = 8.64e15;
+
 /**
- * Horodatage d'une arête sans date : la plus grande clé du CSR. Une telle arête n'apparaît que dans
- * une fenêtre illimitée (ou qui s'étend au-delà de 2106) : elle est ignorée des requêtes temporelles.
+ * Horodatage d'une arête sans date : au-delà de toute date de JavaScript (`MAX_DATE`). Une telle arête
+ * n'apparaît que dans une fenêtre illimitée : elle est ignorée des requêtes temporelles.
  */
-export const UNDATED = 2 ** 32 * 1000 - 1;
+export const UNDATED = Number.MAX_SAFE_INTEGER;
 
 export interface PackedAdjacent {
   counts: Uint32Array;

@@ -13,7 +13,7 @@
 // même ordre de sortie.
 
 import type { CallRecord } from '../../generator/types';
-import { coversAll, lowerBound, type TemporalCsr } from '../../src/indexes/adjacency/csr';
+import { coversAll, lowerBound, type TemporalCsr } from './csr';
 import { postingsOf, type InvertedIndex } from '../../src/indexes/fulltext/inverted';
 import { idAt, NONE, numberAt, numberColumnFromBytes, rowOfId, type IdColumn, type NumberCodec, type NumberColumn } from '../../src/storage/columns';
 import { chunked, chunkedRows, PagedStore, type PagedFile, type PagedStats, type Want } from './paged';

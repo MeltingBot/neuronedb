@@ -85,7 +85,7 @@ await db.stats();                                   // cache, résident, collect
 await db.close();
 ```
 
-Une arête sans date (`at` absent) n'apparaît que dans une requête sans limite de temps (`UNDATED`).
+Dates d'arêtes (`at`) : ms entières, toute la plage des dates de JavaScript (avant 1970 comprises). Une arête sans date (`at` absent) n'apparaît que dans une requête sans limite de temps (`UNDATED`).
 
 Erreurs typées (`NeuroneDBError.code`) : `WRONG_KEY`, `BUSY`, `CORRUPT` (donnée lue et refusée), `FORMAT`, `CLOSED`, `INVALID` (argument, ou limite du format : 2^31 − 1 documents ou nœuds par segment), `INTERNAL` (erreur du moteur, pas des données). `FORMAT` porte `info: { found, current, upgradable }` : une base plus ancienne migrable s'ouvre avec `open({ upgrade: true })` (irréversible).
 

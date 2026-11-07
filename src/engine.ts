@@ -24,7 +24,7 @@ import { PointIndex, writePointIndex, type Rect } from './storage/points';
 import { mergeSegments } from './storage/compact';
 import { BloomFilter } from './storage/bloom';
 import { Dictionary } from './storage/columns';
-import { DEFAULT_EDGE_FIELDS, UNDATED, unpackAdjacent, type PackedAdjacent } from './shared';
+import { DEFAULT_EDGE_FIELDS, MAX_DATE, UNDATED, unpackAdjacent, type PackedAdjacent } from './shared';
 
 export { DEFAULT_EDGE_FIELDS, UNDATED, unpackAdjacent, type PackedAdjacent };
 
@@ -191,7 +191,7 @@ function edgeOf(doc: Doc, f: EdgeFields): { from: string; to: string; at: number
   }
   const at = f.at === undefined ? undefined : doc[f.at];
   if (at === undefined) return { from, to, at: UNDATED };
-  if (typeof at !== 'number' || !Number.isInteger(at) || at < 0 || at >= UNDATED) throw new NeuroneDBError('INVALID', `Horodatage invalide : ${String(at)} (id ${doc.id})`);
+  if (typeof at !== 'number' || !Number.isSafeInteger(at) || Math.abs(at) > MAX_DATE) throw new NeuroneDBError('INVALID', `Horodatage invalide : ${String(at)} (id ${doc.id}) ; ms entières, dates de JavaScript (avant 1970 comprises)`);
   return { from, to, at };
 }
 
@@ -854,7 +854,7 @@ export class Engine {
           let hi = b;
           while (lo < hi) {
             const mid = (lo + hi) >>> 1;
-            if (r.sec[mid]! * 1000 + r.ms[mid]! < w[0]) lo = mid + 1;
+            if (r.t[mid]! < w[0]) lo = mid + 1;
             else hi = mid;
           }
         }
@@ -865,7 +865,7 @@ export class Engine {
         const mark = this.nextStamp(seg.meta.n);
         const list: number[] = [];
         for (let x = lo; x < b; x++) {
-          const t = r.sec[x]! * 1000 + r.ms[x]!;
+          const t = r.t[x]!;
           if (!all && t > w[1]) break;
           const v = r.nbr[x]!;
           if (skipOf !== undefined) {
@@ -887,8 +887,7 @@ export class Engine {
         out[k] = list;
       });
       r.nbr.fill(0);
-      r.sec.fill(0);
-      r.ms.fill(0);
+      r.t.fill(0);
     }
     return out;
   }
