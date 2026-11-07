@@ -36,7 +36,7 @@ describe('Chargement en masse par lots', () => {
         const l = await db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS });
         for (let i = 0; i < list.length; i += 300) await l.add(list.slice(i, i + 300));
         const r = await l.commit();
-        expect(r).toMatchObject({ docs: 2000, segments: 8 });
+        expect(r).toMatchObject({ docs: 2000, segments: 1, nodes: new Set(list.flatMap((e) => [e.from, e.to])).size }); // 8 lots, compactés à la validation
         for (let round = 0; round < 2; round++) {
           for (const w of [
             [-Infinity, Infinity],
@@ -56,7 +56,7 @@ describe('Chargement en masse par lots', () => {
             after = page.next;
           } while (after !== null);
           expect(found).toEqual(heavy);
-          expect(db.stats().collections['c']).toMatchObject({ segments: 8, docs: 2000 });
+          expect(db.stats().collections['c']).toMatchObject({ segments: 1, docs: 2000, masks: 0 });
           db.close();
           db = await Engine.open(dir, opts);
         }

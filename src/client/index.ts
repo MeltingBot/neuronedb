@@ -22,6 +22,8 @@ export interface OpenOptions {
   deltaMaxRows?: number;
   /** Documents au plus par segment d'un chargement en masse (500 000 par défaut) : borne la mémoire du chargement. */
   bulkChunkDocs?: number;
+  /** Segments au plus par collection avant une compaction automatique après un vidage (8 par défaut). */
+  maxSegments?: number;
 }
 
 class Rpc {
@@ -90,7 +92,7 @@ export class NeuroneDB {
     const key = opts.key === undefined ? null : new Uint8Array(opts.key);
     try {
       await rpc.call(
-        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows, bulkChunkDocs: opts.bulkChunkDocs } },
+        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows, bulkChunkDocs: opts.bulkChunkDocs, maxSegments: opts.maxSegments } },
         key === null ? [] : [key.buffer],
       );
     } catch (err) {
@@ -135,6 +137,15 @@ export class NeuroneDB {
   /** Supprime des documents par id, en une transaction du delta ; un id inconnu est ignoré. */
   deleteMany(collection: string, ids: string[]): Promise<void> {
     return this.call({ op: 'deleteMany', collection, ids });
+  }
+
+  /**
+   * Réunit les segments de la collection en un seul, sans les versions masquées (le delta est vidé
+   * d'abord). Fait aussi automatiquement après un chargement en masse de plusieurs lots, et quand une
+   * collection dépasse `maxSegments`. Durée proportionnelle à la taille de la collection.
+   */
+  compact(collection: string): Promise<void> {
+    return this.call({ op: 'compact', collection });
   }
 
   /** Vide le delta en segments (sinon fait automatiquement au-delà de `deltaMaxRows`). */

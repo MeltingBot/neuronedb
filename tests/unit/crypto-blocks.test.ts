@@ -51,6 +51,16 @@ function blockCipherSuite(name: string, make: () => Promise<BlockCipher>): void 
       await expect(openFile(c, 'f', sealed.subarray(0, 3 * full), B)).rejects.toThrow(DecryptError);
       await expect(openFile(c, 'f', sealed.subarray(0, sealed.length - 1), B)).rejects.toThrow(DecryptError);
 
+      // Allongé d'un bloc valide d'un autre scellé du même fichier (même id, même clé) : refusé, car
+      // l'ancien dernier bloc a été scellé comme dernier.
+      const longer = await sealFile(c, 'f', data(5 * B), B);
+      const extended = new Uint8Array(sealed.length + full);
+      extended.set(sealed, 0);
+      extended.set(longer.subarray(4 * full, 5 * full), sealed.length);
+      await expect(openFile(c, 'f', extended, B)).rejects.toThrow(DecryptError);
+      // Tronqué au début du scellé plus long : son 4e bloc n'est pas un dernier bloc.
+      await expect(openFile(c, 'f', longer.subarray(0, 4 * full), B)).rejects.toThrow(DecryptError);
+
     });
   });
 }
@@ -100,8 +110,10 @@ describe('clé et données associées', () => {
     await expect(aesGcm(new Uint8Array(16))).rejects.toThrow(RangeError);
   });
 
-  it('données associées distinctes par fichier, bloc et nombre de blocs', () => {
-    const all = [blockAad('a', 0, 2), blockAad('a', 1, 2), blockAad('a', 0, 3), blockAad('b', 0, 2), blockAad('ab', 0, 2)];
+  it('données associées distinctes par fichier, bloc et drapeau de dernier bloc', () => {
+    const all = [blockAad('a', 0, 2), blockAad('a', 1, 2), blockAad('a', 0, 1), blockAad('b', 0, 2), blockAad('ab', 0, 2)];
     expect(new Set(all.map((x) => x.join(','))).size).toBe(all.length);
+    // Le nombre de blocs n'entre plus dans les données associées : seul compte « dernier ou non ».
+    expect(blockAad('a', 0, 2)).toEqual(blockAad('a', 0, 3));
   });
 });

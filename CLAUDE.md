@@ -55,15 +55,16 @@ Ces contraintes viennent de l'architecture actuelle de ZN, et il faut les respec
 API publique **implémentée** (P1, `src/index.ts`) :
 
 ```ts
-const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs?, deltaMaxRows?, bulkChunkDocs? });
+const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs?, deltaMaxRows?, bulkChunkDocs?, maxSegments? });
 await db.ensureCollection('liens', { edges: { from: 'source', to: 'cible', at: 'date' } }); // avant la 1re écriture
 const load = await db.bulkLoad('calls', { edges: DEFAULT_EDGE_FIELDS }); // collection neuve ; documents simples sans `edges`
 await load.add([{ id, from, to, at }]);             // documents JSON `{ id, ... }`, par lots
-await load.commit();                                // un segment par lot de bulkChunkDocs, publiés d'un coup
+await load.commit();                                // un segment par lot de bulkChunkDocs, publiés d'un coup puis compactés
 await db.putMany('calls', docs);                    // une transaction du delta par appel (grouper les écritures)
 await db.deleteMany('calls', ids);
 await db.get('calls', id); await db.getMany('calls', ids);
 await db.flush();                                   // sinon automatique au-delà de deltaMaxRows (50 000)
+await db.compact('calls');                          // un seul segment ; automatique au-delà de maxSegments (8)
 await db.ensureIndex('fiches', 'pays');             // index de champ (chemin pointé), requis par find
 await db.find('fiches', { where: { pays: 'FR' }, limit, after });   // ou { date: { gte, lt } } ; rend { docs, next }
 await db.adjacent('calls', ids, { window });        // collection d'arêtes : paires (nœud, voisin)

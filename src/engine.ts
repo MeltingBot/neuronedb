@@ -17,6 +17,7 @@ import { FileBusyError, type Dir } from './storage/fs';
 import { Manifest } from './storage/manifest';
 import { FILE_ROLES, NAME_CACHE_ENTRIES, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { idOfKey, keysOf, matches, parsePath, rangeOf, type Condition } from './indexes/fields';
+import { mergeSegments } from './storage/compact';
 import { BloomFilter } from './storage/bloom';
 import { Dictionary } from './storage/columns';
 import { DEFAULT_EDGE_FIELDS, UNDATED, unpackAdjacent, type PackedAdjacent } from './shared';
@@ -79,6 +80,11 @@ export interface EngineOptions {
    * chargement est bornée par un lot, plus environ 10 bits par document chargé.
    */
   bulkChunkDocs?: number;
+  /**
+   * Segments au plus par collection avant une compaction automatique, après un vidage (8 par
+   * défaut). La compaction réécrit toute la collection : sur une grosse collection, elle prend du temps.
+   */
+  maxSegments?: number;
   /** @internal Tests : appelé entre la publication d'un vidage et la purge du delta. */
   afterFlushPublish?: () => void;
 }
@@ -87,6 +93,7 @@ export const DEFAULT_CACHE_BYTES = 64 * 2 ** 20;
 export const DEFAULT_SEGMENT_BLOCK_BYTES = 64 * 1024;
 export const DEFAULT_DELTA_MAX_ROWS = 50_000;
 export const DEFAULT_BULK_CHUNK_DOCS = 500_000;
+export const DEFAULT_MAX_SEGMENTS = 8;
 
 /** Déclaration d'une collection, rangée dans le manifeste. */
 interface CollectionMeta {
@@ -338,6 +345,7 @@ export class Engine {
     private readonly deltaMaxRows: number,
     private readonly afterFlushPublish: (() => void) | undefined,
     private readonly bulkChunkDocs: number,
+    private readonly maxSegments: number,
     private delta: DeltaStore | null = null,
   ) {}
 
@@ -377,7 +385,9 @@ export class Engine {
     const cache = new BlockCache(cacheBytes, body.blockBytes);
     const chunk = opts.bulkChunkDocs ?? DEFAULT_BULK_CHUNK_DOCS;
     if (!Number.isInteger(chunk) || chunk < 1) throw new NeuroneDBError('INVALID', 'Taille de lot du chargement en masse invalide');
-    const engine = new Engine(dir, manifest, body, cache, cacheBytes, opts.nameCacheEntries ?? NAME_CACHE_ENTRIES, deltaMaxRows, opts.afterFlushPublish, chunk);
+    const maxSegments = opts.maxSegments ?? DEFAULT_MAX_SEGMENTS;
+    if (!(maxSegments >= 1)) throw new NeuroneDBError('INVALID', 'Nombre maximal de segments invalide');
+    const engine = new Engine(dir, manifest, body, cache, cacheBytes, opts.nameCacheEntries ?? NAME_CACHE_ENTRIES, deltaMaxRows, opts.afterFlushPublish, chunk, maxSegments);
     try {
       for (const [name, meta] of Object.entries(body.collections)) {
         const c = new Collection(meta);
@@ -676,6 +686,29 @@ export class Engine {
       c.adj.clear();
       c.deltaMasks = [];
     }
+    for (const name of written.keys()) if (this.colls.get(name)!.segments.length > this.maxSegments) await this.compact(name);
+  }
+
+  /**
+   * Compaction : réunit tous les segments de la collection en un seul, sans les versions masquées
+   * (le delta est vidé d'abord). Mémoire bornée par des tableaux typés (8 octets par arête, 4 par
+   * nœud et par segment) ; durée proportionnelle à la taille de la collection. Un crash avant la
+   * publication laisse des fichiers orphelins, purgés à l'ouverture.
+   */
+  async compact(collection: string): Promise<void> {
+    const c = this.existing(collection);
+    if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
+    if (this.delta !== null && this.deltaRows > 0) await this.flush();
+    if (c.segments.length <= 1 && c.maskCount === 0) return;
+    const sources = c.segments.map((seg) => ({ seg, masks: c.masks.get(seg.meta.id) }));
+    const meta = await mergeSegments(this.dir, this.manifest.ring, this.body.blockBytes, sources, { edges: c.edges !== null, indexes: c.meta.indexes });
+    const cm: CollectionMeta = { ...c.meta, segments: [meta] };
+    await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: cm } });
+    const old = c.segments;
+    c.meta = cm;
+    c.segments = [await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap)];
+    c.masks = new Map();
+    for (const seg of old) await this.discardSegment(seg);
   }
 
   // ---------- parcours ----------
@@ -1037,6 +1070,11 @@ export class Engine {
 
   // ---------- état ----------
 
+  /** @internal Nœuds des segments de la collection (somme par segment ; exact quand il n'y en a qu'un). */
+  nodeCount(collection: string): number {
+    return this.existing(collection).segments.reduce((n, s) => n + s.meta.n, 0);
+  }
+
   stats(): EngineStats {
     this.check();
     const collections: EngineStats['collections'] = {};
@@ -1095,6 +1133,7 @@ export class BulkLoader {
   private written: { seg: Segment; bloom: BloomFilter; min: string; max: string }[] = [];
   private total = 0;
   private done = false;
+  private published = false;
 
   constructor(
     private readonly engine: Engine,
@@ -1168,8 +1207,9 @@ export class BulkLoader {
         this.collection,
         this.written.map((w) => w.seg),
       );
+      this.published = true;
     } catch (err) {
-      for (const w of this.written) await this.engine.discardSegment(w.seg);
+      if (!this.published) for (const w of this.written) await this.engine.discardSegment(w.seg);
       this.engine.abandon(this.collection);
       throw err;
     } finally {
@@ -1178,9 +1218,12 @@ export class BulkLoader {
       this.ids = [];
       this.bodies = [];
     }
-    const segs = this.written.map((w) => w.seg);
+    const chunks = this.written.length;
     this.written = [];
-    return { nodes: segs.reduce((n, s) => n + s.meta.n, 0), docs: this.total, segments: segs.length };
+    // Plusieurs lots : réunis en un seul segment (chemin rapide des parcours).
+    if (chunks > 1) await this.engine.compact(this.collection);
+    const st = this.engine.stats().collections[this.collection]!;
+    return { nodes: this.engine.nodeCount(this.collection), docs: this.total, segments: st.segments };
   }
 
   /** Abandonne le chargement sans rien publier ; les segments déjà écrits sont supprimés. */

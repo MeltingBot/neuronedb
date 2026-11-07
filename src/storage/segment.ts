@@ -604,6 +604,47 @@ export class Segment {
     });
   }
 
+  // ---------- lectures séquentielles (compaction) ----------
+
+  /** Chaînes [from, to) d'un fichier de chaînes et de son fichier d'offsets. */
+  private async stringsAt(bytes: PagedFile, offsets: PagedFile, from: number, to: number): Promise<string[]> {
+    if (to <= from) return [];
+    const offs = new Uint32Array(to - from + 1);
+    await this.cache.read([{ file: offsets, from: from * 4, to: (to + 1) * 4, out: bytesOf(offs), outAt: 0 }]);
+    const text = new Uint8Array(offs[to - from]! - offs[0]!);
+    await this.cache.read([{ file: bytes, from: offs[0]!, to: offs[to - from]!, out: text, outAt: 0 }]);
+    const out = Array.from({ length: to - from }, (_, i) => decoder.decode(text.subarray(offs[i]! - offs[0]!, offs[i + 1]! - offs[0]!)));
+    text.fill(0);
+    return out;
+  }
+
+  private async u32At(file: PagedFile, from: number, to: number): Promise<Uint32Array> {
+    const out = new Uint32Array(Math.max(0, to - from));
+    if (to > from) await this.cache.read([{ file, from: from * 4, to: to * 4, out: bytesOf(out), outAt: 0 }]);
+    return out;
+  }
+
+  /** Noms de nœuds [from, to) dans l'ordre trié. */
+  sortedNamesAt(from: number, to: number): Promise<string[]> {
+    return this.stringsAt(this.paged.sortedBytes, this.paged.sortedOffsets, from, to);
+  }
+
+  /** Ids denses des noms [from, to) de l'ordre trié. */
+  sortedIdsAt(from: number, to: number): Promise<Uint32Array> {
+    return this.u32At(this.paged.sortedIds, from, to);
+  }
+
+  /** Corps des documents [from, to) de l'ordre des ids ('' si vides). */
+  bodiesAt(from: number, to: number): Promise<string[]> {
+    if (!this.meta.hasBodies) return Promise.resolve(new Array<string>(Math.max(0, to - from)).fill(''));
+    return this.stringsAt(this.paged.bodyBytes, this.paged.bodyOffsets, from, to);
+  }
+
+  /** Positions dans le CSR des documents [from, to) de l'ordre des ids (collection d'arêtes). */
+  docPosAt(from: number, to: number): Promise<Uint32Array> {
+    return this.u32At(this.paged.docPos, from, to);
+  }
+
   /** Ids des documents dans [from, to) de l'ordre des ids (lecture séquentielle, pour un index ou un vidage). */
   async idsAt(from: number, to: number): Promise<string[]> {
     if (to <= from) return [];

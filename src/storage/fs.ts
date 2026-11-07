@@ -58,14 +58,7 @@ class MemoryFile implements SyncFile {
     const limit = this.owner.writeBudget;
     // Écriture interrompue simulée : seuls les `limit` premiers octets arrivent, puis tout échoue.
     const n = limit === null ? buf.length : Math.min(buf.length, limit);
-    let d = this.data;
-    if (at + n > d.length) {
-      const grown = new Uint8Array(at + n);
-      grown.set(d);
-      d = grown;
-    }
-    d.set(buf.subarray(0, n), at);
-    this.owner.store(this.name, d);
+    this.owner.writeAt(this.name, buf.subarray(0, n), at);
     if (limit !== null) {
       this.owner.writeBudget = limit - n;
       if (n < buf.length) throw new Error('Écriture interrompue (simulée)');
@@ -87,24 +80,39 @@ class MemoryFile implements SyncFile {
 
 /** Répertoire en mémoire, pour les tests sous Node. */
 export class MemoryDir implements Dir {
-  private files = new Map<string, Uint8Array>();
+  /** Contenu de chaque fichier : tampon qui grandit par doublement, et longueur utile. */
+  private files = new Map<string, { buf: Uint8Array; len: number }>();
   /** Si non nul : nombre d'octets qu'on peut encore écrire avant une « panne ». */
   writeBudget: number | null = null;
 
   bytes(name: string): Uint8Array {
-    const d = this.files.get(name);
-    if (d === undefined) throw new FileNotFoundError(name);
-    return d;
+    const f = this.files.get(name);
+    if (f === undefined) throw new FileNotFoundError(name);
+    return f.buf.subarray(0, f.len);
   }
 
   store(name: string, data: Uint8Array): void {
-    this.files.set(name, data);
+    this.files.set(name, { buf: data.slice(), len: data.length });
+  }
+
+  /** @internal Écriture à une position, le fichier s'allongeant au besoin (sans recopie quadratique). */
+  writeAt(name: string, data: Uint8Array, at: number): void {
+    const f = this.files.get(name);
+    if (f === undefined) throw new FileNotFoundError(name);
+    const end = at + data.length;
+    if (end > f.buf.length) {
+      const grown = new Uint8Array(Math.max(end, 2 * f.buf.length, 1024));
+      grown.set(f.buf.subarray(0, f.len));
+      f.buf = grown;
+    }
+    f.buf.set(data, at);
+    if (end > f.len) f.len = end;
   }
 
   async open(name: string, create: boolean): Promise<SyncFile> {
     if (!this.files.has(name)) {
       if (!create) throw new FileNotFoundError(name);
-      this.files.set(name, new Uint8Array(0));
+      this.files.set(name, { buf: new Uint8Array(0), len: 0 });
     }
     return new MemoryFile(name, this);
   }

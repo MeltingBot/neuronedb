@@ -12,6 +12,7 @@ export interface OpenArgs {
   busyTimeoutMs?: number;
   deltaMaxRows?: number;
   bulkChunkDocs?: number;
+  maxSegments?: number;
 }
 
 export type Request =
@@ -27,6 +28,7 @@ export type Request =
   | { op: 'putMany'; collection: string; docs: Doc[] }
   | { op: 'deleteMany'; collection: string; ids: string[] }
   | { op: 'flush' }
+  | { op: 'compact'; collection: string }
   | { op: 'ensureIndex'; collection: string; path: string }
   | { op: 'find'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }

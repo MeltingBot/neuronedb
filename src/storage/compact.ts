@@ -1,0 +1,469 @@
+// Compaction : fusion en flux de tous les segments d'une collection en un seul, sans les versions
+// masquées (DESIGN §7, État de la P1). Tout passe par paquets à travers le cache borné ; les fichiers
+// sont écrits en flux (format 2 des blocs). Mémoire : des tableaux typés, 4 octets par nœud et par
+// segment (ancien id dense → rang), 8 octets par arête (ancienne position du CSR → nouvelle) et
+// 4 octets par nœud (offsets) ; une chaîne sur FENCE des noms, des ids et des clés d'index.
+//
+// Le dictionnaire fusionné range les nœuds par rang dans l'ordre trié : l'id dense d'un nœud est son
+// rang, et l'index trié est l'identité.
+
+import type { KeyRing } from '../crypto/keys';
+import { NeuroneDBError } from '../errors';
+import { idOfKey } from '../indexes/fields';
+import { BloomFilter } from './bloom';
+import type { Dir } from './fs';
+import { FENCE, opaqueName, type FileRole, type IndexFiles, type Segment, type SegmentMeta } from './segment';
+import { StreamWriter } from './writer';
+
+const encoder = new TextEncoder();
+const NONE = 0xffffffff;
+const CHUNK = 4096;
+/** Entrées de CSR copiées au plus par lot (10 octets chacune). */
+const MAX_ENTRIES = 1 << 20;
+
+/** Masques visant un segment (vue de `MaskSet` du moteur). */
+export interface MergeMasks {
+  has(id: string): boolean;
+  readonly byNode: Map<number, Map<number, number[]>>;
+}
+
+export interface MergeSource {
+  seg: Segment;
+  masks?: MergeMasks;
+}
+
+/** Lecture par paquets d'une suite de `total` éléments. */
+class Cursor<T> {
+  private buf: T[] = [];
+  private i = 0;
+  private pos = 0;
+
+  constructor(
+    private readonly total: number,
+    private readonly fetch: (from: number, to: number) => Promise<T[]>,
+  ) {}
+
+  /** Vrai s'il faut lire un paquet avant `head`. */
+  get empty(): boolean {
+    return this.i >= this.buf.length && this.pos < this.total;
+  }
+
+  async fill(): Promise<void> {
+    const to = Math.min(this.total, this.pos + CHUNK);
+    this.buf = await this.fetch(this.pos, to);
+    this.i = 0;
+    this.pos = to;
+  }
+
+  /** Élément courant (undefined à la fin) ; `fill` d'abord si `empty`. */
+  get head(): T | undefined {
+    return this.buf[this.i];
+  }
+
+  next(): void {
+    this.i++;
+  }
+}
+
+async function fillAll(cs: Cursor<unknown>[]): Promise<void> {
+  for (const c of cs) if (c.empty) await c.fill();
+}
+
+/** Ouvre les écrivains d'une compaction et sait les abandonner. */
+class Writers {
+  readonly all: StreamWriter[] = [];
+
+  constructor(
+    private readonly dir: Dir,
+    private readonly ring: KeyRing | null,
+    private readonly blockBytes: number,
+  ) {}
+
+  async open(): Promise<StreamWriter> {
+    const w = await StreamWriter.create(this.dir, this.ring, this.blockBytes, opaqueName());
+    this.all.push(w);
+    return w;
+  }
+
+  /** Fichier écrit d'un coup. */
+  async whole(data: Uint8Array): Promise<string> {
+    const w = await this.open();
+    await w.write(data);
+    await w.close();
+    return w.name;
+  }
+
+  async discard(): Promise<void> {
+    for (const w of this.all) {
+      w.abort();
+      await this.dir.remove(w.name).catch(() => {});
+    }
+  }
+}
+
+/** Entiers non signés écrits en flux. */
+class NumStream<T extends Uint32Array | Uint16Array> {
+  private n = 0;
+  constructor(
+    readonly w: StreamWriter,
+    private readonly buf: T,
+  ) {}
+
+  get full(): boolean {
+    return this.n === this.buf.length;
+  }
+
+  push(v: number): void {
+    this.buf[this.n++] = v;
+  }
+
+  async flush(): Promise<void> {
+    if (this.n > 0) await this.w.writeView(this.buf.subarray(0, this.n));
+    this.n = 0;
+  }
+
+  async close(): Promise<void> {
+    await this.flush();
+    await this.w.close();
+  }
+}
+
+/** Chaînes écrites en flux : octets, offsets cumulés (le premier vaut 0), une chaîne sur FENCE gardée. */
+class StringStream {
+  readonly fence: string[] = [];
+  count = 0;
+  private parts: Uint8Array[] = [];
+  private total = 0;
+  private readonly offs: NumStream<Uint32Array>;
+
+  private constructor(
+    private readonly bytes: StreamWriter,
+    offsets: StreamWriter,
+  ) {
+    this.offs = new NumStream(offsets, new Uint32Array(CHUNK));
+    this.offs.push(0);
+  }
+
+  static async open(ws: Writers): Promise<StringStream> {
+    return new StringStream(await ws.open(), await ws.open());
+  }
+
+  get names(): [string, string] {
+    return [this.bytes.name, this.offs.w.name];
+  }
+
+  get full(): boolean {
+    return this.parts.length >= CHUNK || this.offs.full;
+  }
+
+  push(s: string): void {
+    if (this.count % FENCE === 0) this.fence.push(s);
+    const b = encoder.encode(s);
+    this.parts.push(b);
+    this.total += b.length;
+    this.offs.push(this.total);
+    this.count++;
+  }
+
+  async flush(): Promise<void> {
+    for (const p of this.parts) await this.bytes.write(p);
+    this.parts = [];
+    await this.offs.flush();
+  }
+
+  async close(): Promise<void> {
+    await this.flush();
+    await this.bytes.close();
+    await this.offs.close();
+  }
+}
+
+/**
+ * Fusionne les segments (du plus ancien au plus récent) en un seul, sans les versions masquées, et
+ * écrit ses index pour les chemins donnés. Ne publie rien : l'appelant publie le segment rendu. En
+ * cas d'échec, les fichiers écrits sont supprimés.
+ */
+export async function mergeSegments(
+  dir: Dir,
+  ring: KeyRing | null,
+  blockBytes: number,
+  sources: MergeSource[],
+  opts: { edges: boolean; indexes: readonly string[] },
+): Promise<SegmentMeta> {
+  const ws = new Writers(dir, ring, blockBytes);
+  try {
+    return await merge(ws, sources, opts);
+  } catch (err) {
+    await ws.discard();
+    throw err;
+  }
+}
+
+async function merge(ws: Writers, sources: MergeSource[], opts: { edges: boolean; indexes: readonly string[] }): Promise<SegmentMeta> {
+  const k = sources.length;
+  const files = {} as Record<FileRole, string>;
+
+  // ---------- 1. dictionnaire des nœuds (fusion des listes triées) ----------
+  const remap = sources.map(({ seg }) => new Uint32Array(seg.meta.n).fill(NONE));
+  const dict = await StringStream.open(ws);
+  const sorted = await StringStream.open(ws);
+  const sortedIds = new NumStream(await ws.open(), new Uint32Array(CHUNK));
+  const bloom = BloomFilter.empty(sources.reduce((n, { seg }) => n + seg.meta.n, 0));
+  let n = 0;
+  if (opts.edges) {
+    const cur = sources.map(
+      ({ seg }) =>
+        new Cursor(seg.meta.n, async (a, b) => {
+          // Lectures l'une après l'autre : le cache épingle les blocs d'une lecture à la fois.
+          const names = await seg.sortedNamesAt(a, b);
+          const ids = await seg.sortedIdsAt(a, b);
+          return names.map((name, i) => ({ name, id: ids[i]! }));
+        }),
+    );
+    for (;;) {
+      await fillAll(cur);
+      let min: string | undefined;
+      for (const c of cur) {
+        const h = c.head;
+        if (h !== undefined && (min === undefined || h.name < min)) min = h.name;
+      }
+      if (min === undefined) break;
+      for (let s = 0; s < k; s++) {
+        const h = cur[s]!.head;
+        if (h !== undefined && h.name === min) {
+          remap[s]![h.id] = n;
+          cur[s]!.next();
+        }
+      }
+      dict.push(min);
+      sorted.push(min);
+      sortedIds.push(n);
+      bloom.add(min);
+      n++;
+      if (dict.full || sorted.full) await Promise.all([dict.flush(), sorted.flush()]);
+      if (sortedIds.full) await sortedIds.flush();
+    }
+  }
+  await dict.close();
+  await sorted.close();
+  await sortedIds.close();
+  [files.dictBytes, files.dictOffsets] = dict.names;
+  [files.sortedBytes, files.sortedOffsets] = sorted.names;
+  files.sortedIds = sortedIds.w.name;
+  files.fence = await ws.whole(encoder.encode(JSON.stringify(sorted.fence)));
+  files.bloom = await ws.whole(bloom.encode());
+
+  // ---------- 2. CSR : voisins de chaque nœud, fusionnés par horodatage, masques déduits ----------
+  // entryMap[s][ancienne position] = nouvelle position (NONE : entrée masquée).
+  const entryMap = sources.map(({ seg }) => (opts.edges ? new Uint32Array(2 * seg.meta.edges).fill(NONE) : new Uint32Array(0)));
+  // Un masque saute une entrée de son triplet (nœud, voisin, horodatage), pas forcément celle du document
+  // masqué : quand deux arêtes ont le même triplet, l'entrée d'un document vivant peut avoir été sautée.
+  // Pour ces triplets seulement (bornés par les masques), on garde une entrée conservée de secours.
+  const spare = sources.map(() => new Map<string, number>());
+  const offsets = new Uint32Array(n + 1);
+  const nbr = new NumStream(await ws.open(), new Uint32Array(CHUNK));
+  const sec = new NumStream(await ws.open(), new Uint32Array(CHUNK));
+  const ms = new NumStream(await ws.open(), new Uint16Array(CHUNK));
+  let entries = 0;
+  let minKey = Infinity;
+  let maxKey = -Infinity;
+  if (opts.edges) {
+    // Anciens ids, par segment, dans l'ordre trié : leur rang croît.
+    const cur = sources.map(({ seg }) => new Cursor(seg.meta.n, async (a, b) => Array.from(await seg.sortedIdsAt(a, b))));
+    let r = 0;
+    while (r < n) {
+      // Lot de rangs [r, r1) dont les plages copiées tiennent dans MAX_ENTRIES.
+      const parts: { s: number; u: number; rank: number }[] = [];
+      let total = 0;
+      let r1 = r;
+      while (r1 < n) {
+        await fillAll(cur);
+        const here: { s: number; u: number; rank: number }[] = [];
+        let len = 0;
+        for (let s = 0; s < k; s++) {
+          const u = cur[s]!.head;
+          if (u !== undefined && remap[s]![u] === r1) {
+            here.push({ s, u, rank: r1 });
+            len += sources[s]!.seg.offsets[u + 1]! - sources[s]!.seg.offsets[u]!;
+          }
+        }
+        if (parts.length > 0 && total + len > MAX_ENTRIES) break;
+        for (const p of here) cur[p.s]!.next();
+        parts.push(...here);
+        total += len;
+        r1++;
+      }
+      // Copie des plages, segment par segment.
+      const copies = new Map<number, Awaited<ReturnType<Segment['ranges']>>>();
+      const bySeg = new Map<number, number[]>();
+      parts.forEach((p, i) => {
+        let l = bySeg.get(p.s);
+        if (l === undefined) bySeg.set(p.s, (l = []));
+        l.push(i);
+      });
+      const slot = new Array<number>(parts.length);
+      for (const [s, idx] of bySeg) {
+        copies.set(s, await sources[s]!.seg.ranges(idx.map((i) => parts[i]!.u)));
+        idx.forEach((i, j) => (slot[i] = j));
+      }
+      let p = 0;
+      for (let rank = r; rank < r1; rank++) {
+        // Entrées du nœud : (horodatage, segment, ancienne position, voisin) de chaque segment qui le contient.
+        const list: { t: number; s: number; old: number; v: number; sec: number; ms: number; spare: string | null }[] = [];
+        while (p < parts.length && parts[p]!.rank === rank) {
+          const { s, u } = parts[p]!;
+          const c = copies.get(s)!;
+          const a = c.starts[slot[p]!]!;
+          const b = c.starts[slot[p]! + 1]!;
+          const base = sources[s]!.seg.offsets[u]!;
+          const skipOf = sources[s]!.masks?.byNode.get(u);
+          let used: Map<number, number[]> | null = null;
+          for (let x = a; x < b; x++) {
+            const t = c.sec[x]! * 1000 + c.ms[x]!;
+            const v = c.nbr[x]!;
+            if (skipOf !== undefined) {
+              const ats = used?.get(v) ?? skipOf.get(v);
+              const at = ats?.indexOf(t) ?? -1;
+              if (at >= 0) {
+                const rest = ats!.slice();
+                rest.splice(at, 1);
+                (used ??= new Map()).set(v, rest);
+                continue;
+              }
+            }
+            const nv = remap[s]![v]!;
+            if (nv === NONE) throw new NeuroneDBError('CORRUPT', 'Compaction : voisin hors du dictionnaire');
+            const masked = skipOf?.get(v)?.includes(t) === true;
+            list.push({ t, s, old: base + (x - a), v: nv, sec: c.sec[x]!, ms: c.ms[x]!, spare: masked ? `${u}:${v}:${t}` : null });
+          }
+          p++;
+        }
+        list.sort((x, y) => x.t - y.t || x.s - y.s || x.old - y.old);
+        for (const e of list) {
+          if (e.spare !== null) spare[e.s]!.set(e.spare, entries);
+          entryMap[e.s]![e.old] = entries++;
+          nbr.push(e.v);
+          sec.push(e.sec);
+          ms.push(e.ms);
+          if (e.t < minKey) minKey = e.t;
+          if (e.t > maxKey) maxKey = e.t;
+          if (nbr.full) await Promise.all([nbr.flush(), sec.flush(), ms.flush()]);
+        }
+        offsets[rank + 1] = entries;
+      }
+      for (const c of copies.values()) (c.nbr.fill(0), c.sec.fill(0), c.ms.fill(0));
+      r = r1;
+    }
+  }
+  await nbr.close();
+  await sec.close();
+  await ms.close();
+  files.nbr = nbr.w.name;
+  files.sec = sec.w.name;
+  files.ms = ms.w.name;
+  files.offsets = await ws.whole(new Uint8Array(offsets.buffer));
+
+  // ---------- 3. documents, par id (fusion), versions masquées écartées ----------
+  const hasBodies = sources.some(({ seg }) => seg.meta.hasBodies);
+  const ids = await StringStream.open(ws);
+  const bodies = hasBodies ? await StringStream.open(ws) : null;
+  const docPos = new NumStream(await ws.open(), new Uint32Array(CHUNK));
+  const cur = sources.map(
+    ({ seg }) =>
+      new Cursor(seg.meta.docs, async (a, b) => {
+        const i = await seg.idsAt(a, b);
+        const bo = await seg.bodiesAt(a, b);
+        const pos = opts.edges ? await seg.docPosAt(a, b) : null;
+        return i.map((id, j) => ({ id, body: bo[j]!, pos: pos?.[j] ?? 0, at: a + j }));
+      }),
+  );
+  let docs = 0;
+  for (;;) {
+    await fillAll(cur);
+    let min: string | undefined;
+    for (const c of cur) {
+      const h = c.head;
+      if (h !== undefined && (min === undefined || h.id < min)) min = h.id;
+    }
+    if (min === undefined) break;
+    let live: { s: number; body: string; pos: number; at: number } | null = null;
+    for (let s = 0; s < k; s++) {
+      const h = cur[s]!.head;
+      if (h === undefined || h.id !== min) continue;
+      cur[s]!.next();
+      if (sources[s]!.masks?.has(min)) continue;
+      if (live !== null) throw new NeuroneDBError('CORRUPT', `Compaction : deux versions visibles de ${min}`);
+      live = { s, body: h.body, pos: h.pos, at: h.at };
+    }
+    if (live === null) continue;
+    ids.push(min);
+    bodies?.push(live.body);
+    if (opts.edges) {
+      let np = entryMap[live.s]![live.pos]!;
+      if (np === NONE) {
+        // Son entrée a été sautée à la place de celle d'une arête masquée de même triplet.
+        const [e] = await sources[live.s]!.seg.edgesAt([live.at]);
+        np = spare[live.s]!.get(`${e!.src}:${e!.dst}:${e!.at}`) ?? NONE;
+        if (np === NONE) throw new NeuroneDBError('CORRUPT', `Compaction : arête visible ${min} sans entrée dans le CSR`);
+      }
+      docPos.push(np);
+    }
+    docs++;
+    if (ids.full || bodies?.full) await Promise.all([ids.flush(), bodies?.flush()]);
+    if (docPos.full) await docPos.flush();
+  }
+  if (opts.edges && entries !== 2 * docs) throw new NeuroneDBError('CORRUPT', `Compaction : ${entries} entrées pour ${docs} arêtes`);
+  await ids.close();
+  await bodies?.close();
+  await docPos.close();
+  [files.docBytes, files.docOffsets] = ids.names;
+  files.docFence = await ws.whole(encoder.encode(JSON.stringify(ids.fence)));
+  files.docPos = docPos.w.name;
+  if (bodies !== null) [files.bodyBytes, files.bodyOffsets] = bodies.names;
+  else {
+    files.bodyBytes = await ws.whole(new Uint8Array(0));
+    files.bodyOffsets = await ws.whole(new Uint8Array(0));
+  }
+  files.masks = await ws.whole(encoder.encode('[]'));
+
+  // ---------- 4. index de champ : fusion des index de chaque segment ----------
+  const indexes: Record<string, IndexFiles> = {};
+  for (const path of opts.indexes) {
+    const out = await StringStream.open(ws);
+    const icur = sources.map(({ seg }) => {
+      const idx = seg.indexes.get(path);
+      if (idx === undefined) throw new NeuroneDBError('CORRUPT', `Compaction : index ${path} manquant dans un segment`);
+      return new Cursor(idx.count, (a, b) => idx.read(a, b));
+    });
+    for (;;) {
+      await fillAll(icur);
+      let min: string | undefined;
+      let from = -1;
+      for (let s = 0; s < k; s++) {
+        const h = icur[s]!.head;
+        if (h !== undefined && (min === undefined || h < min)) (min = h), (from = s);
+      }
+      if (min === undefined) break;
+      icur[from]!.next();
+      if (sources[from]!.masks?.has(idOfKey(min))) continue;
+      out.push(min);
+      if (out.full) await out.flush();
+    }
+    await out.close();
+    const [bytes, offs] = out.names;
+    indexes[path] = { bytes, offsets: offs, fence: await ws.whole(encoder.encode(JSON.stringify(out.fence))), count: out.count };
+  }
+
+  return {
+    kind: 'edges',
+    id: opaqueName(),
+    n,
+    edges: opts.edges ? docs : 0,
+    docs,
+    hasBodies,
+    minKey: entries === 0 ? 0 : minKey,
+    maxKey: entries === 0 ? -1 : maxKey,
+    files,
+    indexes,
+  };
+}

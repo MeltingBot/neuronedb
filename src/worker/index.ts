@@ -84,6 +84,8 @@ async function handle(req: Request): Promise<unknown> {
       return need().deleteMany(req.collection, req.ids);
     case 'flush':
       return need().flush();
+    case 'compact':
+      return need().compact(req.collection);
     case 'ensureIndex':
       return need().ensureIndex(req.collection, req.path);
     case 'find':

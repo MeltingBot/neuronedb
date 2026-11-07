@@ -35,6 +35,12 @@ export class BloomFilter {
     return f;
   }
 
+  /** Filtre vide dimensionné pour `capacity` valeurs, rempli ensuite par `add`. */
+  static empty(capacity: number): BloomFilter {
+    const m = Math.max(64, Math.ceil((capacity * BITS_PER_ITEM) / 8) * 8);
+    return new BloomFilter(new Uint8Array(m / 8), K);
+  }
+
   static decode(bytes: Uint8Array): BloomFilter {
     if (bytes.length < 4 + 8 || bytes[0] === 0) throw new RangeError('Filtre de Bloom invalide');
     return new BloomFilter(bytes.slice(4), bytes[0]!);
@@ -47,7 +53,7 @@ export class BloomFilter {
     return out;
   }
 
-  private add(v: string): void {
+  add(v: string): void {
     const m = this.bits.length * 8;
     const [a, b] = hash2(v);
     for (let i = 0; i < this.k; i++) {

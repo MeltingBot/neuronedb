@@ -2,27 +2,35 @@
 // dernier peut être plus court), chacun scellé indépendamment. Un bloc se relit seul, sans
 // déchiffrer le reste du fichier.
 //
-// Données associées de chaque bloc : version du format, id du fichier, index du bloc et nombre
-// total de blocs. Un bloc déplacé, échangé entre fichiers, réordonné ou un fichier tronqué de
-// blocs entiers est donc refusé.
+// Données associées de chaque bloc : version du format, id du fichier, index du bloc et drapeau
+// « dernier bloc ». Un bloc déplacé, échangé entre fichiers ou réordonné est refusé (index, id) ; un
+// fichier tronqué de blocs entiers aussi (son nouveau dernier bloc n'a pas été scellé comme dernier),
+// de même qu'un fichier allongé (l'ancien dernier bloc l'a été). Le drapeau, à la place du nombre
+// total de blocs (format 1), permet de sceller en flux, sans connaître la taille à l'avance.
 
 import { DecryptError, type BlockCipher } from './cipher';
 
-export const SEALED_FORMAT_VERSION = 1;
+export const SEALED_FORMAT_VERSION = 2;
 export const DEFAULT_BLOCK_BYTES = 256 * 1024;
 
 const encoder = new TextEncoder();
 
-export function blockAad(fileId: string, index: number, count: number): Uint8Array {
+/** Données associées du bloc `index` d'un fichier ; `final` : c'est son dernier bloc. */
+export function blockAadFinal(fileId: string, index: number, final: boolean): Uint8Array {
   const id = encoder.encode(fileId);
-  const aad = new Uint8Array(4 + 4 + id.length + 4 + 4);
+  const aad = new Uint8Array(4 + 4 + id.length + 4 + 1);
   const v = new DataView(aad.buffer);
   v.setUint32(0, SEALED_FORMAT_VERSION, true);
   v.setUint32(4, id.length, true);
   aad.set(id, 8);
   v.setUint32(8 + id.length, index, true);
-  v.setUint32(12 + id.length, count, true);
+  aad[12 + id.length] = final ? 1 : 0;
   return aad;
+}
+
+/** Données associées du bloc `index` d'un fichier de `count` blocs. */
+export function blockAad(fileId: string, index: number, count: number): Uint8Array {
+  return blockAadFinal(fileId, index, index === count - 1);
 }
 
 export interface SealedLayout {
