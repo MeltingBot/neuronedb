@@ -70,7 +70,7 @@ Les moteurs analytiques (Druid, ClickHouse, Lance, Tantivy) traitent ce cas avec
   - le build WASM officiel de SQLite3MultipleCiphers et sa licence ;
   - son fonctionnement sur `opfs-sahpool` dans Chromium et Firefox ;
   - la clé brute ;
-  - les tests de crash du DESIGN (§7, P1) ;
+  - les tests de crash du DESIGN (§7, P1) ; *réponse (§9.4) : atomicité et durabilité tenues après arrêt du Worker et SIGKILL du navigateur ; coupure de courant et quota non testés* ;
   - ce qui reste en clair, au regard de la promesse « aucun octet en clair » du §6 : selon le chiffre retenu, SQLite3MC peut-il laisser en clair l'en-tête de la page 1 (« SQLite format 3 ») ? Le VFS SAH-pool écrit-il en clair, en tête de chaque fichier OPFS, le chemin logique de la base ? Si oui, il faut le nuancer au §6 et le ranger avec les fuites de métadonnées. *Réponse (§9.3) : avec une clé, l'en-tête SQLite n'est pas en clair, mais le chemin logique l'est.*
 
   Si D1 passe ces tests, la durabilité du delta reste confiée à SQLite, et notre propre code de durabilité se réduit aux segments immuables et au manifeste.
@@ -553,13 +553,76 @@ Sous Chromium, le gain est de 10 à 20 %. Sous Firefox, il va de 28 à 44 % par 
 - La signature cosign du build SQLite3MC n'a pas été vérifiée, seulement sa somme SHA-256.
 - Sous Firefox, `performance.now()` est arrondi à la milliseconde.
 
-**Ce qui est vérifié pour D1 (§2)** : build officiel et licence MIT ; fonctionnement sur `opfs-sahpool` sous Chromium et Firefox ; clé brute ; mauvaise clé refusée ; ce qui reste en clair (le chemin logique, pas l'en-tête SQLite). **Reste à faire** : les tests de crash.
+**Ce qui est vérifié pour D1 (§2)** : build officiel et licence MIT ; fonctionnement sur `opfs-sahpool` sous Chromium et Firefox ; clé brute ; mauvaise clé refusée ; ce qui reste en clair (le chemin logique, pas l'en-tête SQLite). Les tests de crash sont faits au §9.4.
 
 **Reste à faire pour trancher entre A′ et B**
-1. Delta (banc 6), avec ses tests de crash : sans lui, l'écart d'import et de taille ne dit rien du coût des écritures courantes.
+1. ~~Delta (banc 6), avec ses tests de crash~~ : fait pour D1 au §9.4.
 2. Segments avec un cache borné de blocs déchiffrés (modèle du §6), pour mesurer le coût du chiffrement pendant les requêtes, et non plus seulement à l'ouverture.
 3. Hiérarchie de clés et noms de fichiers opaques (§6).
 4. A/B entre TypeScript et Rust sur le noyau (banc 2) : il n'est utile que si un cas reste lent, ce qui n'est le cas d'aucune requête aujourd'hui. Un cœur ChaCha20 vectorisé à la main ne se justifie que si le déchiffrement devient le point dur avec le cache borné (point 2).
+
+### 9.4 Banc 6 : le delta en option D1 (2026-11-07, Chromium 156 et Firefox 157)
+
+**Verdict : D1 passe les tests de crash du banc 6 dans les deux navigateurs.** On le garde pour le delta, avec trois limites :
+- ces tests couvrent le plantage d'un onglet ou du navigateur, **pas la coupure de courant ni le plantage du système** ;
+- le quota n'a pas été testé ;
+- le chemin logique reste en clair.
+
+Le journal maison (D2) n'a pas été construit : le critère du §9 ne le demande que si D1 échoue.
+
+Fichiers `bench/results/2026-11-07-delta-{chromium,firefox}-d1.json`. Code : `bench/delta-run.ts` (pilote Playwright), `bench/delta-main.ts` (scénarios), `bench/delta-worker.ts` (une connexion par Worker). Commande : `npm run bench:delta -- --browsers chromium,firefox --label …`.
+
+**Montage**
+- Même binaire que les variantes `sqlite3mc` du §9.3 (SQLite3MultipleCiphers 2.6.1, SIMD128), posé sur `opfs-sahpool`. Il est mesuré sans clé, puis avec une clé brute en ChaCha20-Poly1305.
+- Réglages constatés : `journal_mode = delete` (rollback), `synchronous = 2` (FULL), pages de 8 Kio, cache de 16 Mio.
+- Le schéma est celui d'un petit delta : une table `docs` (id, appelant, appelé, horodatage, document JSON), sans rowid, avec deux index (appelant, temps) et (appelé, temps). Il est versionné par `user_version`, et une version plus récente que celle du code est refusée.
+- Les documents sont simulés et déterministes. Chacun porte un marqueur ASCII propre à la phase, que l'on cherche ensuite en clair dans tous les fichiers OPFS. Le passage sans clé sert de témoin : le scan y retrouve **tous** les marqueurs, dans la base comme dans le journal chaud (le fichier de journal d'environ 1,25 Mo contient en clair les anciennes pages des documents retouchés).
+
+**Écritures courantes** (médiane de 3 passages, base neuve à chaque passage)
+
+| | Chromium sans clé | Chromium avec clé | Firefox sans clé | Firefox avec clé |
+|---|---|---|---|---|
+| 20 000 documents, 1 transaction | 477 ms | 526 ms | 213 ms | 258 ms |
+| 20 000 documents, 200 transactions de 100 | 3,97 s | 5,63 s | 9,77 s | 12,46 s |
+| une transaction de 100 documents, p50 / p95 | 19 / 26 ms | 27 / 48 ms | 49 / 60 ms | 62 / 78 ms |
+| 500 retouches, 1 transaction | 13 ms | 12 ms | 16 ms | 13 ms |
+| 500 retouches, une transaction chacune, p50 / p95 | 1,9 / 2,6 ms | 2,0 / 2,7 ms | 3 / 4 ms | 4 / 5 ms |
+| 500 suppressions, 1 transaction | 25 ms | 35 ms | 94 ms | 127 ms |
+| réouverture après fermeture propre (module + base ; la première lecture ajoute 1 à 6 ms) | 98 ms | 86 ms | 135 ms | 151 ms |
+| taille sur disque (39 500 documents) | 13,6 Mo | 13,5 Mo | 13,6 Mo | 13,5 Mo |
+
+- Le chiffrement coûte **+10 à +21 %** sur un gros lot, et **+27 à +42 %** sur les lots de 100 validés un par un, ce qui frôle ou dépasse le seuil de 30 %. Sur une retouche isolée, il se voit à peine (Firefox arrondit à la milliseconde). Le coût d'une validation croît avec le nombre de pages touchées (19 ms pour 100 documents contre 1,9 ms pour une retouche sous Chromium). La part du `flush()` (`synchronous = FULL`) et celle des pages d'index n'ont pas été séparées : non mesuré. Firefox valide 1,6 à 2,6 fois plus lentement que Chromium.
+- La taille ne change pas avec la clé : le surcoût par page de SQLite3MC est absorbé dans les pages de 8 Kio.
+- Ces chiffres valent pour un delta de quelques dizaines de milliers de documents. Ils ne se comparent pas aux opérations du §9.3, mesurées sur la base entière de 5 M d'appels.
+
+**Tests de crash**
+
+Une longue transaction retouche 3 000 documents déjà validés (leurs anciennes pages partent dans le journal), puis en insère 200 000, en signalant l'avancement toutes les 10 000 lignes. Elle dure environ 2,7 s sous Chromium. Le cache de 16 Mio déborde : des pages modifiées sont donc écrites dans la base **avant** la validation, jusqu'à 36 Mo après 120 000 lignes. Le retour arrière par le journal est donc réellement exercé.
+
+| Interruption | Points | Chromium (sans / avec clé) | Firefox (sans / avec clé) |
+|---|---|---|---|
+| `Worker.terminate()` | 6 points d'avancement, au début de la validation, juste après | 8/8 et 8/8 | 8/8 et 8/8 |
+| SIGKILL de tous les processus du navigateur | 20 000 et 120 000 lignes insérées, juste après la validation ; ×2 | 6/6 et 6/6 | 6/6 et 6/6 |
+| mauvaise clé, puis absence de clé | — | refusées (`SQLITE_NOTADB`), base intacte avec la bonne clé | idem |
+
+- Un test réussit si `PRAGMA integrity_check` répond `ok` et si la base est **exactement** dans l'état d'avant (même empreinte de tous les documents) ou dans celui d'après, jamais un mélange : c'est l'atomicité. Une fois la validation signalée, l'état d'après est exigé : c'est la durabilité, vérifiée 4 fois sur 4 par navigateur après un SIGKILL.
+- **Sous Chromium, `Worker.terminate()` n'est pas un crash fiable** : un Worker occupé va parfois au bout de sa transaction (dans le fichier versionné, état d'après aux points `progress:15` et `progress:19`, alors que la validation n'a lieu qu'à 2,7 s ; dès `progress:6` lors d'un passage d'essai). Sous Firefox, l'arrêt est immédiat : même au signal « validation en cours », on retrouve l'état d'avant. Le SIGKILL interrompt bien dans les deux navigateurs (état d'avant à 20 000 et 120 000 lignes insérées).
+- **Après un crash, Chromium garde les fichiers du pool jusqu'à 2,2 s** : les handles d'un Worker terminé ne sont pas relâchés tout de suite. Une réouverture qui réessaie trop vite s'enraye, car chaque essai raté reprend des handles. Le banc attend donc que tous les fichiers soient libres, en les sondant un par un avec des handles qu'il referme aussitôt. NeuroneDB devra faire de même à l'ouverture. À la fermeture propre, `pauseVfs()` relâche les handles sans délai. Sous Firefox, la reprise après un arrêt du Worker prend 0,14 à 0,57 s. Après un SIGKILL, dans un navigateur relancé, elle prend 0,1 à 0,5 s dans les deux navigateurs.
+
+**Ce qui reste en clair** (avec clé)
+- Aucun des marqueurs de données : ni dans la base, ni dans le journal chaud laissé par un crash (scanné avant la reprise), ni après la reprise. Le témoin sans clé les y trouve tous.
+- **Le chemin logique** (`/delta.sqlite3`, `/delta.sqlite3-journal`) est écrit en tête de chaque fichier du pool (§9.3). Les noms des fichiers OPFS, eux, sont opaques (`.opfs-sahpool/.opaque/…`).
+- Après une validation ou une reprise, les fichiers du pool qui servaient au journal sont ramenés à 4 096 octets (l'en-tête du pool) : leur contenu est tronqué, pas seulement marqué libre. Ce que le système de fichiers garde des blocs libérés n'est pas vérifié.
+- Les tailles de fichiers restent visibles : celle de la base trahit le volume du delta.
+
+**Module** : `sqlite3.wasm` de SQLite3MC fait 1 028 Kio (456 Kio après gzip -9), contre 849 Kio (393 Kio) pour le build officiel. Son JS fait 435 Kio (93 Kio après gzip), contre 628 Kio (170 Kio). En tout, environ 550 Kio compressés, chargés à l'ouverture et pas à l'import du package. En option B, c'est un module de plus à côté du noyau Rust (§2).
+
+**Limites**
+- **Coupure de courant et plantage du système : non testés.** Un SIGKILL laisse dans le cache du système d'exploitation ce que le navigateur a déjà écrit. `synchronous = FULL` fait appeler `flush()` au VFS à chaque validation, mais rien ici ne vérifie que le navigateur et le système vont jusqu'au disque.
+- **Quota : non testé.** Sous Firefox, la préférence `dom.quotaManager.temporaryStorage.fixedLimit` (100 Mio) n'a pas limité OPFS : plus de 3 Go ont été écrits avant l'arrêt manuel du passage. Le scénario `quota` existe (`--scenarios quota`, plafonné à 256 Mo), mais il lui faut un autre moyen d'imposer une limite. Sous Chromium, on n'en connaît pas de simple.
+- Un seul client par base : le pool SAH prend tous ses fichiers en exclusivité. L'ouverture de la même base par deux Workers (ZN et un plugin, par exemple) n'est pas traitée ici.
+- Non testés non plus : la corruption (bit modifié dans une page, page déplacée) et `PRAGMA rekey`.
+- Une seule machine, et des passages de 3 mesures : les écarts de moins de 20 % entre navigateurs ne sont pas significatifs.
 
 ## 10. Questions ouvertes
 

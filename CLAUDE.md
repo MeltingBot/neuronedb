@@ -138,6 +138,7 @@ npm run test          # vitest (unitaires, Node) ; charge rust/neuronedb-crypto/
 npm run generate      # génération des jeux de données simulés
 npm run bench         # bancs de mesure, résultats dans bench/results/ (--size, --engines, --browsers, --label)
 npm run bench:summary # synthèse des résultats
+npm run bench:delta   # banc 6 : delta SQLite3MC, écritures et tests de crash (BIGDATA.md §9.4)
 npm run dev           # page de banc interactive, port 5179
 npm run build:crypto  # recompile le module Rust/WASM (XChaCha20-Poly1305, SIMD128)
 npm run test:crypto   # tests natifs du module Rust
