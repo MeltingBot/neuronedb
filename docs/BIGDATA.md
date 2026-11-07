@@ -259,7 +259,9 @@ Le chiffrement est une **propriété du format**, réalisée dans le noyau : **a
 
 **Delta** : avec l'option D1 (§2), le delta est chiffré par SQLite3MultipleCiphers, avec une sous-clé dérivée de la clé de données. Le reste de cette section s'applique aux segments, au manifeste et, en option D2, au journal.
 
-**Primitive : XChaCha20-Poly1305**, dans le noyau Rust (crate `chacha20poly1305` de RustCrypto).
+**Décision (2026-11-07) : AES-256-GCM via WebCrypto** (DESIGN, décisions 4 et 7). Sous cache borné, XChaCha20 en Rust/WASM coûte 2 à 4 fois plus qu'AES-GCM (§9.6), et l'exécution asynchrone de WebCrypto ne gêne pas, puisque le chargement des blocs est déjà asynchrone. Le texte ci-dessous décrit le choix initial, conservé pour mémoire.
+
+*Choix initial* — **Primitive : XChaCha20-Poly1305**, dans le noyau Rust (crate `chacha20poly1305` de RustCrypto).
 - Le chiffrement est logiciel, à temps constant et synchrone : il s'insère dans la boucle d'E/S du noyau sans allers-retours asynchrones vers WebCrypto.
 - Le nonce de 192 bits est tiré au hasard à chaque bloc, sans risque de collision ni compteur à tenir.
 - AES-GCM via WebCrypto reste l'option de repli, si un banc (§9) le montre nettement plus rapide.
@@ -299,6 +301,8 @@ Le chiffrement est une **propriété du format**, réalisée dans le noyau : **a
 **Export** : l'export en flux rend des données en clair à l'hôte. C'est l'hôte qui décide de les rechiffrer dans ses propres archives.
 
 ## 7. Le noyau Rust/WASM (`neuronedb-core`)
+
+**Décision (2026-11-07)** : la v0 est écrite en **TypeScript** (DESIGN, décision 7). Tous les bancs ont été mesurés en TypeScript, et le chiffre retenu, AES-GCM, ne demande pas de module Rust. Ce noyau reste la piste prioritaire si un besoin est mesuré (banc 2 du §9). Le reste de cette section décrit la piste.
 
 Avec un stockage en segments, Rust n'est plus réservé à quelques modules isolés (DESIGN §5, « Langage ») : il devient le **noyau de calcul**, et TypeScript reste l'enveloppe.
 

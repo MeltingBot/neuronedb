@@ -1,8 +1,17 @@
 # NeuroneDB — Conception
 
-Statut : POC, P0 terminée. Générateur de données (§6) et bancs de référence (§7.1) en place ; résultats dans `bench/results/`. Dernière mise à jour : 2026-11-07.
+Statut : POC. P0 et bancs de validation terminés ([BIGDATA.md](BIGDATA.md) §9.1 à §9.6) ; l'architecture est figée ci-dessous, le moteur lui-même n'est pas encore écrit. Dernière mise à jour : 2026-11-07.
 
-> **Réorientation en réflexion** : [BIGDATA.md](BIGDATA.md) propose un moteur relationnel-vectoriel (segments en colonnes immuables, algèbre creuse, plongements, statistiques et motifs, noyau Rust/WASM, chiffrement natif de tout le format). Il remet en question la v0 sur SQLite (§4 et §5), le chiffrement par VFS (§5) et « TypeScript d'abord » (§5, Langage). Tant que les bancs de BIGDATA.md §9 n'ont pas tranché, ce document reste la référence.
+> **Décisions (2026-11-07)**, chacune appuyée sur un banc de BIGDATA.md :
+> 1. **Option B** : segments immuables en colonnes, plus un petit delta modifiable. La v0 sur SQLite (A′) est écartée : Q2 sur l'année en 164 à 528 ms, 1,5 Go sur disque, import en masse obligatoire (§7.1 ; BIGDATA §9.1 à §9.3, §9.5).
+> 2. **Format de segment dérivé du format v3 des bancs** : positions rangées dans l'ordre de Hilbert, matérialisation tardive, blocs de **64 Kio** (BIGDATA §9.2, §9.6).
+> 3. **Cache borné de blocs déchiffrés** : rien de volumineux n'est déchiffré à l'ouverture. Budget **réglable par l'hôte**, **64 Mio par défaut** (BIGDATA §9.5, §9.6).
+> 4. **Chiffre : AES-256-GCM via WebCrypto**, à la place de XChaCha20-Poly1305 prévu au BIGDATA §6. Sous cache borné, il coûte 2 à 4 fois moins (BIGDATA §9.6). Clé brute fournie par l'hôte, inchangé.
+> 5. **Delta : SQLite3MultipleCiphers (option D1)**, qui passe les tests de crash dans les deux navigateurs (BIGDATA §9.4).
+> 6. **Critère du chiffrement** : surcoût relatif inférieur à 30 % ; à défaut, comparaison en absolu avec A′ chiffrée, au même budget de mémoire (BIGDATA §9). L'option B le passe (BIGDATA §9.5, §9.6).
+> 7. **TypeScript d'abord** ; Rust/WASM seulement pour un module dont le besoin est mesuré (banc 2 de BIGDATA §9, non lancé). Le noyau Rust du BIGDATA §7 reste la piste prioritaire si un besoin apparaît : Rust offre des garanties de solidité (types, tests natifs, fuzzing) qu'on ne s'interdit pas.
+>
+> Points ouverts, non mesurés : partitions et compaction, fusion du delta avec les segments à la lecture, vidage du delta en segment, hiérarchie de clés et noms de fichiers opaques, mémoire allouée bornée (§5), plusieurs clients sur une même base (§5).
 
 ## 1. Objectif
 
@@ -45,25 +54,27 @@ Q8 montre que l'index 2D ne sert pas qu'à la géographie. Toute application qui
 | Option | Statut | Ce qu'on en retient |
 |---|---|---|
 | **Kùzu** (base graphe embarquée, Cypher, WASM) | Dépôt archivé le 2025-10-10 (dernière version 0.11.3), après un rachat révélé en février 2026. Forks RyuGraph et LadybugDB ; build WASM maintenu non confirmé. | Écarté. **Leçon : ne pas dépendre d'un tiers pour le cœur.** |
-| **SQLite WASM** (VFS `opfs-sahpool`) | Stable, maintenu par l'équipe SQLite. Build officiel `@sqlite.org/sqlite-wasm` 3.53.4 (`3.53.4-build2`, vérifié le 2026-10-19 avec `PRAGMA compile_options`) : **FTS5, R*Tree, JSON, fonctions mathématiques, `dbstat` et `sqlite_dbpage` présents**, taille de page par défaut 8192. | **Socle de stockage de la v0.** |
+| **SQLite WASM** (VFS `opfs-sahpool`) | Stable, maintenu par l'équipe SQLite. Build officiel `@sqlite.org/sqlite-wasm` 3.53.4 (`3.53.4-build2`, vérifié le 2026-10-19 avec `PRAGMA compile_options`) : **FTS5, R*Tree, JSON, fonctions mathématiques, `dbstat` et `sqlite_dbpage` présents**, taille de page par défaut 8192. | Socle de la version précédente de ce document. **Dans la v0 : le delta seulement**, dans le build SQLite3MultipleCiphers (§5). |
 | **DuckDB-WASM + spatial** | Extension spatial disponible en WASM. Extension graphe DuckPGQ en WASM non confirmée. | Analytique uniquement. Pas un moteur transactionnel. |
 | **RxDB, PouchDB** | NoSQL orienté documents | Aucun index graphe, géographique ou temporel natif. |
 | **SurrealDB WASM** | Multi-modèle | Écarté : il dépend d'un moteur tiers. |
 
 ## 4. Principe : NeuroneDB se définit par son API, pas par son stockage
 
-*Remis en question : voir [BIGDATA.md](BIGDATA.md) §1 et §8. Le principe d'une API indépendante du stockage est conservé ; la v0 sur SQLite ne l'est peut-être pas.*
+- L'API publique est le contrat ; le format sur disque peut évoluer derrière elle (versionné, avec migrations). Les applications clientes n'ont rien à changer.
+- **Le stockage est le nôtre** : segments en colonnes immuables, écrits une fois puis publiés par un manifeste. L'immutabilité retire l'essentiel du risque de durabilité. La seule partie modifiable, le delta, confie sa durabilité à SQLite (SQLite3MultipleCiphers).
+- Cette décision fait entrer dans la v0 ce que la version précédente de ce document réservait à la P5 (« noyau maison ») : les mesures de la P0 en remplissaient la condition, car SQLite était le facteur limitant sur le graphe, le volume et l'import (§7.1).
+- **Points de comparaison** conservés dans `bench/` : IndexedDB (Dexie), SQLite WASM seul, et A′ chiffrée (SQLite3MultipleCiphers avec un graphe CSR en mémoire), la référence chiffrée à battre.
 
-- **v0 = surcouche de SQLite WASM.** SQLite stocke les données et garantit leur durabilité (journal, reprise après crash), c'est-à-dire la partie la plus risquée d'un moteur. NeuroneDB y ajoute les index spécialisés, le planificateur et l'API.
-- **Plus tard, et seulement si les mesures le montrent**, un noyau de stockage maison (arbre LSM sur OPFS) pourra remplacer SQLite **derrière la même API**. Les applications clientes n'auront rien à changer.
-- **Points de comparaison** pour vérifier le gain à chaque phase : IndexedDB (via Dexie), et SQLite WASM utilisé seul.
+## 5. Architecture v0 (option B)
 
-## 5. Architecture v0
+Le détail et les mesures sont dans [BIGDATA.md](BIGDATA.md) (§2 à §6, §9). Cette section fixe ce que la v0 implémente.
 
 ### Exécution
 - **Tout le moteur tourne dans un Worker.** `FileSystemSyncAccessHandle`, l'accès synchrone à OPFS, n'existe que là.
 - Côté thread principal, un client léger (proxy RPC) envoie les requêtes, reçoit les résultats et gère les abonnements.
-- Le package ne charge rien au moment de l'import : SQLite WASM (environ 1 Mo) n'est téléchargé qu'à l'appel de `open()`.
+- Le package ne charge rien au moment de l'import. SQLite3MultipleCiphers (environ 1 Mo de WASM, 550 Kio compressés) n'est téléchargé qu'à l'appel de `open()`.
+- **Un seul client par base**, pour l'instant. Le VFS `opfs-sahpool` du delta prend ses fichiers en exclusivité (BIGDATA §9.4). Plusieurs clients du même onglet (l'hôte et ses plugins) passent donc par la même instance. Plusieurs onglets sur une même base : non traité, à étudier.
 
 ### Modèle de données
 - **Collections de documents JSON** sans schéma imposé.
@@ -72,30 +83,36 @@ Q8 montre que l'index 2D ne sert pas qu'à la géographie. Toute application qui
 - **Normalisation des identifiants** (E.164, e-mail, IMEI, IBAN, IP…). Des fonctions utilitaires sont exportées, que l'appelant applique avant d'écrire.
 
 ### Stockage
+- **Segments immuables en colonnes** (BIGDATA §2, §3), écrits à l'import ou au vidage du delta, puis publiés par un **manifeste** sur deux emplacements alternés, avec un numéro de génération. Un crash ne laisse que des fichiers orphelins, supprimés à l'ouverture.
+- **Format** dérivé du format v3 des bancs (`bench/engines/segments.ts`) :
+  - colonnes typées, avec des codecs légers (u8, u16, u32, point fixe à 6 décimales vérifié à l'aller-retour) ;
+  - positions rangées dans l'ordre de Hilbert, la ligne d'import étant conservée pour les identifiants ;
+  - CSR temporel symétrique pour le voisinage, index (entité, temps), index inversé pour le texte ;
+  - matérialisation tardive : on ne lit les colonnes non indexées qu'à la fin d'une requête.
+- **Ce que le format de production ajoute au format des bancs** (non mesuré) : partitions par période et compaction ; identifiants de documents quelconques (pas seulement un numéro de ligne) ; dictionnaire des identifiants paginé (FST ou équivalent) au lieu d'un JSON chargé en clair ; colonnes extraites des champs déclarés par `ensureIndex` ; statistiques par segment.
+- **Delta** : une petite base SQLite3MultipleCiphers sur `opfs-sahpool`, en journal *rollback* et `synchronous = FULL`. Elle reçoit les ajouts, les retouches et les suppressions logiques, et elle est fusionnée avec les segments à la lecture. Au-delà d'un seuil, elle est vidée dans un nouveau segment. Fusion et vidage : non prototypés.
+  - Les écritures sont groupées par l'hôte : une validation par lot, par exemple une par vidage de Y.js, plutôt qu'une par document. Le chiffrement coûte +27 à +42 % sur des lots de 100 validés un par un (BIGDATA §9.4).
+- **Schéma et format versionnés** dès la v0, avec des migrations explicites. Une version plus ancienne de NeuroneDB refuse d'ouvrir en écriture une base plus récente.
 
-*Remis en question : segments immuables et chiffrement natif du format, voir [BIGDATA.md](BIGDATA.md) §2 et §6.*
+### Chiffrement
+- **Clé brute de 32 octets fournie par l'hôte.** NeuroneDB ne dérive jamais de clé à partir d'un mot de passe et ne gère aucun mot de passe. Sans clé, le même format est écrit en clair.
+- **Segments et manifeste** : AES-256-GCM via WebCrypto, par blocs de 64 Kio scellés indépendamment (`nonce ‖ chiffré ‖ étiquette`). Les données associées sont la version du format, l'id du fichier, l'index du bloc et le nombre de blocs. Un bloc déplacé, échangé ou un fichier tronqué de blocs entiers est refusé (`src/crypto/blocks.ts`).
+- **Delta** : chiffrement natif de SQLite3MultipleCiphers (ChaCha20-Poly1305), avec une clé brute.
+- **Hiérarchie de clés** (BIGDATA §6) : une clé de données aléatoire propre à la base, enveloppée par la clé de l'hôte, et des sous-clés par fichier et pour le delta (HKDF via WebCrypto). Elle permet un `rekey` en temps constant. Non implémentée.
+- **Ce qui reste visible sur le disque** : les tailles de fichiers ; le chemin logique du delta, écrit en clair par `opfs-sahpool` ; les noms des fichiers de segments, tant qu'ils ne sont pas opaques (BIGDATA §9.3, §9.4).
 
-- **SQLite WASM sur OPFS.** Le VFS est à choisir en P1 : `opfs-sahpool` du build officiel, ou celui de wa-sqlite.
-- **Documents** : une table par collection, avec `id`, le corps JSON et des colonnes extraites pour les champs indexés. Les propriétés libres peuvent être indexées à la demande grâce aux index sur expression (`json_extract`).
-- **Chiffrement par page** avec une **clé brute fournie par l'hôte** (32 octets). NeuroneDB ne dérive jamais de clé et ne gère aucun mot de passe. Deux pistes, à comparer en P1 :
-  - un VFS qui chiffre chaque page en AEAD, en utilisant les octets réservés par page (« reserved bytes ») pour le nonce et le tag, comme SQLCipher ;
-  - un build WASM de SQLite3MultipleCiphers.
-  
-  Le chiffrement par page couvre **aussi les index et le journal**.
-- Écritures dans des transactions. **Schéma versionné** dès la v0, avec des migrations explicites. Une version plus ancienne de NeuroneDB refuse d'ouvrir en écriture une base plus récente.
+### Mémoire
+- **Cache borné de blocs déchiffrés** : une requête annonce les plages qu'elle va lire. Les blocs manquants sont lus et déchiffrés en lot, épinglés le temps d'une étape, puis évincés au-delà du budget et effacés. Le budget est réglable à l'ouverture, avec 64 Mio par défaut. Une étape peut le dépasser le temps d'épingler ses blocs : 92 à 95 Mo au plus pour 64 Mio sur le jeu large (BIGDATA §9.6).
+- **Reste en clair en permanence** : les petites structures qui servent à planifier les lectures (offsets, rectangles de Hilbert, termes de l'index inversé), environ 5 Mo sur le jeu large, plus le dictionnaire des identifiants tant qu'il n'est pas paginé.
+- **À faire en P1** : borner aussi la mémoire allouée. Le prototype alloue un tampon à la taille de chaque fichier, dont seuls les blocs présents contiennent des données : il borne le clair, pas la mémoire. Le moteur doit paginer dans une arène de taille fixe.
 
 ### Index
-1. **Primaires et secondaires** : clé primaire, et index sur expression déclarés à l'exécution (`ensureIndex`).
-2. **Voisinage** : table `edges(src, dst, type, t, id)` sans rowid, indexée sur `(src, type, t)` et `(dst, type, t)`. Requêtes Q1 à Q3.
-   - **Apport propre de NeuroneDB** : un cache de voisinage compact (format CSR) en mémoire dans le Worker. Il sert les parcours à plusieurs sauts et les nœuds très connectés (standards, antennes, comptes collecteurs), sur lesquels les requêtes SQL récursives s'effondrent.
-3. **2D** : tables virtuelles R*Tree, une pour la géographie et une pour les coordonnées arbitraires (canvas). Repli : une colonne de cellule H3, indexée. Requêtes Q4, Q5 et Q8.
-4. **Temps** : index sur l'instant, plus un R*Tree à une dimension `(début, fin)` pour les intervalles. Il répond directement à « quels intervalles recoupent cette fenêtre ». Requêtes Q2 et Q4 à Q6.
-   - **Précision** : le R*Tree standard stocke des flottants 32 bits. Un horodatage en millisecondes y est décalé de près d'une minute (mesuré : 54 s d'écart). On utilise donc `rtree_i32` avec des **secondes** (exact jusqu'en 2038, ou avec un décalage d'origine au-delà), et on refiltre sur la valeur exacte de la table principale.
-   - Même chose pour l'espace : le R*Tree arrondit vers l'extérieur, il donne des **candidats**, et le filtre exact (distance, polygone) s'applique ensuite.
-5. **Plein texte** : FTS5.
-6. **Vectoriel** : `sqlite-vec` si son build WASM convient, sinon un index HNSW en Rust/WASM dont les données sont stockées dans une table SQLite. Les vecteurs sont quantifiés (int8 ou binaires).
-   - Les embeddings sont calculés par un **`EmbeddingProvider` injecté par l'hôte**. NeuroneDB n'embarque aucun modèle. Sans fournisseur, l'index vectoriel reste inactif.
-   - Requête Q7.
+1. **Primaires et secondaires** : clé primaire, et index déclarés à l'exécution (`ensureIndex`), qui deviennent des colonnes extraites des segments.
+2. **Voisinage** : CSR temporel symétrique (voisins triés par horodatage), parcours niveau par niveau. Requêtes Q1 à Q3. Les nœuds très connectés sont connus à la construction.
+3. **2D** : index de Hilbert par blocs de 128 points, avec rectangle englobant exact, sur des lignes rangées dans le même ordre. Il sert à la géographie comme aux coordonnées d'un canvas. Requêtes Q4, Q5 et Q8. Un R-tree dynamique en mémoire servira les coordonnées modifiables du delta.
+4. **Temps** : horodatages exacts en secondes (u32) plus millisecondes (u16), dans le CSR et l'index (entité, temps). Les intervalles `(début, fin)` sont à concevoir.
+5. **Plein texte** : index inversé, avec la tokenisation de FTS5 `unicode61`. Le classement BM25 est à faire.
+6. **Vectoriel** : colonnes quantifiées et parcours exhaustif préfiltré (BIGDATA §4.2), avec des embeddings calculés par un **`EmbeddingProvider` injecté par l'hôte**. NeuroneDB n'embarque aucun modèle. Sans fournisseur, l'index vectoriel reste inactif. Requête Q7 : non mesurée.
 
 ### Requêtes
 - **Une API de composition, pas un langage de requête** :
@@ -103,17 +120,14 @@ Q8 montre que l'index 2D ne sert pas qu'à la géographie. Toute application qui
   - graphe : `neighbors`, `commonNeighbors`, `path` ;
   - espace et temps : `inArea`, `inViewport`, `inWindow`, `coPresence`, `histogram` ;
   - sémantique : `similar`.
-- **Planificateur** : il estime la sélectivité de chaque contrainte (taille de la fenêtre temporelle, surface de la zone, degré du nœud). Il part de l'index le plus sélectif, puis filtre avec les autres. Pour Q7, il réduit d'abord les candidats par le graphe et le temps, puis lance la recherche vectorielle sur ce sous-ensemble.
+- **Planificateur** : il part de l'index le plus sélectif, avec des statistiques exactes tirées des segments. Pour Q7, il réduit d'abord les candidats par le graphe et le temps, puis lance la recherche vectorielle sur ce sous-ensemble.
 - **Requêtes réactives** : `subscribe(query, callback)`. Les notifications sont groupées par lot. L'hôte peut s'en servir comme cache d'affichage.
 - **Pagination et limites** systématiques. Aucune requête ne renvoie un volume non borné.
-- **Ne pas laisser le planificateur de SQLite choisir l'ordre des jointures du graphe.** Mesuré en P0 : pour l'expansion d'un front (table temporaire jointe aux appels sur `(caller, ts)`), SQLite préfère l'index sur `ts` et sonde le front à chaque ligne. Quand la fenêtre couvre toute la période, il lit toute la table (×12 sur Q1 dès le jeu small). Le `CROSS JOIN`, qui impose de partir du front, corrige le plan. Le planificateur de NeuroneDB doit fixer lui-même l'ordre d'exécution, comme prévu.
 - **Export en flux** d'une collection, pour que l'hôte puisse produire ses propres archives sans dépendre du format interne.
 
 ### Langage
-
-*Remis en question : un noyau Rust/WASM porterait le calcul, voir [BIGDATA.md](BIGDATA.md) §7.*
-
-La v0 est écrite surtout en **TypeScript**, au-dessus de SQLite. Rust/WASM n'est utilisé que pour un module dont le besoin est **mesuré** : parcours de graphe sur les nœuds très connectés, HNSW, FST pour un dictionnaire d'identifiants (crates candidates `fst`, `h3o`, une implémentation HNSW ; compilation `wasm32` à vérifier).
+- **TypeScript d'abord** : tout ce qui a été mesuré dans les bancs l'est en TypeScript sur des tableaux typés.
+- Rust/WASM seulement pour un module dont le besoin est **mesuré** (banc 2 de BIGDATA §9 : A/B TypeScript contre Rust sur le noyau du graphe). Le module `rust/neuronedb-crypto` (XChaCha20) reste un module de banc : il n'est plus nécessaire en production, puisque le chiffre est AES-GCM.
 
 ## 6. Jeu de données de test : entièrement simulé
 
@@ -148,16 +162,15 @@ La v0 est écrite surtout en **TypeScript**, au-dessus de SQLite. Rust/WASM n'es
 
 Règle : on ne passe à la phase suivante que si la précédente justifie de continuer.
 
-Après la P0, les bancs de validation de [BIGDATA.md](BIGDATA.md) §9 s'intercalent avant la P1 : ils décident entre la v0 décrite ici et le moteur relationnel-vectoriel.
-
 | Phase | Contenu | Condition pour continuer |
 |---|---|---|
-| **P0** | Générateur de données + bancs de référence : IndexedDB (Dexie) et SQLite WASM seul, sur les opérations courantes (écriture en lot de 20k documents, ouverture, mise à jour et suppression de 500) et sur Q1 à Q8. Pour Q7, sans fournisseur d'embeddings, la P0 mesure seulement la partie plein texte (FTS5) combinée au graphe et au temps ; la partie sémantique est mesurée en P3. | Chiffres de référence obtenus |
-| **P1** | Stockage v0 : VFS OPFS, chiffrement par page, schéma, API de base, **tests de crash** (fermeture pendant une transaction, quota atteint, mauvaise clé, réouverture) | Gain net par rapport à IndexedDB chiffré |
-| **P2** | Index voisinage, temps et 2D, planificateur, cache de voisinage | Seuil de référence Q2 atteint |
-| **P3** | FTS5, vecteurs, `EmbeddingProvider` | Seuils de Q7 atteints |
-| **P4** | Intégration dans une première application hôte | Usage de l'hôte inchangé, base de 5 M d'événements navigable |
-| P5 | Noyau de stockage maison (LSM sur OPFS) | Uniquement si SQLite est mesuré comme le facteur limitant |
+| **P0** (faite) | Générateur de données + bancs de référence : IndexedDB (Dexie) et SQLite WASM seul, sur les opérations courantes et sur Q1 à Q8 (§7.1) | Chiffres de référence obtenus |
+| **Bancs de validation** (faits) | BIGDATA §9.1 à §9.6 : segments contre SQLite, coût du chiffrement des deux côtés, delta et tests de crash, cache borné, ordre de Hilbert et taille des blocs | Décisions du début de ce document |
+| **P1** | **Socle du moteur dans `src/`** : API publique (`open`, `close`, `putMany`, `deleteMany`, `get`, `find`) et client RPC vers le Worker ; format de segment, cache borné dans une arène de taille fixe (mémoire allouée bornée), chiffrement AES-GCM par blocs ; manifeste ; delta SQLite3MC, et sa fusion avec les segments à la lecture ; vidage du delta en segment ; hiérarchie de clés et noms de fichiers opaques. **Tests de crash** du manifeste et du vidage, mauvaise clé, réouverture. Les bancs mesurent ensuite le moteur de `src/`, et non plus des prototypes | Q1 à Q8 identiques aux prototypes ; seuils du §8 tenus, chiffré, avec 64 Mio de cache ; mémoire du Worker mesurée |
+| **P2** | Planificateur et statistiques exactes ; `subscribe` ; partitions et compaction ; requêtes par fenêtre (`inViewport`, `inWindow`) paginées ; banc 2 (TypeScript contre Rust) si un parcours reste au-delà de son seuil | Seuils du §8 tenus sur 5 M d'événements, avec des écritures dans le delta |
+| **P3** | Vecteurs, `EmbeddingProvider`, Q7 sémantique ; BM25 | Seuils de Q7 atteints |
+| **P4** | Intégration dans une première application hôte (côté hôte) | Usage de l'hôte inchangé, base de 5 M d'événements navigable |
+| P5 | Couche découverte, statistiques et motifs (BIGDATA §4.2 à §4.4, bancs 3, 5 et 7) | Q9 à Q14 retrouvés |
 | P6 | Réplication par journal d'opérations | Recherche |
 
 ### 7.1 Bancs P0 (`bench/`, `npm run bench -- --size … --engines sqlite,sqlite-cache,dexie --browsers chromium,firefox`)
@@ -202,27 +215,35 @@ Toutes les requêtes sont justes (vérité de terrain), et les configurations d'
 
 ## 8. Critères de validation
 
-| Critère | Seuil |
-|---|---|
-| **Q2, 2 sauts sur 5 M d'événements (seuil de référence, validé)** | **p95 < 100 ms** |
-| Q1, Q5, Q8 | p95 < 100 ms (proposé) |
-| Q3, Q4 | p95 < 500 ms (proposé) |
-| Q7 après filtrage par le graphe et le temps | p95 < 300 ms, et les scénarios injectés dans les 20 premiers résultats (proposé) |
-| Opérations courantes (P1, chiffré contre IndexedDB chiffré) | meilleures qu'IndexedDB (proposé) |
-| Import de 5 M d'événements, index compris | quelques minutes, dans le Worker (proposé) |
-| Mémoire du Worker | < 500 Mo (proposé) |
-| Surcoût du chiffrement | < 30 % (proposé) |
+Mesures du prototype retenu : option B, AES-256-GCM, blocs de 64 Kio, cache de 64 Mio, jeu large (5 M d'appels), p95 de l'algorithme commun des bancs (BIGDATA §9.6, fichiers `bench/results/2026-11-07-large-segments-aes-paged-b64-c64-*-leviers.json`). Tous les cas sont justes sur la vérité de terrain. **Le moteur de `src/` devra les retrouver.**
 
-Seul le seuil de référence est validé. Les autres sont à ajuster après la P0. Mesures de référence (Dexie et SQLite seul) : §7.1. **Aucune référence n'atteint le seuil de Q2 sur toute l'année (164 ms au mieux).** **Non mesurés** : mémoire du Worker, surcoût du chiffrement, Q7 sémantique.
+| Critère | Seuil | Prototype, Chromium 156 | Prototype, Firefox 157 |
+|---|---|---|---|
+| **Q2, 2 sauts sur toute l'année (seuil de référence, validé)** | **p95 < 100 ms** | 2,6 ms ✓ | 11 ms ✓ |
+| Q1 voisins communs | p95 < 100 ms (proposé) | 0,9 ms ✓ | 3 ms ✓ |
+| Q5 zone et créneau | p95 < 100 ms (proposé) | 1,1 ms ✓ | 5 ms ✓ |
+| Q8 fenêtre 2D, sans limite / 1 000 premiers | p95 < 100 ms (proposé) | 11 / 0,5 ms ✓ | 19 / 1 ms ✓ |
+| Q3 plus court chemin, 4 sauts au plus | p95 < 500 ms (proposé) | 253 ms ✓ | 391 ms ✓ |
+| Q4 co-présence | p95 < 500 ms (proposé) | 2,4 ms ✓ | 6 ms ✓ |
+| Q7 après filtrage par le graphe et le temps | p95 < 300 ms, scénarios dans les 20 premiers (proposé) | 9,1 ms ✓, plein texte seulement | 23 ms ✓, plein texte seulement |
+| Import de 5 M d'événements, index compris | quelques minutes, dans le Worker (proposé) | 19 s ✓ | 35 s ✓ |
+| Surcoût du chiffrement | < 30 % en relatif ; à défaut, meilleur en absolu que A′ chiffrée au même budget (décidé) | passé : spatial et texte 0 à 16 %, Q2 sur l'année +18 à +41 % selon la méthode, absolu meilleur sur les requêtes lourdes (BIGDATA §9.6) | idem, mesures plus bruitées |
+| Mémoire du Worker | < 500 Mo (proposé) | **non mesurée** ; le prototype ne borne que le clair (§5, Mémoire) | idem |
+| Opérations courantes dans le delta, chiffré | meilleures qu'IndexedDB chiffré (proposé) | **non comparé** : delta mesuré seul (BIGDATA §9.4), Dexie n'est pas chiffré dans les bancs | idem |
+
+Seul le seuil de Q2 est validé ; les autres sont des propositions. Q2 depuis un numéro de service, très connecté, prend 248 et 433 ms (pas de seuil). Les parcours lourds (Q3, Q2 à 3 sauts, Q2 depuis un numéro de service) paient encore +67 à +149 % de déchiffrement : un budget séparé pour le graphe, ou des blocs plus grands pour le CSR, restent à mesurer.
 
 ## 9. Risques
 
-- **Fiabilité des données.** SQLite garantit la durabilité, mais **le VFS de chiffrement est notre code**, et un bug à cet endroit peut corrompre des pages. Les tests de crash sont donc obligatoires dès la P1. Ce risque devient majeur si la P5 est lancée.
-- **Mémoire par onglet.** Les moteurs embarqués plantent quand ils dépassent les limites du navigateur. Il faut lire par blocs et ne jamais tout charger.
-- **Quotas OPFS, Safari.** Les quotas varient selon les navigateurs, et les données peuvent être évincées sans `navigator.storage.persist()`.
+- **Fiabilité des données : le format est notre code.** Le format de segment, le cache, le manifeste et le vidage du delta n'ont pas l'âge de SQLite. L'immutabilité limite le risque, mais les tests de crash et le fuzzing du décodage et du déchiffrement sont obligatoires dès la P1.
+- **Dépendance à SQLite3MultipleCiphers pour le delta** : un build tiers, maintenu par une seule personne, et un second format sur disque (BIGDATA §2). En repli, le journal maison (option D2) reste décrit au BIGDATA §2.
+- **Mémoire par onglet.** Les moteurs embarqués plantent quand ils dépassent les limites du navigateur. Le cache borne le clair, mais la mémoire allouée n'est pas encore bornée (§5, Mémoire) : c'est le premier point de la P1.
+- **Durabilité non vérifiée face à une coupure de courant**, et quota non testé (BIGDATA §9.4). Les tests de crash ont tué le Worker ou le navigateur, pas la machine.
+- **Quotas OPFS, Safari.** Les quotas varient selon les navigateurs, et les données peuvent être évincées sans `navigator.storage.persist()`. Safari n'a pas été mesuré.
 - **Compatibilité entre versions.** Format versionné, et une version ancienne ne doit jamais corrompre une base plus récente.
-- **Effort.** La v0 est surtout du code bien spécifié et mesurable. Un noyau maison (P5) resterait long, parce que valider la durabilité demande du temps réel d'exécution. Aucune durée n'est chiffrée avant la P0.
-- **Compatibilité des navigateurs.** OPFS et `SyncAccessHandle` ne se comportent pas de la même façon sous Chrome, Firefox et Safari. Il faut mesurer sur chacun.
+- **Mesures sur une seule machine.** La même référence varie de 1,2 à 5 fois d'un passage à l'autre (BIGDATA §9.5) : seules les colonnes d'un même passage se comparent finement. Firefox arrondit à la milliseconde.
+- **Compatibilité des navigateurs.** OPFS et `SyncAccessHandle` ne se comportent pas de la même façon sous Chrome, Firefox et Safari. Par exemple, Chromium garde jusqu'à 2 s les fichiers d'un Worker terminé (BIGDATA §9.4). Il faut mesurer sur chacun.
+- **Effort** : non chiffré.
 
 ## Sources
 

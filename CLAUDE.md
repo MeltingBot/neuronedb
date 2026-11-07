@@ -13,13 +13,13 @@ Guide de développement de NeuroneDB, à l'usage de Claude Code.
 
 Il tourne dans un Worker, stocke ses données sur OPFS et les chiffre avec une clé fournie par l'application qui l'utilise.
 
-- **Statut** : POC, P0 terminée (générateur et bancs de référence, voir `docs/DESIGN.md` §7.1). Le moteur lui-même n'est pas implémenté. Une réorientation est en réflexion dans [docs/BIGDATA.md](docs/BIGDATA.md) : moteur relationnel-vectoriel, noyau Rust/WASM, chiffrement natif. Elle remet en question la v0 sur SQLite décrite plus bas. Le banc 1 de cette note (segments en colonnes contre SQLite, coût du chiffrement des deux côtés) est fait : résultats au §9.1 à §9.6 de BIGDATA.md (§9.4 : delta, §9.5 et §9.6 : cache borné), code des prototypes dans `bench/engines/` et `src/{storage,indexes,crypto}/`.
+- **Statut** : POC. P0 et bancs de validation terminés (`docs/DESIGN.md` §7.1, [docs/BIGDATA.md](docs/BIGDATA.md) §9.1 à §9.6). **Architecture figée le 2026-11-07** (décisions en tête du DESIGN) ; le moteur de `src/` n'est pas encore écrit (P1). Code des prototypes dans `bench/engines/` et `src/{storage,indexes,crypto}/`.
 - **Premier consommateur prévu** : ZeroNeurone (ZN), où il remplacera Dexie à terme, sans changer l'usage de ZN.
 - **Licence envisagée** : MIT.
 
-**v0 = surcouche de SQLite WASM.** SQLite stocke et garantit la durabilité. NeuroneDB indexe, planifie les requêtes et expose l'API. NeuroneDB est défini par **son API, pas par son stockage**. Un noyau de stockage maison (arbre LSM sur OPFS) pourra remplacer SQLite plus tard, uniquement si les mesures le justifient (P5), sans changer l'API.
+**v0 = option B** (DESIGN §4, §5) : **segments immuables en colonnes**, écrits une fois puis publiés par un manifeste, et lus à travers un **cache borné de blocs déchiffrés** (64 Mio par défaut, réglable) ; chiffrement **AES-256-GCM via WebCrypto**, par blocs de 64 Kio ; un petit **delta modifiable dans SQLite3MultipleCiphers**, fusionné à la lecture puis vidé en segment. NeuroneDB est défini par **son API, pas par son stockage** : le format est versionné et peut évoluer derrière l'API.
 
-**Document de conception** : [docs/DESIGN.md](docs/DESIGN.md). Il contient les requêtes de référence Q1 à Q8, l'architecture v0, les index, les phases P0 à P6, les critères et les risques. Il fait foi pour le moteur : on le tient à jour à chaque décision.
+**Document de conception** : [docs/DESIGN.md](docs/DESIGN.md). Il contient les décisions, les requêtes de référence Q1 à Q8, l'architecture v0 (option B), les index, les phases P0 à P6, les critères (avec les mesures du prototype) et les risques. [docs/BIGDATA.md](docs/BIGDATA.md) garde le raisonnement et le détail des bancs. Il fait foi pour le moteur : on le tient à jour à chaque décision.
 
 *Contexte facultatif* (local, privé, ignoré par git, absent d'un clone) : `../zeroneurone/doc_perso/etudes/neuronedb-poc.md` décrit l'intégration côté ZN (Y.js, vues pilotées par requête, plugins). On n'en recopie jamais d'éléments privés dans ce dépôt.
 
@@ -42,14 +42,14 @@ Ces contraintes viennent de l'architecture actuelle de ZN, et il faut les respec
 | Besoin de ZN | Ce que NeuroneDB doit offrir |
 |---|---|
 | Chiffrement déjà géré par ZN (DEK 32 octets dérivée par PBKDF2 ou WebAuthn PRF, `encryptionService.ts`) | `open({ key })` accepte une **clé brute** (`Uint8Array` de 32 octets). **NeuroneDB ne dérive jamais de clé et ne gère aucun mot de passe.** Il doit aussi fonctionner sans clé, car le chiffrement est optionnel dans ZN. |
-| Y.js reste la source de vérité des données éditées | NeuroneDB se comporte comme une **persistance et un moteur d'index**. Il ne sait rien des CRDT. Il offre des écritures en lot idempotentes (`putMany`, `deleteMany`) et les requêtes. |
+| Y.js reste la source de vérité des données éditées | NeuroneDB se comporte comme une **persistance et un moteur d'index**. Il ne sait rien des CRDT. Il offre des écritures en lot idempotentes (`putMany`, `deleteMany`) et les requêtes. ZN groupe ses écritures (une validation par vidage de Y.js) : le chiffrement du delta coûte +27 à +42 % sur des petits lots validés un par un (BIGDATA §9.4). |
 | Les stores Zustand deviendront le cache d'une requête | **Requêtes réactives** : `subscribe(query, callback)`, avec des notifications groupées (par lot, pas par ligne). |
 | Les vues de ZN doivent charger seulement ce qui est affiché | Requêtes `inViewport` (2D canvas), `inArea` (géo), `inWindow` (temps), avec pagination et limites. |
 | Propriétés libres, sans ontologie imposée | Documents JSON sans schéma. Index sur un champ **déclaré à l'exécution** (`ensureIndex(collection, path)`). |
 | Embeddings fournis par un plugin (OneNeurone) | Interface `EmbeddingProvider` **injectée par l'hôte**. Sans fournisseur, l'index vectoriel est simplement inactif. NeuroneDB n'embarque aucun modèle. |
 | Export et backup ZIP de ZN | `exportCollection` en flux (stream), pour que ZN reste capable de produire un ZIP lisible sans NeuroneDB. |
-| Plugins ZN et ZN dans le même onglet | Une instance par base nommée. Plusieurs clients peuvent ouvrir la même base. Le Worker est partagé ou propre à chaque base (à décider en P1). |
-| Bundle de ZN | **Package ESM, `sideEffects: false`, rien n'est chargé à l'import.** SQLite WASM (environ 1 Mo) n'est téléchargé qu'à l'appel de `open()`. ZN fera un `import()` dynamique. |
+| Plugins ZN et ZN dans le même onglet | Une instance par base nommée, **partagée** par ZN et ses plugins : le VFS `opfs-sahpool` du delta prend ses fichiers en exclusivité, donc un seul client ouvre réellement la base (BIGDATA §9.4). Plusieurs onglets sur une même base : non traité. |
+| Bundle de ZN | **Package ESM, `sideEffects: false`, rien n'est chargé à l'import.** SQLite3MultipleCiphers (environ 1 Mo de WASM, 550 Kio compressés) n'est téléchargé qu'à l'appel de `open()`. ZN fera un `import()` dynamique. |
 | Stack de ZN | Mêmes versions : TypeScript ~5.9, Vite 7 (mode bibliothèque), Vitest 4, Playwright. Aucune dépendance à React. |
 
 API publique visée (ébauche, à figer en P1) :
@@ -75,7 +75,7 @@ db.subscribe(query, cb);   // renvoie une fonction de désabonnement
 await db.close();
 ```
 
-## Architecture (v0)
+## Architecture (v0, option B)
 
 ```
 neuronedb/
@@ -83,44 +83,47 @@ neuronedb/
 │   ├── index.ts           # API publique (client, thread principal) — seul point d'entrée
 │   ├── client/            # proxy RPC vers le Worker, abonnements
 │   ├── worker/            # point d'entrée du Worker, routage des messages
-│   ├── storage/           # SQLite WASM : ouverture, VFS OPFS, transactions, migrations de schéma
-│   ├── crypto/            # AEAD par bloc des segments (BIGDATA.md §6) ; delta : SQLite3MC ou journal maison (banc 6)
+│   ├── storage/           # segments en colonnes (codecs), manifeste, cache borné de blocs, migrations de format
+│   ├── delta/             # delta SQLite3MultipleCiphers (opfs-sahpool), fusion à la lecture, vidage en segment
+│   ├── crypto/            # AES-256-GCM par blocs (WebCrypto), hiérarchie de clés
 │   ├── indexes/
-│   │   ├── adjacency/     # table edges + cache de voisinage (CSR) pour les parcours multi-sauts
-│   │   ├── spatial/       # R*Tree (géo et canvas) ; H3 en repli
-│   │   ├── temporal/      # instants + intervalles (R*Tree 1D)
-│   │   ├── fulltext/      # FTS5
-│   │   └── vector/        # sqlite-vec, ou HNSW en Rust/WASM si nécessaire
-│   ├── planner/           # estimation de sélectivité et ordre d'exécution
+│   │   ├── adjacency/     # CSR temporel symétrique, parcours multi-sauts
+│   │   ├── spatial/       # index de Hilbert par blocs (géo et canvas)
+│   │   ├── temporal/      # index (entité, temps) ; intervalles à concevoir
+│   │   ├── fulltext/      # index inversé (tokenisation FTS5 unicode61)
+│   │   └── vector/        # colonnes quantifiées, parcours préfiltré (P3)
+│   ├── planner/           # statistiques exactes des segments et ordre d'exécution
 │   └── types.ts           # types publics
 ├── generator/             # générateur de jeu de données simulé (fadettes, GPS, messages, vérité de terrain)
-├── bench/                 # bancs P0+ : Dexie, SQLite brut, NeuroneDB
-├── rust/neuronedb-crypto/  # XChaCha20-Poly1305 en Rust/WASM (exports bruts, .wasm versionné)
+├── bench/                 # bancs : Dexie, SQLite, SQLite3MC (A′), prototypes segments, delta ; vendor/ SQLite3MC
+├── rust/neuronedb-crypto/  # XChaCha20-Poly1305 en Rust/WASM : module de banc, non utilisé en production
 ├── tests/
-│   ├── unit/              # logique pure (Node, SQLite en mémoire)
+│   ├── unit/              # logique pure (Node)
 │   └── browser/           # OPFS, Worker, chiffrement, tests de crash (Vitest browser mode + Playwright)
-└── docs/                  # doc publique de l'API (pas le document de conception privé)
+└── docs/                  # DESIGN.md (fait foi), BIGDATA.md (raisonnement et bancs)
 ```
 
 Principes :
 - **Tout le moteur tourne dans un Worker.** `FileSystemSyncAccessHandle` n'existe que là. Le thread principal ne fait qu'envoyer des requêtes et recevoir des résultats.
-- **Le schéma SQLite est versionné** dès la première ligne, avec des migrations explicites. Une ancienne version de NeuroneDB ne doit **jamais** écrire dans une base plus récente : elle refuse de l'ouvrir en écriture.
-- **TypeScript d'abord.** Rust/WASM seulement pour un module dont le besoin est **mesuré** (parcours de graphe sur les nœuds très connectés, HNSW, FST). Un seul module Rust existe aujourd'hui : `rust/neuronedb-crypto` (XChaCha20-Poly1305 par bloc, BIGDATA.md §6), parce que WebCrypto n'offre pas ce chiffre. Tout autre module Rust attend une mesure qui le justifie (banc 2 du §9).
+- **Le format des segments et le schéma du delta sont versionnés** dès la première ligne, avec des migrations explicites. Une ancienne version de NeuroneDB ne doit **jamais** écrire dans une base plus récente : elle refuse de l'ouvrir en écriture.
+- **Lire par blocs, jamais tout charger** : les requêtes passent par le cache borné ; la mémoire allouée doit être bornée elle aussi (P1).
+- **TypeScript d'abord** (décision du 2026-11-07). Rust/WASM seulement pour un module dont le besoin est **mesuré** (banc 2 de BIGDATA §9 : parcours de graphe sur les nœuds très connectés, HNSW, FST). Rust reste la piste prioritaire si un besoin apparaît, pour sa solidité. `rust/neuronedb-crypto` (XChaCha20) est un module de banc : le chiffre de production est AES-GCM via WebCrypto.
 - **Les identifiants sont normalisés par l'appelant**, ou par une fonction utilitaire exportée, avant l'indexation (E.164, e-mail, IMEI…).
 
 ## Phases (détail dans docs/DESIGN.md)
 
 | Phase | Contenu | Condition pour continuer |
 |---|---|---|
-| **P0** | Générateur de données simulées + bancs de mesure Dexie et SQLite WASM brut (opérations courantes, requêtes Q1 à Q8) | Chiffres de référence obtenus |
-| **P1** | Stockage v0 : VFS OPFS, chiffrement des pages, schéma, API de base, tests de crash | Gain net par rapport à Dexie chiffré |
-| **P2** | Index voisinage, temps et 2D, planificateur, cache de voisinage | Q2 (2 sauts sur 5 M d'événements) en moins de 100 ms (p95) |
-| **P3** | FTS5 + vecteurs + `EmbeddingProvider` | Seuils de Q7 |
+| **P0** (faite) | Générateur de données simulées + bancs Dexie et SQLite WASM brut | Chiffres de référence obtenus |
+| **Bancs de validation** (faits) | BIGDATA §9.1 à §9.6 : segments, chiffrement, delta et tests de crash, cache borné, ordre de Hilbert, taille des blocs | Décisions en tête du DESIGN |
+| **P1** | Socle du moteur dans `src/` : API de base et Worker, segments et cache borné (mémoire allouée bornée), AES-GCM par blocs, manifeste, delta SQLite3MC avec fusion et vidage, hiérarchie de clés, tests de crash | Q1 à Q8 identiques aux prototypes, seuils tenus chiffré avec 64 Mio de cache, mémoire mesurée |
+| **P2** | Planificateur, `subscribe`, partitions et compaction, fenêtres paginées ; banc 2 (TS contre Rust) si un parcours reste lent | Seuils tenus sur 5 M d'événements avec écritures dans le delta |
+| **P3** | Vecteurs, `EmbeddingProvider`, Q7 sémantique, BM25 | Seuils de Q7 |
 | **P4** | Intégration dans ZN (côté ZN, dans une autre session) | Usage de ZN identique, dossier de 5 M d'événements navigable |
-| P5 | Noyau de stockage maison | Seulement si SQLite est le facteur limitant mesuré |
+| P5 | Couche découverte, statistiques et motifs (BIGDATA §4.2 à §4.4) | Q9 à Q14 retrouvés |
 | P6 | Réplication | Recherche |
 
-Seuil de référence validé : **2 sauts en moins de 100 ms (p95) sur 5 M d'événements.** Les autres seuils sont des propositions, à ajuster après la P0.
+Seuil de référence validé : **2 sauts en moins de 100 ms (p95) sur 5 M d'événements.** Le prototype retenu le tient (2,6 à 11 ms, DESIGN §8). Les autres seuils sont des propositions.
 
 ## Jeu de données (entièrement simulé)
 
@@ -158,7 +161,7 @@ npm run test:crypto   # tests natifs du module Rust
 - **Tester la durabilité** de tout ce qui touche au stockage ou au chiffrement : fermeture brutale pendant une transaction, quota atteint, réouverture, mauvaise clé.
 - **Toujours passer par des transactions** pour les écritures en lot.
 - Gérer les erreurs sans faire tomber l'hôte : messages d'erreur typés côté client, jamais de rejet non capturé.
-- **Vérifier la version des dépendances WASM** (`@sqlite.org/sqlite-wasm` ou wa-sqlite, `sqlite-vec`) et leur compatibilité avec OPFS sur Chrome, Firefox et Safari avant de les adopter.
+- **Vérifier la version des dépendances WASM** (SQLite3MultipleCiphers pour le delta, aujourd'hui dans `bench/vendor/` avec sa provenance) et leur compatibilité avec OPFS sur Chrome, Firefox et Safari avant de les adopter ou de les mettre à jour.
 
 ### Jamais
 - Importer du code de ZN ou d'un plugin.
