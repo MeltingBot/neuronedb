@@ -83,11 +83,45 @@ export class BulkLoad {
 export class NeuroneDB {
   private closed = false;
 
-  private constructor(private readonly rpc: Rpc) {}
+  private constructor(
+    private readonly rpc: Rpc,
+    /** Libère le verrou d'onglet de la base (Web Locks). */
+    private readonly unlock: () => void,
+  ) {}
+
+  /**
+   * Verrou de la base entre onglets (Web Locks) : pris sans attendre, gardé jusqu'à `close()` ;
+   * le navigateur le libère aussi si l'onglet se ferme ou plante. Pris par un autre onglet : BUSY tout
+   * de suite (l'hôte bascule alors sur son propre mode de partage, par exemple la collaboration de ZN).
+   * Sans Web Locks : pas de verrou (l'exclusivité des fichiers OPFS reste la garde).
+   */
+  private static async lockTab(name: string): Promise<() => void> {
+    const locks = (globalThis.navigator as Navigator | undefined)?.locks;
+    if (locks === undefined) return () => {};
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const granted = await new Promise<boolean>((resolve, reject) => {
+      locks
+        .request(`neuronedb:${name}`, { ifAvailable: true }, (lock) => {
+          resolve(lock !== null);
+          return lock === null ? undefined : held;
+        })
+        .catch(reject);
+    });
+    if (!granted) throw new NeuroneDBError('BUSY', `Base ${name} déjà ouverte dans un autre onglet`);
+    return release;
+  }
 
   /** Ouvre (ou crée) une base. Lève une NeuroneDBError typée (WRONG_KEY, BUSY, CORRUPT, FORMAT, INVALID). */
   static async open(opts: OpenOptions): Promise<NeuroneDB> {
-    const worker = new Worker(new URL('../worker/index.ts', import.meta.url), { type: 'module', name: `neuronedb:${opts.name}` });
+    const unlock = await NeuroneDB.lockTab(opts.name);
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('../worker/index.ts', import.meta.url), { type: 'module', name: `neuronedb:${opts.name}` });
+    } catch (err) {
+      unlock();
+      throw err;
+    }
     const rpc = new Rpc(worker);
     // Copie de la clé, transférée au Worker : celle de l'hôte reste à l'hôte.
     const key = opts.key === undefined ? null : new Uint8Array(opts.key);
@@ -98,9 +132,10 @@ export class NeuroneDB {
       );
     } catch (err) {
       worker.terminate();
+      unlock();
       throw err;
     }
-    return new NeuroneDB(rpc);
+    return new NeuroneDB(rpc, unlock);
   }
 
   private call<T>(req: Request): Promise<T> {
@@ -234,6 +269,7 @@ export class NeuroneDB {
     } finally {
       this.rpc.worker.terminate();
       this.rpc.failAll(new NeuroneDBError('CLOSED', 'Base fermée'));
+      this.unlock();
     }
   }
 }

@@ -16,6 +16,8 @@ Statut : POC. P0 et bancs de validation terminés ([BIGDATA.md](BIGDATA.md) §9.
 >
 > 10. **Index déclarés : une seule liste typée** (2026-11-07) : `{ kind: 'field', path, fold }`, `{ kind: 'interval', name, start, end? }`, `{ kind: 'point', name, x, y }` dans la déclaration de la collection ; dans chaque segment, une entrée par clé interne (`field:<chemin>`, `interval:<nom>`, `point:<nom>`) avec ses fichiers annexes.
 >
+> 11. **Un seul onglet par base** (2026-11-07, choix de l'utilisateur) : un second onglet est refusé, et l'hôte bascule sur son propre mode de partage (ZN : son mode collaboratif). Le client prend un verrou Web Locks par base, sans attendre, gardé jusqu'à `close()` et libéré par le navigateur si l'onglet se ferme ou plante : le second onglet reçoit `BUSY` tout de suite (0 à 1 ms, Chromium et Firefox), au lieu d'attendre la fin de `busyTimeoutMs`.
+>
 > Points ouverts, non mesurés : partitions et compaction, fusion du delta avec les segments à la lecture, vidage du delta en segment, hiérarchie de clés et noms de fichiers opaques, mémoire allouée bornée (§5), plusieurs clients sur une même base (§5).
 
 ## 1. Objectif
@@ -79,7 +81,7 @@ Le détail et les mesures sont dans [BIGDATA.md](BIGDATA.md) (§2 à §6, §9). 
 - **Tout le moteur tourne dans un Worker.** `FileSystemSyncAccessHandle`, l'accès synchrone à OPFS, n'existe que là.
 - Côté thread principal, un client léger (proxy RPC) envoie les requêtes, reçoit les résultats et gère les abonnements.
 - Le package ne charge rien au moment de l'import : le client fait 7 Ko (2,9 Ko compressés) ; le Worker du moteur (126 Ko non minifiés) n'est créé qu'à `open()`. Aucun WASM.
-- **Un seul client par base**, pour l'instant. Les handles synchrones d'OPFS (segments, manifeste, journal) sont pris en exclusivité. Plusieurs clients du même onglet (l'hôte et ses plugins) passent donc par la même instance. Plusieurs onglets sur une même base : non traité, à étudier.
+- **Un seul client par base** (décision 11). Les handles synchrones d'OPFS (segments, manifeste, journal) sont pris en exclusivité ; un verrou Web Locks par base refuse tout de suite un second onglet (`BUSY`). Les plugins de ZN, dans le même onglet, partagent l'instance de l'hôte. Plusieurs clients du même onglet (l'hôte et ses plugins) passent donc par la même instance. Plusieurs onglets sur une même base : non traité, à étudier.
 
 ### Modèle de données
 - **Collections de documents JSON** sans schéma imposé.
@@ -254,7 +256,8 @@ Règle : on ne passe à la phase suivante que si la précédente justifie de con
   | pire lot de 1 000 (vidage du delta à 50 000 lignes) | 215 contre 67 ms | 432 contre 364 ms |
 
   À partir de 10 documents par lot, NeuroneDB écrit **3 à 7 fois plus vite** qu'IndexedDB chiffré. Il perd à la réouverture, qui rejoue le journal pour reconstruire le miroir (coût borné par `deltaMaxRows`), et sur le lot qui déclenche un vidage. Pour ZN : grouper les écritures (une transaction par vidage de Y.js), et baisser `deltaMaxRows` si la réouverture compte plus que le débit. Les forçages sur le disque sont peu coûteux ici (0,6 ms pour un lot d'un document) : machine de développement, disque rapide, non mesuré ailleurs.
-- **Reste à faire dans la P1** : le texte (index inversé) dans les segments ; Q3 sous Firefox avec clé (au-delà de 500 ms au pire) ; plusieurs onglets sur une même base (aujourd'hui `BUSY`), à trancher avant l'intégration dans ZN ; les mesures de mémoire du Worker dans le navigateur (`performance.memory` n'y existe pas).
+- **Plusieurs onglets** (décision 11) : verrou Web Locks dans le client. Essayé dans Chromium et Firefox depuis le paquet construit : second onglet refusé en 0 à 1 ms ; ouverture après la fermeture du premier ; après la fermeture brutale d'un onglet (sans `close()`), un nouvel onglet ouvre la base en 37 à 73 ms et relit ce qui avait été écrit.
+- **Reste à faire dans la P1** : le texte (index inversé) dans les segments ; Q3 sous Firefox avec clé (au-delà de 500 ms au pire) ; les mesures de mémoire du Worker dans le navigateur (`performance.memory` n'y existe pas).
 
 ### 7.1 Bancs P0 (`bench/`, `npm run bench -- --size … --engines sqlite,sqlite-cache,dexie --browsers chromium,firefox`)
 

@@ -48,7 +48,7 @@ Ces contraintes viennent de l'architecture actuelle de ZN, et il faut les respec
 | Propriétés libres, sans ontologie imposée | Documents JSON sans schéma. Index sur un champ **déclaré à l'exécution** (`ensureIndex(collection, path)`). |
 | Embeddings fournis par un plugin (OneNeurone) | Interface `EmbeddingProvider` **injectée par l'hôte**. Sans fournisseur, l'index vectoriel est simplement inactif. NeuroneDB n'embarque aucun modèle. |
 | Export et backup ZIP de ZN | `exportCollection` en flux (stream), pour que ZN reste capable de produire un ZIP lisible sans NeuroneDB. |
-| Plugins ZN et ZN dans le même onglet | Une instance par base nommée, **partagée** par ZN et ses plugins : les handles synchrones d'OPFS (segments, manifeste, journal) sont exclusifs, donc un seul client ouvre réellement la base. Plusieurs onglets sur une même base : non traité. |
+| Plugins ZN et ZN dans le même onglet | Une instance par base nommée, **partagée** par ZN et ses plugins : les handles synchrones d'OPFS sont exclusifs, donc un seul client ouvre réellement la base. **Un second onglet est refusé tout de suite** (`BUSY`, verrou Web Locks) : ZN bascule alors sur son mode collaboratif. |
 | Bundle de ZN | **Package ESM, `sideEffects: false`, rien n'est chargé à l'import.** Le client fait 7 Ko ; le Worker du moteur n'est créé qu'à `open()`. Aucun WASM. ZN fera un `import()` dynamique. |
 | Stack de ZN | Mêmes versions : TypeScript ~5.9, Vite 7 (mode bibliothèque), Vitest 4, Playwright. Aucune dépendance à React. |
 
