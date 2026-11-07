@@ -241,6 +241,20 @@ export class NeuroneDB {
     return this.call({ op: 'inWindow', collection, name, window, limit: q.limit, after: q.after });
   }
 
+  /** Index plein texte `name` sur des champs texte (mots découpés comme FTS5 unicode61 : minuscules, sans accents). */
+  ensureTextIndex(collection: string, name: string, paths: string[]): Promise<void> {
+    return this.call({ op: 'ensureTextIndex', collection, name, paths });
+  }
+
+  /**
+   * Documents qui contiennent tous les mots du texte, le dernier pouvant n'être qu'un début de mot
+   * (`prefix`, par défaut, deux lettres au moins) ; triés par id, sans pertinence ; pagination
+   * `after` ← `next` (`limit` 100 par défaut).
+   */
+  search(collection: string, name: string, text: string, q: { limit?: number; after?: string | null; prefix?: boolean } = {}): Promise<{ docs: Doc[]; next: string | null }> {
+    return this.call({ op: 'search', collection, name, text, limit: q.limit, after: q.after, prefix: q.prefix });
+  }
+
   /** Document d'id donné, ou null. */
   get(collection: string, id: string): Promise<Doc | null> {
     return this.call({ op: 'get', collection, id });

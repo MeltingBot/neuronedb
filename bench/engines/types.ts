@@ -132,13 +132,5 @@ export function isMutableEngine(e: GraphEngine): e is Engine {
   return isQueryEngine(e) && 'updateCalls' in e && 'deleteCalls' in e;
 }
 
-/** Découpe un texte comme le tokeniseur unicode61 de FTS5 (minuscules, sans diacritiques). */
-export function tokenize(text: string): string[] {
-  const words = text
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((w) => w.length > 0);
-  return [...new Set(words)];
-}
+/** Découpe un texte comme le tokeniseur unicode61 de FTS5 : celui du moteur (src/indexes/fulltext). */
+export { tokenize } from '../../src/indexes/fulltext/tokenize';

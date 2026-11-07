@@ -35,6 +35,8 @@ export type Request =
   | { op: 'ensurePointIndex'; collection: string; name: string; x: string; y: string }
   | { op: 'ensureIntervalIndex'; collection: string; name: string; start: string; end?: string }
   | { op: 'inBox'; collection: string; name: string; rect: Rect; limit?: number }
+  | { op: 'ensureTextIndex'; collection: string; name: string; paths: string[] }
+  | { op: 'search'; collection: string; name: string; text: string; limit?: number; after?: string | null; prefix?: boolean }
   | { op: 'inWindow'; collection: string; name: string; window: TimeWindow; limit?: number; after?: string | null }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
   | { op: 'stats' }

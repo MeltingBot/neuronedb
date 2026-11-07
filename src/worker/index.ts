@@ -81,6 +81,10 @@ async function handle(req: Request): Promise<unknown> {
       return need().ensureIntervalIndex(req.collection, req.name, { start: req.start, ...(req.end === undefined ? {} : { end: req.end }) });
     case 'inBox':
       return need().inBox(req.collection, req.name, req.rect, { limit: req.limit });
+    case 'ensureTextIndex':
+      return need().ensureTextIndex(req.collection, req.name, req.paths);
+    case 'search':
+      return need().search(req.collection, req.name, req.text, { limit: req.limit, after: req.after, prefix: req.prefix });
     case 'inWindow':
       return need().inWindow(req.collection, req.name, req.window, { limit: req.limit, after: req.after });
     case 'neighbors':

@@ -72,6 +72,8 @@ await db.ensurePointIndex('elements', 'canevas', { x: 'position.x', y: 'position
 await db.inBox('elements', 'canevas', { minX, minY, maxX, maxY }, { limit }); // { docs, truncated }
 await db.ensureIntervalIndex('elements', 'chrono', { start: 'debut', end: 'fin' });
 await db.inWindow('elements', 'chrono', [t0, t1], { limit, after });       // chevauchement ; { docs, next }
+await db.ensureTextIndex('elements', 'texte', ['label', 'notes']);
+await db.search('elements', 'texte', 'dupont marseil', { limit, after }); // tous les mots, dernier = début ; { docs, next }
 await db.adjacent('calls', ids, { window });        // collection d'arêtes : paires (nœud, voisin)
 await db.neighbors('calls', id, { depth, window, limit });
 await db.stats();                                   // cache, résident, collections, delta

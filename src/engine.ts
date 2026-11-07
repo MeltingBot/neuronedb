@@ -16,7 +16,8 @@ import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { Manifest } from './storage/manifest';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { encodeValue, foldCondition, idOfKey, keysOf, matches, numberAt, parsePath, rangeOf, type Condition } from './indexes/fields';
-import { checkName, IndexBuilder, intervalOf, pointOf, sameSpec, specKey, type IndexSpec } from './indexes/specs';
+import { checkName, IndexBuilder, intervalOf, pointOf, sameSpec, specKey, wordsOf, type IndexSpec } from './indexes/specs';
+import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
 import { mergeSegments } from './storage/compact';
 import { BloomFilter } from './storage/bloom';
@@ -1124,6 +1125,90 @@ export class Engine {
     const e = c.edges;
     if (e !== null && [e.from, e.to, e.at].some((f) => f === fields.x || f === fields.y)) throw new NeuroneDBError('INVALID', "Coordonnées d'un index de points : pas un champ d'arête");
     await this.declareIndex(collection, { kind: 'point', name, x: fields.x, y: fields.y });
+  }
+
+  /**
+   * Index plein texte `name` sur des champs texte (chemins ; un tableau de textes compte), requis par
+   * `search`. Mots découpés comme FTS5 unicode61 : minuscules, sans diacritiques.
+   */
+  async ensureTextIndex(collection: string, name: string, paths: string[]): Promise<void> {
+    checkName(name);
+    if (!Array.isArray(paths) || paths.length === 0) throw new NeuroneDBError('INVALID', "Index texte : au moins un chemin de champ");
+    for (const p of paths) parsePath(p);
+    await this.declareIndex(collection, { kind: 'text', name, paths: [...paths] });
+  }
+
+  /** Clés d'un index trié dans [lo, hi). */
+  private async readRange(idx: SortedIndex, lo: string, hi: string, visit: (key: string) => void): Promise<void> {
+    let p = await idx.lowerBound(lo);
+    while (p < idx.count) {
+      const part = await idx.read(p, p + 4096);
+      p += part.length;
+      for (const k of part) {
+        if (k >= hi) return;
+        visit(k);
+      }
+    }
+  }
+
+  /**
+   * Documents qui contiennent tous les mots du texte (index `name`, `ensureTextIndex`), le dernier
+   * pouvant n'être qu'un début de mot (`prefix`, par défaut ; deux lettres au moins). Triés par id,
+   * sans pertinence (BM25 : P3) ; pagination par `after` ← `next` (`limit` 100 par défaut). Le coût suit
+   * le nombre de documents qui contiennent chaque mot : un mot très fréquent coûte cher.
+   */
+  async search(collection: string, name: string, text: string, q: { limit?: number; after?: string | null; prefix?: boolean } = {}): Promise<{ docs: Doc[]; next: string | null }> {
+    const c = this.existing(collection);
+    const spec = this.spec(c, 'text', (s) => s.name === name, `search ${name}`);
+    const limit = Engine.limitOf(q.limit, 100, 10_000, 'search');
+    if (typeof text !== 'string') throw new NeuroneDBError('INVALID', 'search : texte attendu');
+    const terms = tokenize(text);
+    if (terms.length === 0) return { docs: [], next: null };
+    const last = terms[terms.length - 1]!;
+    const prefix = q.prefix !== false && last.length >= 2;
+    const exact = prefix ? terms.slice(0, -1) : terms;
+    const paths = spec.paths.map(parsePath);
+    const accept = (d: Doc) => {
+      const words = wordsOf(d, paths);
+      const set = new Set(words);
+      return exact.every((t) => set.has(t)) && (!prefix || words.some((w) => w.startsWith(last)));
+    };
+    const key = specKey(spec);
+    const matches = new Set<string>();
+    for (const seg of c.segments) {
+      const idx = seg.indexes.get(key);
+      if (!(idx instanceof SortedIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
+      let cand: Set<string> | null = null;
+      const lists: [string, string][] = exact.map((t) => [t + '\u0000', t + '\u0001']);
+      if (prefix) lists.push([last, last + '\uffff']);
+      for (const [lo, hi] of lists) {
+        const ids = new Set<string>();
+        await this.readRange(idx, lo, hi, (k) => {
+          const id = idOfKey(k);
+          if (cand === null || cand.has(id)) ids.add(id);
+        });
+        cand = ids;
+        if (cand.size === 0) break;
+      }
+      const masks = c.masks.get(seg.meta.id);
+      for (const id of cand ?? []) if (!masks?.has(id)) matches.add(id);
+    }
+    for (const d of c.docs.values()) if (accept(d)) matches.add(d.id);
+    const after = q.after ?? null;
+    if (after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'search : curseur invalide');
+    const ordered = [...matches].filter((id) => after === null || id > after).sort();
+    const docs: Doc[] = [];
+    for (let i = 0; i < ordered.length; i += limit) {
+      const part = ordered.slice(i, i + limit);
+      const got = await this.getMany(collection, part);
+      for (let j = 0; j < part.length; j++) {
+        const d = got[j];
+        if (d === null || d === undefined || !accept(d)) continue;
+        docs.push(d);
+        if (docs.length >= limit) return { docs, next: i + j + 1 < ordered.length ? part[j]! : null };
+      }
+    }
+    return { docs, next: null };
   }
 
   private spec<K extends IndexSpec['kind']>(c: Collection, kind: K, match: (s: Extract<IndexSpec, { kind: K }>) => boolean, what: string): Extract<IndexSpec, { kind: K }> {

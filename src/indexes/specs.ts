@@ -1,17 +1,20 @@
 // Index déclarés sur une collection (DESIGN §7, État de la P1) : une seule liste typée.
 // - champ : clés triées (valeur, id), pour find ;
 // - intervalle : clés triées (début, id) et, par segment, la plus grande durée, pour inWindow ;
-// - points : index de Hilbert par segment (x, y), pour inBox.
+// - points : index de Hilbert par segment (x, y), pour inBox ;
+// - texte : clés triées (mot, id) des mots des champs texte, pour search.
 // Clé interne d'un index : `field:<chemin>`, `interval:<nom>`, `point:<nom>`.
 
 import type { Doc } from '../engine';
 import { NeuroneDBError } from '../errors';
-import { encodeValue, keysOf, numberAt, parsePath } from './fields';
+import { encodeValue, keysOf, numberAt, parsePath, valuesAt } from './fields';
+import { tokenize } from './fulltext/tokenize';
 
 export type IndexSpec =
   | { kind: 'field'; path: string; fold: boolean }
   | { kind: 'interval'; name: string; start: string; end?: string }
-  | { kind: 'point'; name: string; x: string; y: string };
+  | { kind: 'point'; name: string; x: string; y: string }
+  | { kind: 'text'; name: string; paths: string[] };
 
 export function specKey(s: IndexSpec): string {
   return s.kind === 'field' ? `field:${s.path}` : `${s.kind}:${s.name}`;
@@ -79,11 +82,17 @@ export class IndexBuilder {
   readonly rows: number[] = [];
   private readonly a: string[];
   private readonly b: string[] | null;
+  private readonly texts: string[][] = [];
 
   constructor(readonly spec: IndexSpec) {
     if (spec.kind === 'field') (this.a = parsePath(spec.path)), (this.b = null);
     else if (spec.kind === 'interval') (this.a = parsePath(spec.start)), (this.b = spec.end === undefined ? null : parsePath(spec.end));
-    else (this.a = parsePath(spec.x)), (this.b = parsePath(spec.y));
+    else if (spec.kind === 'point') (this.a = parsePath(spec.x)), (this.b = parsePath(spec.y));
+    else {
+      this.a = [];
+      this.b = null;
+      this.texts = spec.paths.map(parsePath);
+    }
   }
 
   add(doc: Doc, row: number): void {
@@ -96,6 +105,8 @@ export class IndexBuilder {
       const end = this.b === null ? undefined : numberAt(doc, this.b);
       this.spans.add(doc.id, start, end !== undefined && end > start ? end : start);
       this.keys.push(encodeValue(start) + '\u0000' + doc.id);
+    } else if (s.kind === 'text') {
+      for (const w of wordsOf(doc, this.texts)) this.keys.push(w + '\u0000' + doc.id);
     } else {
       const x = numberAt(doc, this.a);
       const y = numberAt(doc, this.b!);
@@ -105,6 +116,13 @@ export class IndexBuilder {
       this.rows.push(row);
     }
   }
+}
+
+/** Mots (sans doublon) des valeurs texte d'un document aux chemins donnés (tableaux de textes compris). */
+export function wordsOf(doc: Doc, paths: readonly (readonly string[])[]): string[] {
+  const out = new Set<string>();
+  for (const p of paths) for (const v of valuesAt(doc, p)) if (typeof v === 'string') for (const w of tokenize(v)) out.add(w);
+  return [...out];
 }
 
 /** Début et fin effective d'un document pour un index d'intervalles (fin absente ou antérieure : un instant). */
