@@ -107,6 +107,22 @@ describe('Limites du format', () => {
     again.close();
   });
 
+  it("collection d'arêtes entièrement supprimée, compactée puis rouverte : la base reste lisible", async () => {
+    const dir = new MemoryDir();
+    let db = await Engine.open(dir);
+    await db.ensureCollection('liens', { edges: { from: 'a', to: 'b', at: 't' } });
+    await db.putMany('liens', [{ id: 'x', a: 'n1', b: 'n2', t: 5 }, { id: 'y', a: 'n2', b: 'n3' }]);
+    await db.flush();
+    await db.deleteMany('liens', ['x', 'y']);
+    await db.flush();
+    await db.compact('liens');
+    db.close();
+    db = await Engine.open(dir); // description du segment vide valide (bornes finies)
+    expect(await db.getMany('liens', ['x', 'y'])).toEqual([null, null]);
+    expect(await db.adjacent('liens', ['n1', 'n2'])).toEqual([]);
+    db.close();
+  });
+
   it('formats 1 (offsets u32) et 2 (sans CRC en clair) : refusés, FORMAT', async () => {
     const dir = new MemoryDir();
     (await Engine.open(dir)).close();

@@ -168,7 +168,7 @@ Seuil de référence validé : **2 sauts en moins de 100 ms (p95) sur 5 M d'év�
 npm run build         # paquet : dist/index.js, Worker, types (dist/types)
 npm run typecheck     # tsc --noEmit
 npm run test          # vitest (unitaires, Node) ; charge rust/neuronedb-crypto/neuronedb_crypto.wasm
-npm run test:browser  # paquet construit, onglets, coupures courtes, dans Chromium et Firefox (sans intervention)
+npm run test:browser  # paquet construit, onglets, coupures courtes, mémoire du Worker (Chromium), dans Chromium et Firefox (sans intervention ; -- --memory-out <fichier> garde les mesures)
 npm run generate      # génération des jeux de données simulés
 npm run bench         # bancs de mesure, résultats dans bench/results/ (--size, --engines, --browsers, --label, --cache, --block, --cleanup)
 npm run bench:summary # synthèse des résultats

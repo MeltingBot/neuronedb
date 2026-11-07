@@ -1,15 +1,20 @@
 // Tests dans les navigateurs, sans intervention (npm run test:browser, après npm run build) :
 // paquet construit importé par une page (toute l'API, avec clé), un seul onglet par base, et quelques
-// coupures du banc de crash (SIGKILL ou onglet fermé pendant les écritures). Code de sortie 1 au
-// premier échec. Les profils sont jetés ; aucun résultat n'est écrit.
+// coupures du banc de crash (SIGKILL ou onglet fermé pendant les écritures), et la mémoire du Worker
+// (Chromium : measureUserAgentSpecificMemory, page isolée par COOP et COEP ; ailleurs, non mesurée).
+// Code de sortie 1 au premier échec. Les profils sont jetés ; `--memory-out <fichier>` garde les
+// mesures de mémoire (bench/results/), sinon aucun résultat n'est écrit.
 
 import { spawnSync } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import { cpus, platform, release, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chromium, firefox, type BrowserType, type Page } from 'playwright';
 import { createServer } from 'vite';
 
-const { values } = parseArgs({ options: { browsers: { type: 'string', default: 'chromium,firefox' }, kills: { type: 'string', default: '3' } } });
+const { values } = parseArgs({ options: { browsers: { type: 'string', default: 'chromium,firefox' }, kills: { type: 'string', default: '3' }, 'memory-out': { type: 'string' } } });
+const memory: Record<string, unknown> = {};
 const root = resolve(import.meta.dirname, '../..');
 const BROWSERS: Record<string, BrowserType> = { chromium, firefox };
 let failures = 0;
@@ -23,7 +28,8 @@ const server = await createServer({
   root: join(root, 'tests/browser/pages'),
   configFile: false,
   logLevel: 'warn',
-  server: { port: 5181, strictPort: true, fs: { allow: [root] } },
+  // Isolement entre origines : requis par measureUserAgentSpecificMemory.
+  server: { port: 5181, strictPort: true, fs: { allow: [root] }, headers: { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' } },
   resolve: { alias: { '/dist/': join(root, 'dist') + '/' } },
 });
 await server.listen();
@@ -87,6 +93,34 @@ try {
       });
       report(`${name} : reprise après la fermeture brutale d'un onglet`, written === 'ok' && reread === '{"id":"x","v":1}', reread);
       await ctx.close();
+      // 4. Mémoire du Worker, sous deux budgets de cache.
+      type Step = { totalMiB: number; workerMiB: number; cacheAllocatedMiB?: number };
+      type M = { ok: boolean; message?: string; available?: boolean; steps?: Record<string, Step> };
+      const runs: Record<string, M> = {};
+      // Chromium : le « headless shell » par défaut refuse la mesure ; le nouveau mode sans affichage l'accepte.
+      const mbrowser = name === 'chromium' ? await chromium.launch({ headless: true, channel: 'chromium' }) : browser;
+      for (const cache of [16, 64]) {
+        const mctx = await mbrowser.newContext();
+        const mp = await mctx.newPage();
+        await mp.goto(url(`memory.html?cache=${cache}`));
+        await mp.waitForFunction(() => (window as unknown as { __result?: unknown }).__result !== undefined, null, { timeout: 300_000, polling: 500 });
+        runs[cache] = (await mp.evaluate(() => (window as unknown as { __result: M }).__result))!;
+        await mctx.close();
+        if (!runs[cache]!.ok || !runs[cache]!.available) break;
+      }
+      if (mbrowser !== browser) await mbrowser.close();
+      const r16 = runs[16]!;
+      if (!r16.ok) report(`${name} : mémoire du Worker`, false, r16.message);
+      else if (!r16.available) report(`${name} : mémoire du Worker`, true, 'non mesurée (measureUserAgentSpecificMemory indisponible)');
+      else {
+        const r64 = runs[64]!;
+        const line = (r: M) => Object.entries(r.steps!).map(([k, v]) => `${k} ${v.workerMiB}`).join(', ');
+        // Invariants du moteur, sans seuil choisi : cache alloué dans son budget, Worker libéré à la fermeture.
+        const bounded = (r: M, cache: number) => r.ok && r.steps!.readAll!.cacheAllocatedMiB! <= cache && r.steps!.closed!.workerMiB === 0;
+        report(`${name} : mémoire du Worker, cache de 16 Mio (Mio)`, bounded(r16, 16), line(r16));
+        report(`${name} : mémoire du Worker, cache de 64 Mio (Mio)`, bounded(r64, 64), r64.ok ? line(r64) : r64.message);
+        memory[name] = { version: browser.version(), headless: name === 'chromium' ? 'channel chromium' : 'défaut', runs };
+      }
     } catch (err) {
       report(`${name} : déroulement`, false, String(err));
     } finally {
@@ -95,6 +129,11 @@ try {
   }
 } finally {
   await server.close();
+}
+if (values['memory-out'] !== undefined && Object.keys(memory).length > 0) {
+  const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
+  await writeFile(values['memory-out'], JSON.stringify({ date: new Date().toISOString().slice(0, 10), machine, browsers: memory }, null, 2) + '\n');
+  process.stdout.write(`mesures de mémoire : ${values['memory-out']}\n`);
 }
 // 3. Coupures courtes du banc de crash.
 const crash = spawnSync('npx', ['tsx', 'bench/crash-run.ts', '--browsers', values.browsers, '--kills', values.kills, '--no-save'], { cwd: root, encoding: 'utf8' });
