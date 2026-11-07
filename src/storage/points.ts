@@ -3,7 +3,7 @@
 // Fichiers : `pts` (x, y en f64, dans l'ordre de la courbe), `pos` (position du document dans le
 // segment, u32), `bounds` (par bloc : minY, maxY, minX, maxX en f64, résident).
 
-import type { KeyRing } from '../crypto/keys';
+import { fileCipher, type KeyRing } from '../crypto/keys';
 import { NeuroneDBError } from '../errors';
 import { buildHilbertIndex, DEFAULT_BLOCK } from '../indexes/spatial/hilbert';
 import type { BlockCache, PagedFile } from './cache';
@@ -80,7 +80,7 @@ export class PointIndex {
       for (const name of [files.pts, files.pos, files.bounds]) {
         const f = await dir.open(name, false);
         handles.push(f);
-        paged.push(cache.add(f, ring === null ? null : await ring.cipher(name), name));
+        paged.push(cache.add(f, await fileCipher(ring, name), name));
       }
       const [pts, pos, b] = paged as [PagedFile, PagedFile, PagedFile];
       const blocks = Math.ceil(files.count / files.blockSize);

@@ -2,7 +2,9 @@
 // `nonce ‖ texte chiffré ‖ étiquette` ; le nonce est tiré au hasard à chaque bloc.
 // La clé est fournie brute par l'hôte (32 octets) : rien n'est dérivé ici.
 
-export type CipherName = 'aes-256-gcm' | 'xchacha20-poly1305';
+import { crc32 } from './crc32';
+
+export type CipherName = 'aes-256-gcm' | 'xchacha20-poly1305' | 'crc32';
 
 export interface BlockCipher {
   readonly name: CipherName;
@@ -60,6 +62,31 @@ export function aesGcmFromKey(k: CryptoKey): BlockCipher {
     },
   };
 }
+
+/**
+ * Fichiers d'une base sans clé : rien n'est chiffré, mais chaque bloc porte un CRC-32 de ses données
+ * associées (fichier, index, dernier bloc) et de son clair : `clair ‖ crc`. Même disposition par blocs
+ * qu'un fichier chiffré ; un bloc altéré, déplacé, échangé ou tronqué est refusé (DecryptError). Ce
+ * n'est pas une protection contre une altération volontaire, seulement contre la corruption.
+ */
+export const CHECKSUM: BlockCipher = {
+  name: 'crc32',
+  nonceBytes: 0,
+  tagBytes: 4,
+  async seal(plain, aad) {
+    const out = new Uint8Array(plain.length + 4);
+    out.set(plain);
+    new DataView(out.buffer).setUint32(plain.length, crc32(plain, crc32(aad)), true);
+    return out;
+  },
+  async open(sealed, aad, out) {
+    const len = sealed.length - 4;
+    if (len !== out.length) throw new DecryptError('Longueur de bloc inattendue');
+    const plain = sealed.subarray(0, len);
+    if (crc32(plain, crc32(aad)) !== new DataView(sealed.buffer, sealed.byteOffset + len, 4).getUint32(0, true)) throw new DecryptError('Bloc refusé (CRC-32)');
+    out.set(plain);
+  },
+};
 
 /** Exports du module Rust `neuronedb-crypto` (rust/neuronedb-crypto, compilé en wasm32). */
 interface XChaChaExports {

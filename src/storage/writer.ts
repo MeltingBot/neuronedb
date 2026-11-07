@@ -1,10 +1,10 @@
 // Écriture d'un fichier en flux, scellé bloc par bloc (format 2 des blocs : drapeau « dernier bloc »,
 // sans connaître la taille à l'avance). Même disposition qu'un fichier scellé d'un coup par
-// `sealFile` : il se relit par le cache de blocs. Sans clé, le clair est écrit tel quel.
+// `sealFile` : il se relit par le cache de blocs. Sans clé, chaque bloc porte un CRC-32 (`CHECKSUM`).
 
 import { blockAadFinal } from '../crypto/blocks';
 import type { BlockCipher } from '../crypto/cipher';
-import type { KeyRing } from '../crypto/keys';
+import { fileCipher, type KeyRing } from '../crypto/keys';
 import type { Dir, SyncFile } from './fs';
 
 const bytesOf = (v: ArrayBufferView) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
@@ -20,16 +20,16 @@ export class StreamWriter {
   private constructor(
     private readonly file: SyncFile,
     readonly name: string,
-    private readonly cipher: BlockCipher | null,
-    private readonly blockBytes: number,
+    private readonly cipher: BlockCipher,
+    blockBytes: number,
   ) {
-    this.buf = new Uint8Array(cipher === null ? Math.min(blockBytes, 1 << 16) : blockBytes);
+    this.buf = new Uint8Array(blockBytes);
   }
 
   static async create(dir: Dir, ring: KeyRing | null, blockBytes: number, name: string): Promise<StreamWriter> {
     const file = await dir.open(name, true);
     file.truncate(0);
-    return new StreamWriter(file, name, ring === null ? null : await ring.cipher(name), blockBytes);
+    return new StreamWriter(file, name, await fileCipher(ring, name), blockBytes);
   }
 
   /** Octets de clair écrits jusqu'ici. */
@@ -56,7 +56,7 @@ export class StreamWriter {
 
   private async emit(final: boolean): Promise<void> {
     const plain = this.buf.subarray(0, this.fill);
-    const out = this.cipher === null ? plain : await this.cipher.seal(plain, blockAadFinal(this.name, this.index, final));
+    const out = await this.cipher.seal(plain, blockAadFinal(this.name, this.index, final));
     let w = 0;
     while (w < out.length) w += this.file.write(out.subarray(w), this.at + w);
     this.at += out.length;
@@ -69,7 +69,7 @@ export class StreamWriter {
     if (this.closed) return;
     this.closed = true;
     try {
-      if (this.cipher !== null || this.fill > 0) await this.emit(true);
+      await this.emit(true);
       this.buf.fill(0);
       this.file.flush();
     } finally {

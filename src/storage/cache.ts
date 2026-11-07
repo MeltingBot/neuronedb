@@ -25,10 +25,10 @@ export interface PagedFile {
 }
 
 interface Source extends PagedFile {
-  cipher: BlockCipher | null;
+  cipher: BlockCipher;
   /** Identifiant authentifié dans les données associées de chaque bloc. */
   aadId: string;
-  layout: SealedLayout | null;
+  layout: SealedLayout;
   /** Emplacement de chaque bloc présent, ou -1. */
   slotOf: Int32Array;
 }
@@ -109,11 +109,16 @@ export class BlockCache {
     return n;
   }
 
-  /** Enregistre un fichier paginé ; `cipher` nul : fichier en clair. */
-  add(file: SyncFile, cipher: BlockCipher | null, aadId: string): PagedFile {
-    const size = file.size();
-    const layout = cipher === null ? null : sealedLayout(cipher, this.blockBytes, size);
-    const bytes = layout === null ? size : layout.plainBytes;
+  /** Enregistre un fichier paginé ; sans clé, `cipher` est le contrôle CRC-32 (`CHECKSUM`). */
+  add(file: SyncFile, cipher: BlockCipher, aadId: string): PagedFile {
+    let layout: SealedLayout;
+    try {
+      layout = sealedLayout(cipher, this.blockBytes, file.size());
+    } catch (err) {
+      if (err instanceof DecryptError) throw new NeuroneDBError('CORRUPT', `${aadId} : ${err.message}`);
+      throw err;
+    }
+    const bytes = layout.plainBytes;
     const blocks = Math.max(1, Math.ceil(bytes / this.blockBytes));
     if (blocks > MAX_BLOCKS) throw new NeuroneDBError('CORRUPT', `Fichier trop grand pour le cache : ${blocks} blocs`);
     const src: Source = { id: this.sources.length, file, bytes, blocks, cipher, aadId, layout, slotOf: new Int32Array(blocks).fill(-1) };
@@ -203,28 +208,24 @@ export class BlockCache {
     let t0 = performance.now();
     const jobs: Promise<void>[] = [];
     let sealedAt = 0;
-    const need = missing.reduce((n, m) => n + (m.src.layout === null ? 0 : this.blockBytes + m.src.layout.overhead), 0);
+    const need = missing.reduce((n, m) => n + this.blockBytes + m.src.layout.overhead, 0);
     if (this.sealed.length < need) this.sealed = new Uint8Array(Math.max(need, this.sealed.length * 2));
     const pending: { m: (typeof missing)[number]; sealed: Uint8Array; out: Uint8Array }[] = [];
     for (const m of missing) {
       const at = m.block * this.blockBytes;
       const plainLen = Math.min(this.blockBytes, m.src.bytes - at);
       const out = this.slotView(m.slot).subarray(0, plainLen);
-      if (m.src.layout === null) {
-        if (m.src.file.read(out, at) !== plainLen) throw new NeuroneDBError('CORRUPT', `Bloc ${m.block} illisible`);
-      } else {
-        const r = blockRange(m.src.layout, m.block);
-        const sealed = this.sealed.subarray(sealedAt, sealedAt + r.sealedLen);
-        sealedAt += r.sealedLen;
-        if (m.src.file.read(sealed, r.at) !== r.sealedLen) throw new NeuroneDBError('CORRUPT', `Bloc ${m.block} illisible`);
-        pending.push({ m, sealed, out });
-      }
+      const r = blockRange(m.src.layout, m.block);
+      const sealed = this.sealed.subarray(sealedAt, sealedAt + r.sealedLen);
+      sealedAt += r.sealedLen;
+      if (m.src.file.read(sealed, r.at) !== r.sealedLen) throw new NeuroneDBError('CORRUPT', `Bloc ${m.block} illisible`);
+      pending.push({ m, sealed, out });
     }
     this.stats.readMs += performance.now() - t0;
     this.stats.blocksRead += missing.length;
     if (pending.length > 0) {
       t0 = performance.now();
-      for (const p of pending) jobs.push(p.m.src.cipher!.open(p.sealed, blockAad(p.m.src.aadId, p.m.block, p.m.src.layout!.count), p.out));
+      for (const p of pending) jobs.push(p.m.src.cipher.open(p.sealed, blockAad(p.m.src.aadId, p.m.block, p.m.src.layout.count), p.out));
       try {
         await Promise.all(jobs);
       } catch (err) {

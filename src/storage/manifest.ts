@@ -13,8 +13,8 @@ import { DecryptError } from '../crypto/cipher';
 import { NeuroneDBError, WrongKeyError } from '../errors';
 import { FileNotFoundError, readAll, writeAll, type Dir } from './fs';
 
-/** 2 : offsets des blocs de chaînes en 64 bits (2026-11-07). */
-export const FORMAT_VERSION = 2;
+/** 2 : offsets des blocs de chaînes en 64 bits ; 3 : sans clé, CRC-32 par bloc (2026-11-07). */
+export const FORMAT_VERSION = 3;
 const MAGIC = 0x4d42444e; // « NDBM » en petit-boutiste
 const SLOTS = ['manifest-0', 'manifest-1'] as const;
 const encoder = new TextEncoder();

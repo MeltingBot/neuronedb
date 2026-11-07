@@ -19,7 +19,7 @@
 
 import { buildSymmetricCsr, type EdgeBuffer } from '../indexes/adjacency/csr';
 import { sealFile } from '../crypto/blocks';
-import type { KeyRing } from '../crypto/keys';
+import { fileCipher, type KeyRing } from '../crypto/keys';
 import { NeuroneDBError } from '../errors';
 import { BloomFilter } from './bloom';
 import { PointIndex, type PointFiles } from './points';
@@ -195,7 +195,7 @@ function stringBlock(values: readonly string[]): { bytes: Uint8Array; offsets: F
 /** Écrit un fichier à nom opaque, scellé sous sa propre sous-clé (son nom est son id) ; rend son nom. */
 async function writeSealed(dir: Dir, ring: KeyRing | null, blockBytes: number, plain: Uint8Array): Promise<string> {
   const name = opaqueName();
-  const data = ring === null ? plain : await sealFile(await ring.cipher(name), name, plain, blockBytes);
+  const data = await sealFile(await fileCipher(ring, name), name, plain, blockBytes);
   const f = await dir.open(name, true);
   try {
     writeAll(f, data);
@@ -256,7 +256,7 @@ export class SortedIndex {
       for (const name of [files.bytes, files.offsets, files.fence]) {
         const f = await dir.open(name, false);
         handles.push(f);
-        paged.push(cache.add(f, ring === null ? null : await ring.cipher(name), name));
+        paged.push(cache.add(f, await fileCipher(ring, name), name));
       }
       const [bytes, offsets, fenceFile] = paged as [PagedFile, PagedFile, PagedFile];
       if (!Number.isInteger(files.count) || files.count < 0 || offsets.bytes !== (files.count + 1) * OFFSET_BYTES) throw new NeuroneDBError('CORRUPT', 'Index incohérent avec le manifeste');
@@ -439,7 +439,7 @@ export class Segment {
         const name = meta.files[role];
         const f = await dir.open(name, false);
         handles.push(f);
-        paged[role] = cache.add(f, ring === null ? null : await ring.cipher(name), name);
+        paged[role] = cache.add(f, await fileCipher(ring, name), name);
       }
       const offsets = new Uint32Array(meta.n + 1);
       const fenceBytes = new Uint8Array(paged.fence.bytes);

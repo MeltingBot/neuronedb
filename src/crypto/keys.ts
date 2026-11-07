@@ -6,7 +6,7 @@
 // Les clés WebCrypto sont non extractibles ; les copies brutes sont effacées dès l'import.
 
 import { WrongKeyError } from '../errors';
-import { aesGcmFromKey, DecryptError, type BlockCipher } from './cipher';
+import { aesGcmFromKey, CHECKSUM, DecryptError, type BlockCipher } from './cipher';
 
 const encoder = new TextEncoder();
 const WRAP_AAD = encoder.encode('neuronedb/data-key/v1');
@@ -22,6 +22,11 @@ async function importAes(raw: Uint8Array): Promise<CryptoKey> {
   } finally {
     copy.fill(0);
   }
+}
+
+/** Chiffre d'un fichier : AES-256-GCM sous sa sous-clé, ou, sans clé, le contrôle CRC-32 par bloc. */
+export function fileCipher(ring: KeyRing | null, name: string): Promise<BlockCipher> {
+  return ring === null ? Promise.resolve(CHECKSUM) : ring.cipher(name);
 }
 
 export class KeyRing {

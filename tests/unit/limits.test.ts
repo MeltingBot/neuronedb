@@ -3,7 +3,9 @@
 // lue et refusée, INTERNAL pour une erreur du moteur).
 
 import { describe, expect, it, vi } from 'vitest';
-import { Engine } from '../../src/engine';
+import { openFile, sealFile } from '../../src/crypto/blocks';
+import { CHECKSUM } from '../../src/crypto/cipher';
+import { DEFAULT_SEGMENT_BLOCK_BYTES as BB, Engine } from '../../src/engine';
 import { NeuroneDBError, toShape } from '../../src/errors';
 import { MemoryDir } from '../../src/storage/fs';
 import { checkOffsets, checkRows, MAX_ROWS, OFFSET_BYTES, type SegmentMeta } from '../../src/storage/segment';
@@ -42,16 +44,18 @@ describe('Limites du format', () => {
     db.close();
   });
 
-  it('offsets altérés sur le disque : CORRUPT à la lecture, jamais un résultat faux', async () => {
+  it('offsets altérés (CRC recalculé) : le décodeur rend CORRUPT, jamais un résultat faux', async () => {
     const dir = new MemoryDir();
     const db = await Engine.open(dir);
     const l = await db.bulkLoad('c');
     await l.add(Array.from({ length: 100 }, (_, i) => ({ id: `d${String(i).padStart(3, '0')}`, n: i })));
     await l.commit();
     const files = segmentsOf(db, 'c')[0]!.files;
-    expect(dir.bytes(files.bodyOffsets).length).toBe(101 * OFFSET_BYTES);
-    const clean = new Uint8Array(dir.bytes(files.bodyOffsets));
-    const forged = new Float64Array(clean.buffer.slice(0));
+    const name = files.bodyOffsets;
+    const clean = new Uint8Array(dir.bytes(name));
+    const plain = await openFile(CHECKSUM, name, clean, BB);
+    expect(plain.length).toBe(101 * OFFSET_BYTES);
+    const forged = new Float64Array(plain.buffer.slice(0));
     for (const [at, v] of [
       [5, 2 ** 40], // au-delà du fichier
       [5, 0.5], // pas un entier
@@ -59,27 +63,59 @@ describe('Limites du format', () => {
     ] as const) {
       const f = Float64Array.from(forged);
       f[at] = v;
-      dir.store(files.bodyOffsets, new Uint8Array(f.buffer));
+      dir.store(name, await sealFile(CHECKSUM, name, new Uint8Array(f.buffer), BB)); // bloc valide, valeur fausse
       const fresh = await Engine.open(dir); // cache vide : l'offset altéré est relu
       await expect(fresh.get('c', 'd005')).rejects.toMatchObject({ code: 'CORRUPT' });
       fresh.close();
     }
-    dir.store(files.bodyOffsets, clean);
+    dir.store(name, clean);
     const again = await Engine.open(dir);
     expect(await again.get('c', 'd005')).toEqual({ id: 'd005', n: 5 });
     again.close();
     db.close();
   });
 
-  it('format 1 (offsets u32) : refusé, FORMAT', async () => {
+  it('sans clé : un octet altéré dans un corps, un fichier tronqué ou échangé, CORRUPT (plus de résultat faux en silence)', async () => {
+    const dir = new MemoryDir();
+    const db = await Engine.open(dir);
+    const l = await db.bulkLoad('c');
+    await l.add(Array.from({ length: 50 }, (_, i) => ({ id: `d${String(i).padStart(2, '0')}`, nom: `Dupont ${i}` })));
+    await l.commit();
+    const files = segmentsOf(db, 'c')[0]!.files;
+    db.close();
+    const body = new Uint8Array(dir.bytes(files.bodyBytes));
+    const at = new TextDecoder().decode(body).indexOf('Dupont 7"');
+    expect(at).toBeGreaterThan(0);
+    const cases: [string, Uint8Array][] = [
+      [files.bodyBytes, Uint8Array.from(body, (b, i) => (i === at + 7 ? b ^ 0x01 : b))], // « 7 » devient « 6 »
+      [files.bodyBytes, body.subarray(0, body.length - 1)],
+      [files.bodyBytes, dir.bytes(files.docBytes)], // contenu d'un autre fichier
+    ];
+    for (const [name, bytes] of cases) {
+      dir.store(name, bytes);
+      try {
+        const fresh = await Engine.open(dir);
+        await expect(fresh.get('c', 'd07')).rejects.toMatchObject({ code: 'CORRUPT' });
+        fresh.close();
+      } catch (err) {
+        expect(err).toMatchObject({ code: 'CORRUPT' }); // refusé dès l'ouverture (taille incohérente)
+      }
+      dir.store(name, body);
+    }
+    const again = await Engine.open(dir);
+    expect(await again.get('c', 'd07')).toEqual({ id: 'd07', nom: 'Dupont 7' });
+    again.close();
+  });
+
+  it('formats 1 (offsets u32) et 2 (sans CRC en clair) : refusés, FORMAT', async () => {
     const dir = new MemoryDir();
     (await Engine.open(dir)).close();
-    for (const slot of await dir.list()) {
-      if (!slot.startsWith('manifest-')) continue;
-      const text = new TextDecoder().decode(dir.bytes(slot));
-      dir.store(slot, new TextEncoder().encode(text.replace('"formatVersion":2', '"formatVersion":1')));
+    const slots = (await dir.list()).filter((n) => n.startsWith('manifest-'));
+    const saved = slots.map((n) => new Uint8Array(dir.bytes(n)));
+    for (const old of [1, 2]) {
+      slots.forEach((n, i) => dir.store(n, new TextEncoder().encode(new TextDecoder().decode(saved[i]).replace('"formatVersion":3', `"formatVersion":${old}`))));
+      await expect(Engine.open(dir)).rejects.toMatchObject({ code: 'FORMAT' });
     }
-    await expect(Engine.open(dir)).rejects.toMatchObject({ code: 'FORMAT' });
   });
 
   it('exception brute du moteur : INTERNAL (pas INVALID, ni CORRUPT), message gardé', () => {

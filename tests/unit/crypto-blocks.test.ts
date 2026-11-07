@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { blockAad, openFile, sealFile } from '../../src/crypto/blocks';
-import { aesGcm, DecryptError, xchacha, type BlockCipher } from '../../src/crypto/cipher';
+import { aesGcm, CHECKSUM, DecryptError, xchacha, type BlockCipher } from '../../src/crypto/cipher';
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
 const B = 1024;
@@ -10,8 +10,8 @@ function data(n: number): Uint8Array {
   return Uint8Array.from({ length: n }, (_, i) => (i * 31 + 7) & 0xff);
 }
 
-/** Cas communs à tous les chiffres : aller-retour et refus des altérations. */
-function blockCipherSuite(name: string, make: () => Promise<BlockCipher>): void {
+/** Cas communs à tous les chiffres : aller-retour et refus des altérations ; `secret` : un vrai chiffre (pas le contrôle CRC). */
+function blockCipherSuite(name: string, make: () => Promise<BlockCipher>, secret = true): void {
   describe(`fichier scellé par blocs (${name})`, () => {
     it('aller-retour, fichier vide, bloc exact et bloc final court', async () => {
       const c = await make();
@@ -23,7 +23,7 @@ function blockCipherSuite(name: string, make: () => Promise<BlockCipher>): void 
       }
     });
 
-    it("le texte chiffré ne contient pas le clair, et deux scellés diffèrent (nonce aléatoire)", async () => {
+    it.skipIf(!secret)("le texte chiffré ne contient pas le clair, et deux scellés diffèrent (nonce aléatoire)", async () => {
       const c = await make();
       const plain = new TextEncoder().encode('+999649662258 '.repeat(200));
       const a = await sealFile(c, 'f', plain, B);
@@ -66,6 +66,7 @@ function blockCipherSuite(name: string, make: () => Promise<BlockCipher>): void 
 }
 
 blockCipherSuite('AES-256-GCM', () => aesGcm(KEY));
+blockCipherSuite('sans clé, CRC-32', async () => CHECKSUM, false);
 
 // Module construit par npm run build:crypto.
 const WASM = new URL('../../rust/neuronedb-crypto/neuronedb_crypto.wasm', import.meta.url);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { openFile } from '../../src/crypto/blocks';
+import { CHECKSUM } from '../../src/crypto/cipher';
 import { KeyRing } from '../../src/crypto/keys';
 import { MemoryDir } from '../../src/storage/fs';
 import { StreamWriter } from '../../src/storage/writer';
@@ -24,12 +25,15 @@ describe('StreamWriter', () => {
     }
   });
 
-  it('sans clé : le clair tel quel', async () => {
+  it('sans clé : le clair par blocs, chacun suivi de son CRC-32', async () => {
     const dir = new MemoryDir();
     const plain = data(70_000);
     const w = await StreamWriter.create(dir, null, B, 'p');
     for (let p = 0; p < plain.length; p += 9999) await w.write(plain.subarray(p, p + 9999));
     await w.close();
-    expect(dir.bytes('p')).toEqual(plain);
+    const raw = dir.bytes('p');
+    expect(raw.length).toBe(plain.length + 4 * Math.ceil(plain.length / B));
+    expect(raw.subarray(0, B)).toEqual(plain.subarray(0, B)); // en clair : rien n'est chiffré
+    expect(await openFile(CHECKSUM, 'p', raw, B)).toEqual(plain);
   });
 });

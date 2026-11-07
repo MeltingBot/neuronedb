@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
-import { aesGcm } from '../../src/crypto/cipher';
+import { aesGcm, CHECKSUM } from '../../src/crypto/cipher';
 import { sealFile } from '../../src/crypto/blocks';
 import { DEFAULT_EDGE_FIELDS, Engine, type EdgeInput } from '../../src/engine';
 import { NeuroneDBError, WrongKeyError } from '../../src/errors';
@@ -24,9 +24,9 @@ describe('BlockCache', () => {
       const B = 100;
       const dir = new MemoryDir();
       const plain = pattern(1037);
-      const cipher = sealed ? await aesGcm(KEY) : null;
+      const cipher = sealed ? await aesGcm(KEY) : CHECKSUM;
       const f = await dir.open('f', true);
-      const bytes = cipher === null ? plain : await sealFile(cipher, 'f', plain, B);
+      const bytes = await sealFile(cipher, 'f', plain, B);
       f.write(bytes, 0);
       const cache = new BlockCache(2 * B, B); // deux emplacements
       const pf = cache.add(f, cipher, 'f');
@@ -48,14 +48,14 @@ describe('BlockCache', () => {
     });
   }
 
-  it('bloc altéré : CORRUPT, et le cache reste utilisable', async () => {
+  for (const sealed of [false, true]) it(`${sealed ? 'scellé' : 'en clair'} : bloc altéré, CORRUPT, et le cache reste utilisable`, async () => {
     const B = 64;
     const dir = new MemoryDir();
     const plain = pattern(300);
-    const cipher = await aesGcm(KEY);
+    const cipher = sealed ? await aesGcm(KEY) : CHECKSUM;
     const f = await dir.open('f', true);
     const bytes = await sealFile(cipher, 'f', plain, B);
-    bytes[B + 28 + 20]! ^= 1; // dans le bloc 1
+    bytes[B + cipher.nonceBytes + cipher.tagBytes + 20]! ^= 1; // dans le bloc 1
     f.write(bytes, 0);
     const cache = new BlockCache(4 * B, B);
     const pf = cache.add(f, cipher, 'f');
@@ -110,7 +110,7 @@ describe('Manifest', () => {
     await (await Manifest.create(dir, null)).publish({});
     const raw = dir.bytes('manifest-1');
     const text = new TextDecoder().decode(raw);
-    dir.store('manifest-1', new TextEncoder().encode(text.replace('"formatVersion":2', '"formatVersion":9')));
+    dir.store('manifest-1', new TextEncoder().encode(text.replace('"formatVersion":3', '"formatVersion":9')));
     await expect(Manifest.open(dir, null)).rejects.toMatchObject({ code: 'FORMAT' });
   });
 });
