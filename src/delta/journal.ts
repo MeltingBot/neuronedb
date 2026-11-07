@@ -71,14 +71,35 @@ function encodeBatch(seq: number, b: DeltaBatch): Uint8Array {
   );
 }
 
+/** Trame décodée ; une trame valide (CRC ou étiquette justes) mais mal formée rend CORRUPT. */
 function decodeBatch(bytes: Uint8Array): { seq: number; batch: DeltaBatch } {
-  const o = JSON.parse(decoder.decode(bytes)) as { s: number; p: [string, string, string][]; d: [string, string][]; m: [string, string, string, number, number, number][] };
+  let o: unknown;
+  try {
+    o = JSON.parse(decoder.decode(bytes));
+  } catch {
+    throw new NeuroneDBError('CORRUPT', 'Journal : trame illisible');
+  }
+  const str = (x: unknown) => typeof x === 'string';
+  const int = (x: unknown) => Number.isSafeInteger(x) && (x as number) >= -1;
+  const rows = (x: unknown, ok: (r: unknown[]) => boolean) => Array.isArray(x) && x.every((r) => Array.isArray(r) && ok(r));
+  const f = o as { s: unknown; p: unknown; d: unknown; m: unknown };
+  if (
+    typeof o !== 'object' ||
+    o === null ||
+    !Number.isSafeInteger(f.s) ||
+    !rows(f.p, (r) => r.length === 3 && r.every(str)) ||
+    !rows(f.d, (r) => r.length === 2 && r.every(str)) ||
+    !rows(f.m, (r) => r.length === 6 && r.slice(0, 3).every(str) && r.slice(3).every(int))
+  ) {
+    throw new NeuroneDBError('CORRUPT', 'Journal : trame mal formée');
+  }
+  const t = o as { s: number; p: [string, string, string][]; d: [string, string][]; m: [string, string, string, number, number, number][] };
   return {
-    seq: o.s,
+    seq: t.s,
     batch: {
-      puts: o.p.map(([coll, id, body]) => ({ coll, id, body })),
-      deletes: o.d.map(([coll, id]) => ({ coll, id })),
-      masks: o.m.map(([coll, seg, id, u, v, at]) => ({ coll, seg, id, u, v, at })),
+      puts: t.p.map(([coll, id, body]) => ({ coll, id, body })),
+      deletes: t.d.map(([coll, id]) => ({ coll, id })),
+      masks: t.m.map(([coll, seg, id, u, v, at]) => ({ coll, seg, id, u, v, at })),
     },
   };
 }

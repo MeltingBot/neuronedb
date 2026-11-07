@@ -46,6 +46,34 @@ export function checkRows(docs: number, nodes: number): void {
   if (docs > MAX_ROWS || nodes > MAX_ROWS) throw new NeuroneDBError('INVALID', `Segment trop grand : ${docs} documents et ${nodes} nœuds (au plus ${MAX_ROWS} chacun)`);
 }
 
+/** Vérifie que des entiers lus sur le disque (ids denses, positions) sont sous `limit` ; rend le tableau. */
+export function checkBelow<T extends Uint32Array | Uint16Array>(xs: T, limit: number, what: string): T {
+  for (let i = 0; i < xs.length; i++) if (xs[i]! >= limit) throw new NeuroneDBError('CORRUPT', what);
+  return xs;
+}
+
+const isCount = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) >= 0 && (x as number) <= MAX_ROWS;
+
+/** Description d'un segment lue dans le manifeste : compteurs, bornes et noms de fichiers plausibles. */
+function checkMeta(meta: SegmentMeta): void {
+  const ok =
+    typeof meta === 'object' &&
+    meta !== null &&
+    typeof meta.id === 'string' &&
+    isCount(meta.n) &&
+    isCount(meta.docs) &&
+    isCount(meta.edges) &&
+    typeof meta.hasBodies === 'boolean' &&
+    Number.isFinite(meta.minKey) &&
+    Number.isFinite(meta.maxKey) &&
+    typeof meta.files === 'object' &&
+    meta.files !== null &&
+    FILE_ROLES.every((r) => typeof meta.files[r] === 'string') &&
+    new Set(FILE_ROLES.map((r) => meta.files[r])).size === FILE_ROLES.length &&
+    (meta.indexes === undefined || (typeof meta.indexes === 'object' && meta.indexes !== null));
+  if (!ok) throw new NeuroneDBError('CORRUPT', 'Description de segment invalide dans le manifeste');
+}
+
 /**
  * Vérifie des offsets lus sur le disque : entiers, croissants (`pairs` : par paires [début, fin]) et
  * dans le fichier de `limit` octets. Une valeur altérée donne CORRUPT, jamais une lecture absurde.
@@ -137,6 +165,18 @@ function parseFence(bytes: Uint8Array, count: number): string[] {
   if (!Array.isArray(v) || v.length !== Math.ceil(count / FENCE) || v.some((x) => typeof x !== 'string')) throw new NeuroneDBError('CORRUPT', 'Bornes d’index incohérentes');
   for (let i = 1; i < v.length; i++) if ((v[i - 1] as string) > (v[i] as string)) throw new NeuroneDBError('CORRUPT', 'Bornes d’index non triées');
   return v as string[];
+}
+
+/** Corps JSON d'un document lu sur le disque : un objet, sinon CORRUPT. */
+export function parseBody(text: string): Record<string, unknown> {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    throw new NeuroneDBError('CORRUPT', 'Corps de document illisible');
+  }
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new NeuroneDBError('CORRUPT', 'Corps de document : objet JSON attendu');
+  return v as Record<string, unknown>;
 }
 
 /** Masques portés par un segment ; CORRUPT s'ils sont illisibles. */
@@ -319,8 +359,8 @@ export class SortedIndex {
 }
 
 /** Ouvre un index annexe d'un segment. */
-export function openIndex(dir: Dir, ring: KeyRing | null, cache: BlockCache, files: SegmentIndexFiles): Promise<SortedIndex | PointIndex> {
-  return 'kind' in files && files.kind === 'point' ? PointIndex.open(dir, ring, cache, files) : SortedIndex.open(dir, ring, cache, files as IndexFiles);
+export function openIndex(dir: Dir, ring: KeyRing | null, cache: BlockCache, files: SegmentIndexFiles, docs: number): Promise<SortedIndex | PointIndex> {
+  return 'kind' in files && files.kind === 'point' ? PointIndex.open(dir, ring, cache, files, docs) : SortedIndex.open(dir, ring, cache, files as IndexFiles);
 }
 
 /**
@@ -434,6 +474,7 @@ export class Segment {
   static async open(dir: Dir, ring: KeyRing | null, cache: BlockCache, meta: SegmentMeta, nameCap = NAME_CACHE_ENTRIES): Promise<Segment> {
     const handles: SyncFile[] = [];
     const paged = {} as Record<FileRole, PagedFile>;
+    checkMeta(meta);
     try {
       for (const role of FILE_ROLES) {
         const name = meta.files[role];
@@ -441,22 +482,9 @@ export class Segment {
         handles.push(f);
         paged[role] = cache.add(f, await fileCipher(ring, name), name);
       }
-      const offsets = new Uint32Array(meta.n + 1);
-      const fenceBytes = new Uint8Array(paged.fence.bytes);
-      const docFenceBytes = new Uint8Array(paged.docFence.bytes);
-      const maskBytes = new Uint8Array(paged.masks.bytes);
-      const bloomBytes = new Uint8Array(paged.bloom.bytes);
-      await cache.read([
-        { file: paged.bloom, from: 0, to: paged.bloom.bytes, out: bloomBytes, outAt: 0 },
-        { file: paged.masks, from: 0, to: paged.masks.bytes, out: maskBytes, outAt: 0 },
-        { file: paged.offsets, from: 0, to: paged.offsets.bytes, out: bytesOf(offsets), outAt: 0 },
-        { file: paged.fence, from: 0, to: paged.fence.bytes, out: fenceBytes, outAt: 0 },
-        { file: paged.docFence, from: 0, to: paged.docFence.bytes, out: docFenceBytes, outAt: 0 },
-      ]);
       const e = meta.edges;
       if (
         paged.offsets.bytes !== (meta.n + 1) * 4 ||
-        offsets[meta.n] !== 2 * e ||
         paged.nbr.bytes !== 8 * e ||
         (e !== 0 && e !== meta.docs) ||
         paged.docOffsets.bytes !== (meta.docs + 1) * OFFSET_BYTES ||
@@ -470,6 +498,19 @@ export class Segment {
       ) {
         throw new NeuroneDBError('CORRUPT', 'Segment incohérent avec le manifeste');
       }
+      const offsets = new Uint32Array(meta.n + 1);
+      const fenceBytes = new Uint8Array(paged.fence.bytes);
+      const docFenceBytes = new Uint8Array(paged.docFence.bytes);
+      const maskBytes = new Uint8Array(paged.masks.bytes);
+      const bloomBytes = new Uint8Array(paged.bloom.bytes);
+      await cache.read([
+        { file: paged.bloom, from: 0, to: paged.bloom.bytes, out: bloomBytes, outAt: 0 },
+        { file: paged.masks, from: 0, to: paged.masks.bytes, out: maskBytes, outAt: 0 },
+        { file: paged.offsets, from: 0, to: paged.offsets.bytes, out: bytesOf(offsets), outAt: 0 },
+        { file: paged.fence, from: 0, to: paged.fence.bytes, out: fenceBytes, outAt: 0 },
+        { file: paged.docFence, from: 0, to: paged.docFence.bytes, out: docFenceBytes, outAt: 0 },
+      ]);
+      if (offsets[0] !== 0 || offsets[meta.n] !== 2 * e) throw new NeuroneDBError('CORRUPT', 'Offsets du CSR incohérents');
       for (let u = 0; u < meta.n; u++) if (offsets[u]! > offsets[u + 1]!) throw new NeuroneDBError('CORRUPT', 'Offsets du CSR non croissants');
       const fence = parseFence(fenceBytes, meta.n);
       const docFence = parseFence(docFenceBytes, meta.docs);
@@ -485,7 +526,7 @@ export class Segment {
       }
       const indexes = new Map<string, SortedIndex | PointIndex>();
       try {
-        for (const [key, files] of Object.entries(meta.indexes ?? {})) indexes.set(key, await openIndex(dir, ring, cache, files));
+        for (const [key, files] of Object.entries(meta.indexes ?? {})) indexes.set(key, await openIndex(dir, ring, cache, files, meta.docs));
       } catch (err) {
         for (const i of indexes.values()) i.close();
         throw err;
@@ -578,7 +619,11 @@ export class Segment {
   private async lookupRaw(names: readonly string[]): Promise<Int32Array> {
     const { pos, payload } = await this.searchSorted(this.paged.sortedBytes, this.paged.sortedOffsets, this.fence, this.meta.n, names, this.paged.sortedIds);
     const out = new Int32Array(names.length).fill(-1);
-    for (let i = 0; i < names.length; i++) if (pos[i]! >= 0) out[i] = payload![i]!;
+    for (let i = 0; i < names.length; i++) {
+      if (pos[i]! < 0) continue;
+      if (payload![i]! >= this.meta.n) throw new NeuroneDBError('CORRUPT', 'Id dense hors du dictionnaire');
+      out[i] = payload![i]!;
+    }
     return out;
   }
 
@@ -666,6 +711,7 @@ export class Segment {
     const k = positions.length;
     const csr = new Uint32Array(k);
     await this.cache.read(Array.from({ length: k }, (_, i) => ({ file: this.paged.docPos, from: positions[i]! * 4, to: positions[i]! * 4 + 4, out: bytesOf(csr), outAt: i * 4 })));
+    checkBelow(csr, 2 * this.meta.edges, 'Position du CSR hors du segment');
     const dst = new Uint32Array(k);
     const sec = new Uint32Array(k);
     const ms = new Uint16Array(k);
@@ -679,6 +725,8 @@ export class Segment {
         ];
       }).flat(),
     );
+    checkBelow(dst, this.meta.n, 'Voisin hors du dictionnaire');
+    checkBelow(ms, 1000, 'Millisecondes hors plage');
     return Array.from({ length: k }, (_, i) => ({ src: this.ownerOf(csr[i]!), dst: dst[i]!, at: sec[i]! * 1000 + ms[i]! }));
   }
 
@@ -736,8 +784,8 @@ export class Segment {
   }
 
   /** Ids denses des noms [from, to) de l'ordre trié. */
-  sortedIdsAt(from: number, to: number): Promise<Uint32Array> {
-    return this.u32At(this.paged.sortedIds, from, to);
+  async sortedIdsAt(from: number, to: number): Promise<Uint32Array> {
+    return checkBelow(await this.u32At(this.paged.sortedIds, from, to), this.meta.n, 'Id dense hors du dictionnaire');
   }
 
   /** Corps des documents [from, to) de l'ordre des ids ('' si vides). */
@@ -747,8 +795,8 @@ export class Segment {
   }
 
   /** Positions dans le CSR des documents [from, to) de l'ordre des ids (collection d'arêtes). */
-  docPosAt(from: number, to: number): Promise<Uint32Array> {
-    return this.u32At(this.paged.docPos, from, to);
+  async docPosAt(from: number, to: number): Promise<Uint32Array> {
+    return checkBelow(await this.u32At(this.paged.docPos, from, to), 2 * this.meta.edges, 'Position du CSR hors du segment');
   }
 
   /** Ids des documents dans [from, to) de l'ordre des ids (lecture séquentielle, pour un index ou un vidage). */
@@ -783,6 +831,7 @@ export class Segment {
     let m = 0;
     for (let k = 0; k < sorted.length; k++) if (k === 0 || sorted[k] !== sorted[m - 1]) sorted[m++] = sorted[k]!;
     const uniq = sorted.subarray(0, m);
+    if (uniq[m - 1]! >= this.meta.n) throw new NeuroneDBError('CORRUPT', 'Id dense hors du dictionnaire');
     // Offsets : une lecture par plage d'ids voisins (écart d'au plus 256 ids, soit 1 Kio).
     const spans: { a: number; b: number; first: number; offs: Float64Array }[] = [];
     for (let k = 0; k < m; k++) {
@@ -862,6 +911,8 @@ export class Segment {
       );
     }
     await this.cache.read(reads);
+    checkBelow(nbr, this.meta.n, 'Voisin hors du dictionnaire');
+    checkBelow(ms, 1000, 'Millisecondes hors plage');
     return { starts, nbr, sec, ms };
   }
 }

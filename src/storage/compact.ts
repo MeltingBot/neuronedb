@@ -14,7 +14,7 @@ import { IndexBuilder, LongIntervals, specKey, type IndexSpec } from '../indexes
 import { writePointIndex } from './points';
 import { BloomFilter } from './bloom';
 import type { Dir } from './fs';
-import { checkRows, FENCE, opaqueName, SortedIndex, type FileRole, type IndexFiles, type Segment, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './segment';
+import { checkRows, FENCE, parseBody, opaqueName, SortedIndex, type FileRole, type IndexFiles, type Segment, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './segment';
 import { StreamWriter } from './writer';
 
 const encoder = new TextEncoder();
@@ -416,7 +416,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
     ids.push(min);
     bodies?.push(live.body);
     if (points.length > 0) {
-      const doc = { id: min, ...(live.body === '' ? {} : (JSON.parse(live.body) as object)) };
+      const doc = { id: min, ...(live.body === '' ? {} : parseBody(live.body)) };
       for (const b of points) b.add(doc, docs);
     }
     if (opts.edges) {

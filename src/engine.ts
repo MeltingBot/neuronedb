@@ -15,7 +15,7 @@ import { NeuroneDBError } from './errors';
 import { BlockCache, type CacheStats } from './storage/cache';
 import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { Manifest } from './storage/manifest';
-import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
+import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { encodeValue, foldCondition, idOfKey, keysOf, matches, numberAt, parsePath, rangeOf, type Condition } from './indexes/fields';
 import { checkName, IndexBuilder, intervalOf, pointOf, sameSpec, specKey, wordsOf, type IndexSpec } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
@@ -208,7 +208,7 @@ function segmentBody(doc: Doc, edges: EdgeFields | null): string {
 
 /** Document reconstruit depuis un segment. */
 function rebuild(id: string, body: string, edges: EdgeFields | null, edge: { from: string; to: string; at: number } | null): Doc {
-  const doc: Doc = { id, ...(body === '' ? {} : (JSON.parse(body) as Record<string, Json>)) };
+  const doc: Doc = { id, ...(body === '' ? {} : (parseBody(body) as Record<string, Json>)) };
   if (edges !== null && edge !== null) {
     doc[edges.from] = edge.from;
     doc[edges.to] = edge.to;
@@ -439,7 +439,7 @@ export class Engine {
       for (const d of b.puts) {
         const c = this.colls.get(d.coll);
         if (c === undefined) throw new NeuroneDBError('CORRUPT', `Journal : collection non déclarée ${d.coll}`);
-        c.putDoc(JSON.parse(d.body) as Doc);
+        c.putDoc(parseBody(d.body) as Doc);
       }
     }
   }
@@ -1130,7 +1130,7 @@ export class Engine {
     for (let i = 0; i < c.segments.length; i++) {
       const seg = c.segments[i]!;
       seg.meta.indexes = segments[i]!.indexes;
-      seg.indexes.set(key, await openIndex(this.dir, this.manifest.ring, this.cache, files[i]!));
+      seg.indexes.set(key, await openIndex(this.dir, this.manifest.ring, this.cache, files[i]!, seg.meta.docs));
     }
   }
 

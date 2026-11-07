@@ -71,9 +71,11 @@ export class PointIndex {
     readonly count: number,
     private readonly blockSize: number,
     private readonly handles: SyncFile[],
+    private readonly docs: number,
   ) {}
 
-  static async open(dir: Dir, ring: KeyRing | null, cache: BlockCache, files: PointFiles): Promise<PointIndex> {
+  /** `docs` : documents du segment, borne des positions rangées. */
+  static async open(dir: Dir, ring: KeyRing | null, cache: BlockCache, files: PointFiles, docs: number): Promise<PointIndex> {
     const handles: SyncFile[] = [];
     try {
       const paged: PagedFile[] = [];
@@ -83,11 +85,14 @@ export class PointIndex {
         paged.push(cache.add(f, await fileCipher(ring, name), name));
       }
       const [pts, pos, b] = paged as [PagedFile, PagedFile, PagedFile];
+      if (!Number.isSafeInteger(files.count) || files.count < 0 || files.count > docs || !Number.isSafeInteger(files.blockSize) || files.blockSize < 1) {
+        throw new NeuroneDBError('CORRUPT', 'Index de points incohérent avec le manifeste');
+      }
       const blocks = Math.ceil(files.count / files.blockSize);
       if (pts.bytes !== 16 * files.count || pos.bytes !== 4 * files.count || b.bytes !== 32 * blocks) throw new NeuroneDBError('CORRUPT', 'Index de points incohérent avec le manifeste');
       const bounds = new Float64Array(4 * blocks);
       if (blocks > 0) await cache.read([{ file: b, from: 0, to: b.bytes, out: bytesOf(bounds), outAt: 0 }]);
-      return new PointIndex(cache, pts, pos, bounds, files.count, files.blockSize, handles);
+      return new PointIndex(cache, pts, pos, bounds, files.count, files.blockSize, handles, docs);
     } catch (err) {
       for (const h of handles) h.close();
       throw err;
@@ -116,6 +121,7 @@ export class PointIndex {
         { file: this.pts, from: 16 * k0, to: 16 * k1, out: bytesOf(pts), outAt: 0 },
         { file: this.pos, from: 4 * k0, to: 4 * k1, out: bytesOf(pos), outAt: 0 },
       ]);
+      for (let k = 0; k < k1 - k0; k++) if (pos[k]! >= this.docs) throw new NeuroneDBError('CORRUPT', 'Position de point hors du segment');
       for (let k = 0; k < k1 - k0; k++) {
         const x = pts[2 * k]!;
         const y = pts[2 * k + 1]!;
