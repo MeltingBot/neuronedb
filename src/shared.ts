@@ -1,0 +1,25 @@
+// Ce que le client du thread principal partage avec le moteur, sans charger le moteur : constantes
+// publiques et décodage de la forme compacte d'`adjacent`.
+
+import type { EdgeFields } from './engine';
+
+export const DEFAULT_EDGE_FIELDS: EdgeFields = { from: 'from', to: 'to', at: 'at' };
+
+/**
+ * Horodatage d'une arête sans date : la plus grande clé du CSR. Une telle arête n'apparaît que dans
+ * une fenêtre illimitée (ou qui s'étend au-delà de 2106) : elle est ignorée des requêtes temporelles.
+ */
+export const UNDATED = 2 ** 32 * 1000 - 1;
+
+export interface PackedAdjacent {
+  counts: Uint32Array;
+  neighbors: string[];
+}
+
+/** Paires (nœud demandé, voisin) à partir de la forme compacte. */
+export function unpackAdjacent(ids: readonly string[], p: PackedAdjacent): [string, string][] {
+  const out: [string, string][] = new Array(p.neighbors.length);
+  let at = 0;
+  for (let k = 0; k < ids.length; k++) for (let j = 0; j < p.counts[k]!; j++) out[at] = [ids[k]!, p.neighbors[at++]!];
+  return out;
+}

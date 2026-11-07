@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
 import { aesGcm } from '../../src/crypto/cipher';
 import { sealFile } from '../../src/crypto/blocks';
-import { Engine, type EdgeInput } from '../../src/engine';
+import { DEFAULT_EDGE_FIELDS, Engine, type EdgeInput } from '../../src/engine';
 import { NeuroneDBError, WrongKeyError } from '../../src/errors';
 import { buildSymmetricCsr, EdgeBuffer, lowerBound } from '../../src/indexes/adjacency/csr';
 import { BlockCache } from '../../src/storage/cache';
@@ -202,9 +202,9 @@ describe('Engine', () => {
       // Blocs de 256 octets et 8 Kio de cache : plages à cheval, évictions, lots plus grands que l'arène.
       const opts = { key, cacheBytes: 8192, blockBytes: 256, nameCacheEntries };
       let db = await Engine.open(dir, opts);
-      const loader = db.bulkLoad('calls');
+      const loader = (await db.bulkLoad('calls', { edges: DEFAULT_EDGE_FIELDS }));
       for (let i = 0; i < edges.length; i += 1000) loader.add(edges.slice(i, i + 1000));
-      expect(await loader.commit()).toEqual({ nodes: new Set(edges.flatMap((e) => [e.from, e.to])).size, edges: edges.length });
+      expect(await loader.commit()).toEqual({ nodes: new Set(edges.flatMap((e) => [e.from, e.to])).size, docs: edges.length });
       const frontier = ['hub', 'n0', 'inconnu', 'n17', 'n0', 'n299', ...Array.from({ length: 50 }, (_, i) => `n${(i * 7) % 300}`)];
       for (let round = 0; round < 2; round++) {
         for (const w of windows) expect(await db.adjacent('calls', frontier, w)).toEqual(ref(frontier, w));
@@ -240,7 +240,7 @@ describe('Engine', () => {
   it('chiffré : aucun identifiant ni horodatage en clair sur le disque, noms opaques, mauvaise clé', async () => {
     const dir = new MemoryDir();
     const db = await Engine.open(dir, { key: KEY, blockBytes: 512 });
-    const l = db.bulkLoad('calls');
+    const l = (await db.bulkLoad('calls', { edges: DEFAULT_EDGE_FIELDS }));
     l.add([{ id: 'ID-SECRET', from: '+33612345678', to: 'MARQUEUR-SECRET', at: 1_700_000_000_000 }]);
     await l.commit();
     db.close();
@@ -265,18 +265,20 @@ describe('Engine', () => {
   it('chargement interrompu : la base reste à la génération précédente, les fichiers orphelins sont supprimés', async () => {
     const dir = new MemoryDir();
     let db = await Engine.open(dir, { key: KEY, blockBytes: 256 });
-    const a = db.bulkLoad('a');
+    const a = (await db.bulkLoad('a', { edges: DEFAULT_EDGE_FIELDS }));
     a.add(edges.slice(0, 500));
     await a.commit();
     const before = new Set(await dir.list());
-    const b = db.bulkLoad('b');
+    const b = (await db.bulkLoad('b', { edges: DEFAULT_EDGE_FIELDS }));
     b.add(edges);
     dir.writeBudget = 30_000; // panne au milieu des fichiers du segment « b »
     await expect(b.commit()).rejects.toThrow();
     dir.writeBudget = null;
     db.close();
     db = await Engine.open(dir, { key: KEY });
-    expect(Object.keys(db.stats().collections)).toEqual(['a']);
+    // « b » reste déclarée (la déclaration est publiée avant le chargement), sans aucun document.
+    expect(db.stats().collections['b']).toMatchObject({ segments: 0, docs: 0 });
+    expect(db.stats().collections['a']).toMatchObject({ segments: 1, docs: 500 });
     expect(new Set(await dir.list())).toEqual(before);
     expect(await db.adjacent('a', ['hub'])).toEqual(reference(edges.slice(0, 500))(['hub'], [-Infinity, Infinity]));
     db.close();
@@ -294,7 +296,7 @@ describe('Engine', () => {
     for (const key of [null, KEY]) {
       const dir = new MemoryDir();
       let db = await Engine.open(dir, { key, blockBytes: 256, cacheBytes: 4096 });
-      const l = db.bulkLoad('c');
+      const l = (await db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS }));
       l.add(edges);
       await l.commit();
       db.close();
@@ -307,16 +309,16 @@ describe('Engine', () => {
 
   it('erreurs typées', async () => {
     const db = await Engine.open(new MemoryDir());
-    expect(() => db.bulkLoad('')).toThrow(NeuroneDBError);
-    const l = db.bulkLoad('c');
-    expect(() => db.bulkLoad('c')).toThrow(/déjà/);
+    await expect(db.bulkLoad('')).rejects.toBeInstanceOf(NeuroneDBError);
+    const l = (await db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS }));
+    await expect(db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS })).rejects.toThrow(/déjà/);
     expect(() => l.add([{ id: 'x', from: 'a', to: 'b', at: -1 }])).toThrow(/Horodatage/);
     expect(() => l.add([{ id: 'x', from: '', to: 'b', at: 1 }])).toThrow(/Arête/);
     expect(() => l.add([{ id: '', from: 'a', to: 'b', at: 1 }])).toThrow(/id/);
     expect(l.count).toBe(0);
     l.add([{ id: 'x', from: 'a', to: 'b', at: 1 }]);
     await l.commit();
-    const dup = db.bulkLoad('d');
+    const dup = (await db.bulkLoad('d', { edges: DEFAULT_EDGE_FIELDS }));
     dup.add([{ id: 'same', from: 'a', to: 'b', at: 1 }, { id: 'same', from: 'b', to: 'c', at: 2 }]);
     await expect(dup.commit()).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.adjacent('autre', ['a'])).rejects.toMatchObject({ code: 'INVALID' });

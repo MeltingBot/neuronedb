@@ -3,4 +3,6 @@
 
 export { NeuroneDB, BulkLoad, type OpenOptions } from './client/index';
 export { NeuroneDBError, WrongKeyError, type ErrorCode } from './errors';
-export type { EdgeInput, EngineStats, TimeWindow } from './engine';
+export { DEFAULT_EDGE_FIELDS, UNDATED } from './shared';
+export type { CollectionStats, Doc, EdgeFields, EdgeInput, EngineStats, Json, TimeWindow } from './engine';
+export type { Condition, Scalar } from './indexes/fields';

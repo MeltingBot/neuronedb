@@ -1,5 +1,6 @@
-// Segment d'arêtes immuable (DESIGN §5) : dictionnaire des identifiants de nœuds et CSR temporel
-// symétrique. Écrit une fois au chargement en masse, puis lu à travers le cache borné.
+// Segment immuable d'une collection (DESIGN §5) : les documents triés par id et, pour une collection
+// d'arêtes, le dictionnaire des identifiants de nœuds et le CSR temporel symétrique. Écrit au
+// chargement en masse ou au vidage du delta, puis lu à travers le cache borné.
 //
 // Fichiers (noms opaques, chacun scellé sous sa propre sous-clé, l'id du fichier étant son nom) :
 // - `dictBytes` / `dictOffsets` : chaînes des nœuds par id dense (ordre de première apparition) ;
@@ -11,7 +12,10 @@
 //   L'extrémité et l'horodatage s'y lisent, l'origine se retrouve dans les offsets résidents ;
 // - `masks` : les masques que ce segment porte sur des segments plus anciens (versions retouchées ou
 //   supprimées depuis), en JSON ; vide pour un segment de chargement en masse ;
-// - `bloom` : filtre de Bloom des identifiants de nœuds (résident), qui écarte les noms absents.
+// - `bloom` : filtre de Bloom des identifiants de nœuds (résident), qui écarte les noms absents ;
+// - `bodyBytes` / `bodyOffsets` : corps JSON des documents dans l'ordre des ids, sans l'id ni les
+//   champs déclarés d'une arête (ils se reconstruisent) ; fichiers vides si aucun document n'a de corps.
+// Collection sans arêtes : les fichiers du dictionnaire et du CSR sont vides.
 
 import { buildSymmetricCsr, type EdgeBuffer } from '../indexes/adjacency/csr';
 import { sealFile } from '../crypto/blocks';
@@ -44,6 +48,8 @@ export const FILE_ROLES = [
   'docPos',
   'masks',
   'bloom',
+  'bodyBytes',
+  'bodyOffsets',
 ] as const;
 export type FileRole = (typeof FILE_ROLES)[number];
 
@@ -61,9 +67,15 @@ export interface SegmentMeta {
   kind: 'edges';
   /** Identifiant du segment (opaque), auquel se réfèrent les masques des segments plus récents. */
   id: string;
-  /** Nombre de nœuds (ids denses 0..n-1) et d'arêtes chargées. */
+  /** Nombre de nœuds (ids denses 0..n-1) et d'arêtes (0 pour une collection sans arêtes). */
   n: number;
   edges: number;
+  /** Nombre de documents (égal à `edges` pour une collection d'arêtes). */
+  docs: number;
+  /** Faux : aucun document n'a de corps, les fichiers de corps sont vides. */
+  hasBodies: boolean;
+  /** Index déclarés par `ensureIndex` : fichiers annexes par chemin (le segment lui-même ne change pas). */
+  indexes?: Record<string, IndexFiles>;
   minKey: number;
   maxKey: number;
   files: Record<FileRole, string>;
@@ -122,29 +134,148 @@ function stringBlock(values: readonly string[]): { bytes: Uint8Array; offsets: U
   return { bytes: bytes.subarray(0, at), offsets };
 }
 
+/** Écrit un fichier à nom opaque, scellé sous sa propre sous-clé (son nom est son id) ; rend son nom. */
+async function writeSealed(dir: Dir, ring: KeyRing | null, blockBytes: number, plain: Uint8Array): Promise<string> {
+  const name = opaqueName();
+  const data = ring === null ? plain : await sealFile(await ring.cipher(name), name, plain, blockBytes);
+  const f = await dir.open(name, true);
+  try {
+    writeAll(f, data);
+  } finally {
+    f.close();
+  }
+  return name;
+}
+
+// ---------- index triés annexes ----------
+
+/** Fichiers d'un index trié : chaînes, offsets, une chaîne sur FENCE (résidente), nombre d'entrées. */
+export interface IndexFiles {
+  bytes: string;
+  offsets: string;
+  fence: string;
+  count: number;
+}
+
+/** Écrit un index de chaînes déjà triées (ordre des unités UTF-16, comme `<`). */
+export async function writeSortedIndex(dir: Dir, ring: KeyRing | null, blockBytes: number, sorted: readonly string[]): Promise<IndexFiles> {
+  const block = stringBlock(sorted);
+  return {
+    bytes: await writeSealed(dir, ring, blockBytes, block.bytes),
+    offsets: await writeSealed(dir, ring, blockBytes, bytesOf(block.offsets)),
+    fence: await writeSealed(dir, ring, blockBytes, encoder.encode(JSON.stringify(sorted.filter((_, k) => k % FENCE === 0)))),
+    count: sorted.length,
+  };
+}
+
+/** Index trié ouvert : recherche de la première entrée >= une clé, lecture de plages d'entrées. */
+export class SortedIndex {
+  private constructor(
+    private readonly cache: BlockCache,
+    private readonly bytes: PagedFile,
+    private readonly offsets: PagedFile,
+    private readonly fence: string[],
+    readonly count: number,
+    private readonly handles: SyncFile[],
+  ) {}
+
+  static async open(dir: Dir, ring: KeyRing | null, cache: BlockCache, files: IndexFiles): Promise<SortedIndex> {
+    const handles: SyncFile[] = [];
+    try {
+      const paged: PagedFile[] = [];
+      for (const name of [files.bytes, files.offsets, files.fence]) {
+        const f = await dir.open(name, false);
+        handles.push(f);
+        paged.push(cache.add(f, ring === null ? null : await ring.cipher(name), name));
+      }
+      const [bytes, offsets, fenceFile] = paged as [PagedFile, PagedFile, PagedFile];
+      if (offsets.bytes !== (files.count + 1) * 4) throw new NeuroneDBError('CORRUPT', 'Index incohérent avec le manifeste');
+      const fenceBytes = new Uint8Array(fenceFile.bytes);
+      await cache.read([{ file: fenceFile, from: 0, to: fenceFile.bytes, out: fenceBytes, outAt: 0 }]);
+      const fence = JSON.parse(decoder.decode(fenceBytes)) as string[];
+      fenceBytes.fill(0);
+      return new SortedIndex(cache, bytes, offsets, fence, files.count, handles);
+    } catch (err) {
+      for (const h of handles) h.close();
+      throw err;
+    }
+  }
+
+  /** Entrées [from, to). */
+  async read(from: number, to: number): Promise<string[]> {
+    to = Math.min(to, this.count);
+    if (to <= from) return [];
+    const offs = new Uint32Array(to - from + 1);
+    await this.cache.read([{ file: this.offsets, from: from * 4, to: (to + 1) * 4, out: bytesOf(offs), outAt: 0 }]);
+    const text = new Uint8Array(offs[to - from]! - offs[0]!);
+    await this.cache.read([{ file: this.bytes, from: offs[0]!, to: offs[to - from]!, out: text, outAt: 0 }]);
+    const out = Array.from({ length: to - from }, (_, i) => decoder.decode(text.subarray(offs[i]! - offs[0]!, offs[i + 1]! - offs[0]!)));
+    text.fill(0);
+    return out;
+  }
+
+  /** Position de la première entrée >= key (count si aucune). */
+  async lowerBound(key: string): Promise<number> {
+    let lo = 0;
+    let hi = this.fence.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.fence[mid]! <= key) lo = mid + 1;
+      else hi = mid;
+    }
+    const g = lo - 1;
+    if (g < 0) return 0;
+    const start = g * FENCE;
+    const group = await this.read(start, start + FENCE);
+    let a = 0;
+    let b = group.length;
+    while (a < b) {
+      const mid = (a + b) >>> 1;
+      if (group[mid]! < key) a = mid + 1;
+      else b = mid;
+    }
+    return start + a;
+  }
+
+  get residentBytes(): number {
+    return this.fence.reduce((n, x) => n + 2 * x.length, 0);
+  }
+
+  close(): void {
+    for (const h of this.handles) h.close();
+    this.handles.length = 0;
+  }
+}
+
 /**
  * Construit et écrit un segment. Les fichiers sont écrits et forcés sur le disque ; le segment n'est
  * visible qu'une fois le manifeste publié par l'appelant.
  */
-export async function writeEdgeSegment(
-  dir: Dir,
-  ring: KeyRing | null,
-  blockBytes: number,
-  names: string[],
-  edges: EdgeBuffer,
-  docIds: readonly string[],
-  masks: readonly SegmentMask[] = [],
-): Promise<SegmentMeta> {
+export interface SegmentInput {
+  /** Identifiants des nœuds par id dense (vide sans arêtes). */
+  names: string[];
+  /** Arêtes, une par document dans l'ordre de `docIds` (vide pour une collection sans arêtes). */
+  edges: EdgeBuffer;
+  docIds: readonly string[];
+  /** Corps JSON (texte, '' pour un corps vide), dans l'ordre de `docIds`. */
+  bodies: readonly string[];
+  masks?: readonly SegmentMask[];
+}
+
+export async function writeSegment(dir: Dir, ring: KeyRing | null, blockBytes: number, input: SegmentInput): Promise<SegmentMeta> {
+  const { names, edges, docIds, bodies } = input;
+  const masks = input.masks ?? [];
   const n = names.length;
   const m = edges.length;
-  if (docIds.length !== m) throw new Error('Un id par arête attendu');
+  const d = docIds.length;
+  if ((m !== 0 && m !== d) || bodies.length !== d) throw new Error('Une arête (ou aucune) et un corps par document attendus');
   const byString = (values: readonly string[]) => (a: number, b: number) => (values[a]! < values[b]! ? -1 : values[a]! > values[b]! ? 1 : 0);
   // Arêtes dans l'ordre de leurs ids (tri évité s'ils arrivent déjà croissants) ; deux arêtes de même id sont refusées.
-  let docOrder = Uint32Array.from({ length: m }, (_, i) => i);
+  let docOrder = Uint32Array.from({ length: d }, (_, i) => i);
   let increasing = true;
-  for (let k = 1; k < m && increasing; k++) if (!(docIds[k - 1]! < docIds[k]!)) increasing = false;
+  for (let k = 1; k < d && increasing; k++) if (!(docIds[k - 1]! < docIds[k]!)) increasing = false;
   if (!increasing) docOrder = docOrder.sort(byString(docIds));
-  for (let k = 1; k < m; k++) {
+  for (let k = 1; k < d; k++) {
     if (docIds[docOrder[k]!] === docIds[docOrder[k - 1]!]) throw new NeuroneDBError('INVALID', `Id en double dans le chargement : ${docIds[docOrder[k]!]}`);
   }
   const sortedDocIds = increasing ? docIds : Array.from(docOrder, (i) => docIds[i]!);
@@ -159,6 +290,8 @@ export async function writeEdgeSegment(
   const docFence = encoder.encode(JSON.stringify(sortedDocIds.filter((_, k) => k % FENCE === 0)));
   const docPos = new Uint32Array(m);
   for (let k = 0; k < m; k++) docPos[k] = csrPos[docOrder[k]!]!;
+  const hasBodies = bodies.some((b) => b !== '');
+  const body = hasBodies ? stringBlock(increasing ? bodies : Array.from(docOrder, (i) => bodies[i]!)) : null;
   const contents: Record<FileRole, Uint8Array> = {
     dictBytes: dict.bytes,
     dictOffsets: bytesOf(dict.offsets),
@@ -176,26 +309,17 @@ export async function writeEdgeSegment(
     docPos: bytesOf(docPos),
     masks: encoder.encode(JSON.stringify(masks.map((x) => [x.seg, x.id, x.u, x.v, x.at]))),
     bloom: BloomFilter.build(names).encode(),
+    bodyBytes: body?.bytes ?? new Uint8Array(0),
+    bodyOffsets: body === null ? new Uint8Array(0) : bytesOf(body.offsets),
   };
   const files = {} as Record<FileRole, string>;
-  for (const role of FILE_ROLES) {
-    const name = opaqueName();
-    const plain = contents[role];
-    const data = ring === null ? plain : await sealFile(await ring.cipher(name), name, plain, blockBytes);
-    const f = await dir.open(name, true);
-    try {
-      writeAll(f, data);
-    } finally {
-      f.close();
-    }
-    files[role] = name;
-  }
+  for (const role of FILE_ROLES) files[role] = await writeSealed(dir, ring, blockBytes, contents[role]);
   // Segment sans arête (il ne porte que des masques) : bornes vides, mais finies pour le JSON du manifeste.
-  return { kind: 'edges', id: opaqueName(), n, edges: m, minKey: m === 0 ? 0 : g.minKey, maxKey: m === 0 ? -1 : g.maxKey, files };
+  return { kind: 'edges', id: opaqueName(), n, edges: m, docs: d, hasBodies, minKey: m === 0 ? 0 : g.minKey, maxKey: m === 0 ? -1 : g.maxKey, files };
 }
 
 /** Segment ouvert : fichiers paginés, plus ce qui reste résident (offsets du CSR, bornes de l'index trié). */
-export class EdgeSegment {
+export class Segment {
   private nameOf = new Map<number, string>();
   private idOf = new Map<string, number>();
   /** Ids du cache d'identifiants par ordre d'entrée (anneau) : l'éviction reste en O(1). */
@@ -217,11 +341,13 @@ export class EdgeSegment {
     public masks: SegmentMask[],
     /** Résident : filtre des identifiants de nœuds. */
     private readonly bloom: BloomFilter,
+    /** Index annexes ouverts, par chemin. */
+    readonly indexes = new Map<string, SortedIndex>(),
   ) {
     this.order = new Int32Array(nameCap);
   }
 
-  static async open(dir: Dir, ring: KeyRing | null, cache: BlockCache, meta: SegmentMeta, nameCap = NAME_CACHE_ENTRIES): Promise<EdgeSegment> {
+  static async open(dir: Dir, ring: KeyRing | null, cache: BlockCache, meta: SegmentMeta, nameCap = NAME_CACHE_ENTRIES): Promise<Segment> {
     const handles: SyncFile[] = [];
     const paged = {} as Record<FileRole, PagedFile>;
     try {
@@ -248,8 +374,10 @@ export class EdgeSegment {
         paged.offsets.bytes !== (meta.n + 1) * 4 ||
         offsets[meta.n] !== 2 * e ||
         paged.nbr.bytes !== 8 * e ||
-        paged.docOffsets.bytes !== (e + 1) * 4 ||
-        paged.docPos.bytes !== 4 * e
+        (e !== 0 && e !== meta.docs) ||
+        paged.docOffsets.bytes !== (meta.docs + 1) * 4 ||
+        paged.docPos.bytes !== 4 * e ||
+        paged.bodyOffsets.bytes !== (meta.hasBodies ? (meta.docs + 1) * 4 : 0)
       ) {
         throw new NeuroneDBError('CORRUPT', 'Segment incohérent avec le manifeste');
       }
@@ -265,7 +393,14 @@ export class EdgeSegment {
       } catch {
         throw new NeuroneDBError('CORRUPT', 'Filtre de Bloom du segment invalide');
       }
-      return new EdgeSegment(meta, cache, paged, handles, offsets, fence, docFence, nameCap, masks, bloom);
+      const indexes = new Map<string, SortedIndex>();
+      try {
+        for (const [path, files] of Object.entries(meta.indexes ?? {})) indexes.set(path, await SortedIndex.open(dir, ring, cache, files));
+      } catch (err) {
+        for (const i of indexes.values()) i.close();
+        throw err;
+      }
+      return new Segment(meta, cache, paged, handles, offsets, fence, docFence, nameCap, masks, bloom, indexes);
     } catch (err) {
       for (const h of handles) h.close();
       throw err;
@@ -275,7 +410,9 @@ export class EdgeSegment {
   /** Octets résidents en permanence (hors cache). */
   get residentBytes(): number {
     const strings = (a: string[]) => a.reduce((n, s) => n + s.length * 2, 0);
-    return this.offsets.byteLength + strings(this.fence) + strings(this.docFence) + this.bloom.bytes;
+    let idx = 0;
+    for (const i of this.indexes.values()) idx += i.residentBytes;
+    return this.offsets.byteLength + strings(this.fence) + strings(this.docFence) + this.bloom.bytes + idx;
   }
 
   close(): void {
@@ -284,6 +421,8 @@ export class EdgeSegment {
     this.head = 0;
     for (const h of this.handles) h.close();
     this.handles.length = 0;
+    for (const i of this.indexes.values()) i.close();
+    this.indexes.clear();
   }
 
   // ---------- dictionnaire ----------
@@ -424,31 +563,56 @@ export class EdgeSegment {
 
   // ---------- arêtes par id ----------
 
-  /**
-   * Arêtes de ces ids (null si absente du segment) : extrémités en ids denses, horodatage en ms, et
-   * position de l'arête dans l'ordre des ids.
-   */
-  async docs(ids: readonly string[]): Promise<({ src: number; dst: number; at: number; pos: number } | null)[]> {
-    const { pos } = await this.searchSorted(this.paged.docBytes, this.paged.docOffsets, this.docFence, this.meta.edges, ids);
-    const hits: number[] = [];
-    for (let i = 0; i < ids.length; i++) if (pos[i]! >= 0) hits.push(i);
-    const csr = new Uint32Array(hits.length);
-    await this.cache.read(hits.map((i, k) => ({ file: this.paged.docPos, from: pos[i]! * 4, to: pos[i]! * 4 + 4, out: bytesOf(csr), outAt: k * 4 })));
-    const dst = new Uint32Array(hits.length);
-    const sec = new Uint32Array(hits.length);
-    const ms = new Uint16Array(hits.length);
+  /** Position de chaque id dans l'ordre des ids du segment (-1 si absent). */
+  async positions(ids: readonly string[]): Promise<Int32Array> {
+    return (await this.searchSorted(this.paged.docBytes, this.paged.docOffsets, this.docFence, this.meta.docs, ids)).pos;
+  }
+
+  /** Extrémités (ids denses) et horodatage des documents à ces positions (collection d'arêtes). */
+  async edgesAt(positions: ArrayLike<number>): Promise<{ src: number; dst: number; at: number }[]> {
+    const k = positions.length;
+    const csr = new Uint32Array(k);
+    await this.cache.read(Array.from({ length: k }, (_, i) => ({ file: this.paged.docPos, from: positions[i]! * 4, to: positions[i]! * 4 + 4, out: bytesOf(csr), outAt: i * 4 })));
+    const dst = new Uint32Array(k);
+    const sec = new Uint32Array(k);
+    const ms = new Uint16Array(k);
     await this.cache.read(
-      hits.flatMap((_, k) => {
-        const p = csr[k]!;
+      Array.from({ length: k }, (_, i) => {
+        const p = csr[i]!;
         return [
-          { file: this.paged.nbr, from: p * 4, to: p * 4 + 4, out: bytesOf(dst), outAt: k * 4 },
-          { file: this.paged.sec, from: p * 4, to: p * 4 + 4, out: bytesOf(sec), outAt: k * 4 },
-          { file: this.paged.ms, from: p * 2, to: p * 2 + 2, out: bytesOf(ms), outAt: k * 2 },
+          { file: this.paged.nbr, from: p * 4, to: p * 4 + 4, out: bytesOf(dst), outAt: i * 4 },
+          { file: this.paged.sec, from: p * 4, to: p * 4 + 4, out: bytesOf(sec), outAt: i * 4 },
+          { file: this.paged.ms, from: p * 2, to: p * 2 + 2, out: bytesOf(ms), outAt: i * 2 },
         ];
-      }),
+      }).flat(),
     );
-    const out: ({ src: number; dst: number; at: number; pos: number } | null)[] = new Array(ids.length).fill(null);
-    hits.forEach((i, k) => (out[i] = { src: this.ownerOf(csr[k]!), dst: dst[k]!, at: sec[k]! * 1000 + ms[k]!, pos: pos[i]! }));
+    return Array.from({ length: k }, (_, i) => ({ src: this.ownerOf(csr[i]!), dst: dst[i]!, at: sec[i]! * 1000 + ms[i]! }));
+  }
+
+  /** Corps JSON (texte, '' si vide) des documents à ces positions. */
+  async bodies(positions: ArrayLike<number>): Promise<string[]> {
+    const k = positions.length;
+    if (!this.meta.hasBodies) return new Array<string>(k).fill('');
+    const offs = new Uint32Array(2 * k);
+    await this.cache.read(Array.from({ length: k }, (_, i) => ({ file: this.paged.bodyOffsets, from: positions[i]! * 4, to: positions[i]! * 4 + 8, out: bytesOf(offs), outAt: i * 8 })));
+    const texts = Array.from({ length: k }, (_, i) => new Uint8Array(offs[2 * i + 1]! - offs[2 * i]!));
+    await this.cache.read(texts.map((t, i) => ({ file: this.paged.bodyBytes, from: offs[2 * i]!, to: offs[2 * i + 1]!, out: t, outAt: 0 })));
+    return texts.map((t) => {
+      const v = decoder.decode(t);
+      t.fill(0);
+      return v;
+    });
+  }
+
+  /** Ids des documents dans [from, to) de l'ordre des ids (lecture séquentielle, pour un index ou un vidage). */
+  async idsAt(from: number, to: number): Promise<string[]> {
+    if (to <= from) return [];
+    const offs = new Uint32Array(to - from + 1);
+    await this.cache.read([{ file: this.paged.docOffsets, from: from * 4, to: (to + 1) * 4, out: bytesOf(offs), outAt: 0 }]);
+    const text = new Uint8Array(offs[to - from]! - offs[0]!);
+    await this.cache.read([{ file: this.paged.docBytes, from: offs[0]!, to: offs[to - from]!, out: text, outAt: 0 }]);
+    const out = Array.from({ length: to - from }, (_, i) => utf8(text.subarray(offs[i]! - offs[0]!, offs[i + 1]! - offs[0]!)));
+    text.fill(0);
     return out;
   }
 

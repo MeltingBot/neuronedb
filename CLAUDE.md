@@ -52,18 +52,27 @@ Ces contraintes viennent de l'architecture actuelle de ZN, et il faut les respec
 | Bundle de ZN | **Package ESM, `sideEffects: false`, rien n'est chargé à l'import.** SQLite3MultipleCiphers (environ 1 Mo de WASM, 550 Kio compressés) n'est téléchargé qu'à l'appel de `open()`. ZN fera un `import()` dynamique. |
 | Stack de ZN | Mêmes versions : TypeScript ~5.9, Vite 7 (mode bibliothèque), Vitest 4, Playwright. Aucune dépendance à React. |
 
-API publique **implémentée** (P1, première tranche, `src/index.ts`) :
+API publique **implémentée** (P1, `src/index.ts`) :
 
 ```ts
-const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs? });
-const load = await db.bulkLoad('calls');            // chargement en masse d'arêtes, une fois par collection
-await load.add([{ from, to, at }]);                 // `at` en ms ; par lots
+const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs?, deltaMaxRows? });
+await db.ensureCollection('liens', { edges: { from: 'source', to: 'cible', at: 'date' } }); // avant la 1re écriture
+const load = await db.bulkLoad('calls', { edges: DEFAULT_EDGE_FIELDS }); // collection neuve ; documents simples sans `edges`
+await load.add([{ id, from, to, at }]);             // documents JSON `{ id, ... }`, par lots
 await load.commit();                                // segment écrit, puis publié par le manifeste
-await db.adjacent('calls', ids, { window });        // paires (nœud, voisin), sémantique du banc
+await db.putMany('calls', docs);                    // une transaction du delta par appel (grouper les écritures)
+await db.deleteMany('calls', ids);
+await db.get('calls', id); await db.getMany('calls', ids);
+await db.flush();                                   // sinon automatique au-delà de deltaMaxRows (50 000)
+await db.ensureIndex('fiches', 'pays');             // index de champ (chemin pointé), requis par find
+await db.find('fiches', { where: { pays: 'FR' }, limit, after });   // ou { date: { gte, lt } } ; rend { docs, next }
+await db.adjacent('calls', ids, { window });        // collection d'arêtes : paires (nœud, voisin)
 await db.neighbors('calls', id, { depth, window, limit });
-await db.stats();                                   // cache, résident, tas JS (Chromium)
+await db.stats();                                   // cache, résident, collections, delta
 await db.close();
 ```
+
+Une arête sans date (`at` absent) n'apparaît que dans une requête sans limite de temps (`UNDATED`).
 
 Erreurs typées (`NeuroneDBError.code`) : `WRONG_KEY`, `BUSY`, `CORRUPT`, `FORMAT`, `CLOSED`, `INVALID`.
 
@@ -71,11 +80,6 @@ API publique visée (le reste, à figer pendant la P1 et la P2) :
 
 ```ts
 const db = await NeuroneDB.open({ name, key?, embeddingProvider? });
-await db.putMany(collection, docs);
-await db.deleteMany(collection, ids);
-await db.get(collection, id);
-await db.find(collection, { where, limit, after });
-await db.ensureIndex(collection, path);
 // Requêtes spécialisées, composables par le planificateur
 db.neighbors(id, { depth, type, window });
 db.commonNeighbors(a, b, opts);

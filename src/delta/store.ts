@@ -9,16 +9,14 @@
 import type { Database, Sqlite3Static } from '@sqlite.org/sqlite-wasm';
 import { NeuroneDBError } from '../errors';
 
-export const DELTA_SCHEMA_VERSION = 1;
+export const DELTA_SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE docs (
   coll TEXT NOT NULL,
   id TEXT NOT NULL,
-  src TEXT NOT NULL,
-  dst TEXT NOT NULL,
-  at INTEGER NOT NULL,
+  body TEXT NOT NULL,
   seq INTEGER NOT NULL,
   PRIMARY KEY (coll, id)
 ) WITHOUT ROWID;
@@ -35,13 +33,11 @@ CREATE TABLE masks (
 PRAGMA user_version = ${DELTA_SCHEMA_VERSION};
 `;
 
-/** Document du delta. */
+/** Document du delta : son corps JSON complet (id compris), en texte. */
 export interface DeltaDoc {
   coll: string;
   id: string;
-  src: string;
-  dst: string;
-  at: number;
+  body: string;
 }
 
 /**
@@ -99,6 +95,7 @@ export class DeltaStore {
       }
       db.exec('PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL;');
       if (version > DELTA_SCHEMA_VERSION) throw new NeuroneDBError('FORMAT', `Delta au schéma ${version}, plus récent que ${DELTA_SCHEMA_VERSION}`);
+      if (version !== 0 && version < DELTA_SCHEMA_VERSION) throw new NeuroneDBError('FORMAT', `Delta au schéma ${version}, sans migration vers ${DELTA_SCHEMA_VERSION} (base d'avant les documents JSON : à recréer)`);
       if (version === 0) {
         if (expectedId !== null) throw new NeuroneDBError('CORRUPT', 'Delta manquant : la base en attend un');
         db.exec(SCHEMA);
@@ -125,13 +122,7 @@ export class DeltaStore {
 
   /** Toutes les lignes, pour reconstruire le miroir en mémoire. */
   load(): { docs: DeltaDoc[]; masks: DeltaMask[] } {
-    const docs = this.db.selectArrays('SELECT coll, id, src, dst, at FROM docs').map((r) => ({
-      coll: String(r[0]),
-      id: String(r[1]),
-      src: String(r[2]),
-      dst: String(r[3]),
-      at: Number(r[4]),
-    }));
+    const docs = this.db.selectArrays('SELECT coll, id, body FROM docs').map((r) => ({ coll: String(r[0]), id: String(r[1]), body: String(r[2]) }));
     const masks = this.db.selectArrays('SELECT coll, seg, id, u, v, at FROM masks').map((r) => ({
       coll: String(r[0]),
       seg: String(r[1]),
@@ -150,11 +141,11 @@ export class DeltaStore {
     db.exec('BEGIN IMMEDIATE');
     try {
       const del = db.prepare('DELETE FROM docs WHERE coll = ? AND id = ?');
-      const put = db.prepare('INSERT OR REPLACE INTO docs (coll, id, src, dst, at, seq) VALUES (?, ?, ?, ?, ?, ?)');
+      const put = db.prepare('INSERT OR REPLACE INTO docs (coll, id, body, seq) VALUES (?, ?, ?, ?)');
       const mask = db.prepare('INSERT OR REPLACE INTO masks (coll, seg, id, u, v, at, seq) VALUES (?, ?, ?, ?, ?, ?, ?)');
       try {
         for (const d of batch.deletes) del.bind([d.coll, d.id]).stepReset();
-        for (const d of batch.puts) put.bind([d.coll, d.id, d.src, d.dst, d.at, seq]).stepReset();
+        for (const d of batch.puts) put.bind([d.coll, d.id, d.body, seq]).stepReset();
         for (const m of batch.masks) mask.bind([m.coll, m.seg, m.id, m.u, m.v, m.at, seq]).stepReset();
       } finally {
         del.finalize();

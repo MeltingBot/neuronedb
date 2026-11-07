@@ -2,10 +2,11 @@
 // synchrones (`Dir`) et, s'il en reçoit un, un delta SQLite3MC. Le Worker (src/worker/) l'instancie
 // sur OPFS ; les tests, sur un répertoire en mémoire et le système de fichiers en mémoire de SQLite.
 //
-// Une collection d'arêtes = des segments immuables (chargement en masse, puis un par vidage du delta)
-// + les écritures du delta, gardées en miroir en mémoire. Les versions de documents retouchées ou
-// supprimées dans un segment sont cachées par des masques. Lecture = union des segments, moins les
-// masques, plus le miroir du delta.
+// Une collection = des documents JSON `{ id, ... }`. Une collection déclarée « arêtes » indexe en plus
+// ses documents dans le voisinage (champs `from`, `to` et, facultatif, `at`). Ses documents vivent dans
+// des segments immuables (chargement en masse, puis un par vidage du delta) et dans le delta, gardé en
+// miroir en mémoire. Les versions retouchées ou supprimées dans un segment sont cachées par des
+// masques. Lecture = union des segments, moins les masques, plus le miroir du delta.
 
 import type { Sqlite3Static } from '@sqlite.org/sqlite-wasm';
 import { EdgeBuffer } from './indexes/adjacency/csr';
@@ -14,18 +15,38 @@ import { NeuroneDBError } from './errors';
 import { BlockCache, type CacheStats } from './storage/cache';
 import { FileBusyError, type Dir } from './storage/fs';
 import { Manifest } from './storage/manifest';
-import { EdgeSegment, FILE_ROLES, NAME_CACHE_ENTRIES, writeEdgeSegment, type SegmentMask, type SegmentMeta } from './storage/segment';
+import { FILE_ROLES, NAME_CACHE_ENTRIES, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
+import { idOfKey, keysOf, matches, parsePath, rangeOf, type Condition } from './indexes/fields';
 import { Dictionary } from './storage/columns';
+import { DEFAULT_EDGE_FIELDS, UNDATED, unpackAdjacent, type PackedAdjacent } from './shared';
 
-/** Arête : un document d'id fourni par l'appelant, deux identifiants de nœuds et un horodatage en millisecondes. */
-export interface EdgeInput {
-  /** Id du document, unique dans la collection (chaîne non vide). */
+export { DEFAULT_EDGE_FIELDS, UNDATED, unpackAdjacent, type PackedAdjacent };
+
+/** Valeur JSON. */
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+/** Document : un objet JSON dont `id` (chaîne non vide) est unique dans sa collection. */
+export interface Doc {
+  id: string;
+  [field: string]: Json | undefined;
+}
+
+/** Champs qui font d'un document une arête : extrémités (chaînes) et, facultatif, horodatage (ms). */
+export interface EdgeFields {
+  from: string;
+  to: string;
+  at?: string;
+}
+
+/** Arête au format des champs par défaut `{ from, to, at }`. */
+export interface EdgeInput extends Doc {
   id: string;
   from: string;
   to: string;
   /** Millisecondes depuis l'époque Unix (entier ≥ 0, avant 2106). */
   at: number;
 }
+
 
 /** Fenêtre de temps inclusive, en millisecondes. */
 export type TimeWindow = readonly [number, number];
@@ -60,29 +81,48 @@ export const DEFAULT_CACHE_BYTES = 64 * 2 ** 20;
 export const DEFAULT_SEGMENT_BLOCK_BYTES = 64 * 1024;
 export const DEFAULT_DELTA_MAX_ROWS = 50_000;
 
+/** Déclaration d'une collection, rangée dans le manifeste. */
+interface CollectionMeta {
+  /** Champs d'arête, ou null pour une collection de documents simples. */
+  edges: EdgeFields | null;
+  /** Chemins indexés par `ensureIndex`. */
+  indexes: string[];
+  /** Segments, du plus ancien au plus récent. */
+  segments: SegmentMeta[];
+}
+
 interface Body {
   blockBytes: number;
-  /** Segments de chaque collection, du plus ancien au plus récent. */
-  collections: Record<string, { segments: SegmentMeta[] }>;
+  collections: Record<string, CollectionMeta>;
   /** Id du delta apparié à la base (null : pas encore de delta). */
   deltaId: string | null;
   /** Dernier seq du delta déjà vidé en segment. */
   flushedSeq: number;
 }
 
+export interface CollectionStats {
+  /** Vrai pour une collection d'arêtes. */
+  edges: boolean;
+  segments: number;
+  /** Documents visibles. */
+  docs: number;
+  /** Documents et masques en attente dans le delta. */
+  deltaDocs: number;
+  masks: number;
+}
+
 export interface EngineStats {
   cacheBudgetBytes: number;
   /** Mémoire fixe du cache (arène et zone de travail). */
   cacheAllocatedBytes: number;
-  /** Structures résidentes hors cache : offsets du CSR, bornes des index triés, masques. */
+  /** Structures résidentes hors cache : offsets du CSR, bornes des index triés, filtres, masques. */
   residentBytes: number;
   /** Identifiants en clair gardés par le cache d'identifiants (borné, par segment). */
   cachedNames: number;
   blockBytes: number;
   encrypted: boolean;
   generation: number;
-  /** Par collection : segments, arêtes visibles, documents et masques en attente dans le delta. */
-  collections: Record<string, { segments: number; edges: number; deltaDocs: number; masks: number }>;
+  collections: Record<string, CollectionStats>;
   /** Lignes du delta pas encore vidées (miroir en mémoire, borné par `deltaMaxRows`). */
   deltaRows: number;
   /** Compteurs du cache depuis le dernier appel à `stats`. */
@@ -99,20 +139,75 @@ function checkWindow(w: TimeWindow): void {
   if (!Array.isArray(w) || w.length !== 2 || !(w[0] <= w[1])) throw new NeuroneDBError('INVALID', 'Fenêtre de temps invalide : [début, fin] attendu, début ≤ fin');
 }
 
-function checkEdge(e: EdgeInput): void {
-  if (typeof e?.id !== 'string' || e.id === '') throw new NeuroneDBError('INVALID', 'Arête invalide : id doit être une chaîne non vide');
-  if (typeof e.from !== 'string' || typeof e.to !== 'string' || e.from === '' || e.to === '') throw new NeuroneDBError('INVALID', 'Arête invalide : from et to doivent être des chaînes non vides');
-  if (!Number.isInteger(e.at) || e.at < 0 || e.at >= 2 ** 32 * 1000) throw new NeuroneDBError('INVALID', `Horodatage invalide : ${String(e.at)}`);
-}
-
 function checkCollection(name: string): void {
   if (typeof name !== 'string' || name === '') throw new NeuroneDBError('INVALID', 'Nom de collection invalide');
 }
 
+function checkEdgeFields(f: EdgeFields): void {
+  const ok = (x: unknown) => typeof x === 'string' && x !== '' && x !== 'id';
+  if (typeof f !== 'object' || f === null || !ok(f.from) || !ok(f.to) || (f.at !== undefined && !ok(f.at)) || f.from === f.to || f.at === f.from || f.at === f.to) {
+    throw new NeuroneDBError('INVALID', 'Champs d\'arête invalides : from, to (et at) distincts, non vides, autres que « id »');
+  }
+}
+
+const sameEdges = (a: EdgeFields | null, b: EdgeFields | null) => (a === null || b === null ? a === b : a.from === b.from && a.to === b.to && a.at === b.at);
+
+/** Extrémités et horodatage d'un document d'une collection d'arêtes ; INVALID s'ils manquent. */
+function edgeOf(doc: Doc, f: EdgeFields): { from: string; to: string; at: number } {
+  const from = doc[f.from];
+  const to = doc[f.to];
+  if (typeof from !== 'string' || typeof to !== 'string' || from === '' || to === '') {
+    throw new NeuroneDBError('INVALID', `Arête invalide : ${f.from} et ${f.to} doivent être des chaînes non vides (id ${doc.id})`);
+  }
+  const at = f.at === undefined ? undefined : doc[f.at];
+  if (at === undefined) return { from, to, at: UNDATED };
+  if (typeof at !== 'number' || !Number.isInteger(at) || at < 0 || at >= UNDATED) throw new NeuroneDBError('INVALID', `Horodatage invalide : ${String(at)} (id ${doc.id})`);
+  return { from, to, at };
+}
+
+/** Valide un document et rend son texte JSON complet. */
+function checkDoc(doc: Doc, edges: EdgeFields | null): string {
+  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) throw new NeuroneDBError('INVALID', 'Document invalide : objet JSON attendu');
+  if (typeof doc.id !== 'string' || doc.id === '' || doc.id.includes('\u0000')) throw new NeuroneDBError('INVALID', 'Document invalide : id doit être une chaîne non vide, sans caractère NUL');
+  if (edges !== null) edgeOf(doc, edges);
+  let text: string;
+  try {
+    text = JSON.stringify(doc);
+  } catch (err) {
+    throw new NeuroneDBError('INVALID', `Document non sérialisable en JSON (id ${doc.id}) : ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return text;
+}
+
+/** Corps rangé dans un segment : le document sans son id ni les champs d'arête ('' s'il ne reste rien). */
+function segmentBody(doc: Doc, edges: EdgeFields | null): string {
+  const rest: Record<string, unknown> = {};
+  let any = false;
+  for (const [k, v] of Object.entries(doc)) {
+    if (k === 'id' || v === undefined) continue;
+    if (edges !== null && (k === edges.from || k === edges.to || k === edges.at)) continue;
+    rest[k] = v;
+    any = true;
+  }
+  return any ? JSON.stringify(rest) : '';
+}
+
+/** Document reconstruit depuis un segment. */
+function rebuild(id: string, body: string, edges: EdgeFields | null, edge: { from: string; to: string; at: number } | null): Doc {
+  const doc: Doc = { id, ...(body === '' ? {} : (JSON.parse(body) as Record<string, Json>)) };
+  if (edges !== null && edge !== null) {
+    doc[edges.from] = edge.from;
+    doc[edges.to] = edge.to;
+    if (edges.at !== undefined && edge.at !== UNDATED) doc[edges.at] = edge.at;
+  }
+  return doc;
+}
+
 /**
- * Masques visant un segment : par id (une version n'est masquée qu'une fois) et, pour le parcours,
- * le nombre d'entrées (voisin, horodatage) à sauter dans la liste de chaque nœud. Une arête (u, v, t)
- * a une entrée dans la liste de u et une dans celle de v ; une boucle (u, u, t), deux dans celle de u.
+ * Masques visant un segment : par id (une version n'est masquée qu'une fois) et, pour le parcours
+ * d'une collection d'arêtes, les entrées (voisin, horodatage) à sauter dans la liste de chaque nœud.
+ * Une arête (u, v, t) a une entrée dans la liste de u et une dans celle de v ; une boucle (u, u, t),
+ * deux dans celle de u. Pour une collection sans arêtes, u = v = -1.
  */
 class MaskSet {
   readonly byId = new Map<string, { u: number; v: number; at: number }>();
@@ -123,8 +218,10 @@ class MaskSet {
   add(id: string, u: number, v: number, at: number): boolean {
     if (this.byId.has(id)) return false;
     this.byId.set(id, { u, v, at });
-    this.bump(u, v, at);
-    this.bump(v, u, at);
+    if (u >= 0) {
+      this.bump(u, v, at);
+      this.bump(v, u, at);
+    }
     return true;
   }
 
@@ -154,15 +251,21 @@ class MaskSet {
 /** État en mémoire d'une collection. */
 class Collection {
   /** Du plus ancien au plus récent. */
-  segments: EdgeSegment[] = [];
+  segments: Segment[] = [];
   /** Masques par segment visé (portés par des segments plus récents, ou par le delta). */
   masks = new Map<string, MaskSet>();
   /** Miroir du delta : documents par id. */
-  docs = new Map<string, EdgeInput>();
-  /** Miroir du delta : pour chaque nœud, les documents qui le touchent (id → voisin, horodatage). */
+  docs = new Map<string, Doc>();
+  /** Miroir du delta (arêtes) : pour chaque nœud, les documents qui le touchent (id → voisin, horodatage). */
   adj = new Map<string, Map<string, { v: string; at: number }>>();
   /** Masques encore dans le delta (pas encore portés par un segment). */
   deltaMasks: SegmentMask[] = [];
+
+  constructor(public meta: CollectionMeta) {}
+
+  get edges(): EdgeFields | null {
+    return this.meta.edges;
+  }
 
   maskSet(seg: string): MaskSet {
     let m = this.masks.get(seg);
@@ -177,22 +280,27 @@ class Collection {
   }
 
   /** Lecture directe d'un seul segment, sans delta ni masque : le chemin rapide des parcours. */
-  get single(): EdgeSegment | null {
+  get single(): Segment | null {
     return this.segments.length === 1 && this.docs.size === 0 && this.masks.size === 0 ? this.segments[0]! : null;
   }
 
-  putDoc(e: EdgeInput): void {
-    this.dropDoc(e.id);
-    this.docs.set(e.id, e);
-    this.link(e.from, e.id, e.to, e.at);
-    this.link(e.to, e.id, e.from, e.at);
+  putDoc(doc: Doc): void {
+    this.dropDoc(doc.id);
+    this.docs.set(doc.id, doc);
+    if (this.edges !== null) {
+      const e = edgeOf(doc, this.edges);
+      this.link(e.from, doc.id, e.to, e.at);
+      this.link(e.to, doc.id, e.from, e.at);
+    }
   }
 
   dropDoc(id: string): void {
     const old = this.docs.get(id);
     if (old === undefined) return;
     this.docs.delete(id);
-    for (const node of [old.from, old.to]) {
+    if (this.edges === null) return;
+    const e = edgeOf(old, this.edges);
+    for (const node of [e.from, e.to]) {
       const m = this.adj.get(node);
       m?.delete(id);
       if (m?.size === 0) this.adj.delete(node);
@@ -254,15 +362,17 @@ export class Engine {
       body = { blockBytes: opts.blockBytes ?? DEFAULT_SEGMENT_BLOCK_BYTES, collections: {}, deltaId: null, flushedSeq: 0 };
     } else {
       ({ manifest, body } = found);
-      if (!Number.isInteger(body.flushedSeq) || typeof body.collections !== 'object') throw new NeuroneDBError('FORMAT', 'Manifeste sans delta (base de la première tranche) : à recréer');
+      const ok = Number.isInteger(body.flushedSeq) && typeof body.collections === 'object' && Object.values(body.collections).every((c) => c !== null && 'edges' in c && Array.isArray(c.segments));
+      if (!ok) throw new NeuroneDBError('FORMAT', "Manifeste d'une version antérieure aux documents JSON : base à recréer");
     }
     if (body.deltaId !== null && opts.delta === undefined) throw new NeuroneDBError('INVALID', 'Cette base a un delta : elle ne peut pas être ouverte sans lui');
     const cache = new BlockCache(cacheBytes, body.blockBytes);
     const engine = new Engine(dir, manifest, body, cache, cacheBytes, opts.nameCacheEntries ?? NAME_CACHE_ENTRIES, deltaMaxRows, opts.afterFlushPublish);
     try {
-      for (const [name, { segments }] of Object.entries(body.collections)) {
-        const c = engine.coll(name);
-        for (const meta of segments) c.segments.push(await EdgeSegment.open(dir, manifest.ring, cache, meta, engine.nameCap));
+      for (const [name, meta] of Object.entries(body.collections)) {
+        const c = new Collection(meta);
+        engine.colls.set(name, c);
+        for (const sm of meta.segments) c.segments.push(await Segment.open(dir, manifest.ring, cache, sm, engine.nameCap));
         for (const seg of c.segments) {
           for (const m of seg.masks) c.maskSet(m.seg).add(m.id, m.u, m.v, m.at);
           seg.masks = [];
@@ -288,23 +398,36 @@ export class Engine {
     }
     if (this.body.deltaId === null) {
       // Base neuve, ou ouverte pour la première fois avec un delta : on publie l'appariement.
-      const body: Body = { ...this.body, deltaId: this.delta.deltaId };
-      await this.manifest.publish(body);
-      this.body = body;
+      await this.publish({ ...this.body, deltaId: this.delta.deltaId });
     }
     this.delta.purge(this.body.flushedSeq);
     const { docs, masks } = this.delta.load();
-    for (const d of docs) this.coll(d.coll).putDoc({ id: d.id, from: d.src, to: d.dst, at: d.at });
+    for (const d of docs) {
+      const c = this.colls.get(d.coll);
+      if (c === undefined) throw new NeuroneDBError('CORRUPT', `Delta : collection non déclarée ${d.coll}`);
+      c.putDoc(JSON.parse(d.body) as Doc);
+    }
     for (const m of masks) {
-      const c = this.coll(m.coll);
+      const c = this.colls.get(m.coll);
+      if (c === undefined) throw new NeuroneDBError('CORRUPT', `Delta : collection non déclarée ${m.coll}`);
       if (c.maskSet(m.seg).add(m.id, m.u, m.v, m.at)) c.deltaMasks.push({ seg: m.seg, id: m.id, u: m.u, v: m.v, at: m.at });
     }
+  }
+
+  private async publish(body: Body): Promise<void> {
+    await this.manifest.publish(body);
+    this.body = body;
   }
 
   /** Supprime les fichiers qu'aucun manifeste ne référence (chargement ou vidage interrompu avant publication). */
   private async removeOrphans(): Promise<void> {
     const live = new Set<string>(['manifest-0', 'manifest-1']);
-    for (const { segments } of Object.values(this.body.collections)) for (const meta of segments) for (const role of FILE_ROLES) live.add(meta.files[role]);
+    for (const { segments } of Object.values(this.body.collections)) {
+      for (const meta of segments) {
+        for (const role of FILE_ROLES) live.add(meta.files[role]);
+        for (const f of Object.values(meta.indexes ?? {})) for (const name of [f.bytes, f.offsets, f.fence]) live.add(name);
+      }
+    }
     for (const name of await this.dir.list()) if (!live.has(name)) await this.dir.remove(name);
   }
 
@@ -312,43 +435,67 @@ export class Engine {
     if (this.closed) throw new NeuroneDBError('CLOSED', 'Base fermée');
   }
 
-  private coll(name: string): Collection {
-    let c = this.colls.get(name);
-    if (c === undefined) this.colls.set(name, (c = new Collection()));
-    return c;
-  }
-
-  /** Collection existante (au moins un segment ou un document du delta) ; sinon INVALID. */
+  /** Collection déclarée ; sinon INVALID. */
   private existing(name: string): Collection {
     this.check();
     const c = this.colls.get(name);
-    if (c === undefined || (c.segments.length === 0 && c.docs.size === 0 && c.masks.size === 0)) throw new NeuroneDBError('INVALID', `Collection inconnue : ${name}`);
+    if (c === undefined) throw new NeuroneDBError('INVALID', `Collection inconnue : ${name}`);
     return c;
+  }
+
+  private edgeCollection(name: string): Collection & { meta: { edges: EdgeFields } } {
+    const c = this.existing(name);
+    if (c.edges === null) throw new NeuroneDBError('INVALID', `${name} n'est pas une collection d'arêtes`);
+    return c as Collection & { meta: { edges: EdgeFields } };
+  }
+
+  /**
+   * Déclare une collection (sans effet si elle existe déjà avec la même déclaration). `edges` : champs
+   * d'arête, ou null (défaut) pour des documents simples. Une déclaration se fixe avant la première
+   * écriture : la changer ensuite est refusé (INVALID).
+   */
+  async ensureCollection(collection: string, opts: { edges?: EdgeFields | null } = {}): Promise<void> {
+    this.check();
+    checkCollection(collection);
+    const edges = opts.edges ?? null;
+    if (edges !== null) checkEdgeFields(edges);
+    const c = this.colls.get(collection);
+    if (c !== undefined) {
+      if (!sameEdges(c.edges, edges)) throw new NeuroneDBError('INVALID', `Collection ${collection} déjà déclarée autrement`);
+      return;
+    }
+    const meta: CollectionMeta = { edges: edges === null ? null : { ...edges }, indexes: [], segments: [] };
+    await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: meta } });
+    this.colls.set(collection, new Collection(meta));
   }
 
   // ---------- chargement en masse ----------
 
-  /** Chargeur d'une collection d'arêtes neuve : `add` par lots, puis `commit` écrit le segment et le publie. */
-  bulkLoad(collection: string): BulkLoader {
-    this.check();
-    checkCollection(collection);
-    const c = this.colls.get(collection);
-    if ((c !== undefined && (c.segments.length > 0 || c.docs.size > 0)) || this.loading.has(collection)) {
+  /**
+   * Chargeur d'une collection neuve ou vide : `add` par lots, puis `commit` écrit le segment et le
+   * publie. `edges` : champs d'arête, ou null (défaut) pour des documents simples.
+   */
+  async bulkLoad(collection: string, opts: { edges?: EdgeFields | null } = {}): Promise<BulkLoader> {
+    await this.ensureCollection(collection, opts);
+    const c = this.colls.get(collection)!;
+    if (c.segments.length > 0 || c.docs.size > 0 || this.loading.has(collection)) {
       throw new NeuroneDBError('INVALID', `Collection déjà chargée : ${collection} (les écritures suivantes passent par putMany)`);
     }
     this.loading.add(collection);
-    return new BulkLoader(this, collection);
+    return new BulkLoader(this, collection, c.edges, c.meta.indexes);
   }
 
-  /** @internal Écrit le segment, le publie dans le manifeste, puis l'ouvre. */
-  async publishEdges(collection: string, names: string[], edges: EdgeBuffer, ids: readonly string[]): Promise<SegmentMeta> {
+  /** @internal Écrit le segment d'un chargement en masse, le publie, puis l'ouvre. */
+  async publishBulk(collection: string, names: string[], edges: EdgeBuffer, ids: readonly string[], bodies: readonly string[], keys: Map<string, string[]>): Promise<SegmentMeta> {
     this.check();
     try {
-      const meta = await writeEdgeSegment(this.dir, this.manifest.ring, this.body.blockBytes, names, edges, ids);
-      const body: Body = { ...this.body, collections: { ...this.body.collections, [collection]: { segments: [meta] } } };
-      await this.manifest.publish(body);
-      this.body = body;
-      this.coll(collection).segments.push(await EdgeSegment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap));
+      const c = this.existing(collection);
+      const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names, edges, docIds: ids, bodies });
+      meta.indexes = await this.writeIndexes(keys);
+      const cm: CollectionMeta = { ...c.meta, segments: [meta] };
+      await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: cm } });
+      c.meta = cm;
+      c.segments.push(await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap));
       return meta;
     } finally {
       this.loading.delete(collection);
@@ -377,44 +524,55 @@ export class Engine {
     let rest = ids;
     for (let s = c.segments.length - 1; s >= 0 && rest.length > 0; s--) {
       const seg = c.segments[s]!;
-      const found = await seg.docs(rest);
+      const pos = await seg.positions(rest);
       const masks = c.masks.get(seg.meta.id);
+      const live: number[] = [];
       const next: string[] = [];
       rest.forEach((id, i) => {
-        const d = found[i];
-        if (d === null || d === undefined) next.push(id);
-        else if (masks === undefined || !masks.has(id)) out.push({ coll: name, seg: seg.meta.id, id, u: d.src, v: d.dst, at: d.at });
+        if (pos[i]! < 0) next.push(id);
+        else if (masks === undefined || !masks.has(id)) live.push(i);
+      });
+      const ends = c.edges === null ? null : await seg.edgesAt(live.map((i) => pos[i]!));
+      live.forEach((i, k) => {
+        const e = ends?.[k];
+        out.push({ coll: name, seg: seg.meta.id, id: rest[i]!, u: e?.src ?? -1, v: e?.dst ?? -1, at: e?.at ?? 0 });
       });
       rest = next;
     }
     return out;
   }
 
-  /** Écrit des arêtes (nouvelles ou retouchées), en une transaction du delta. Dans un lot, le dernier document d'un id l'emporte. */
-  async putMany(collection: string, docs: readonly EdgeInput[]): Promise<void> {
+  /**
+   * Écrit des documents (nouveaux ou retouchés), en une transaction du delta. Dans un lot, le dernier
+   * document d'un id l'emporte. Une collection non déclarée est créée (documents simples).
+   */
+  async putMany(collection: string, docs: readonly Doc[]): Promise<void> {
     const delta = this.needDelta();
     checkCollection(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     if (!Array.isArray(docs)) throw new NeuroneDBError('INVALID', 'Tableau de documents attendu');
-    for (const e of docs) checkEdge(e);
-    const last = new Map<string, EdgeInput>();
-    for (const e of docs) last.set(e.id, { id: e.id, from: e.from, to: e.to, at: e.at });
-    if (last.size === 0) return;
-    const c = this.coll(collection);
+    if (docs.length === 0) return;
+    if (!this.colls.has(collection)) await this.ensureCollection(collection);
+    const c = this.colls.get(collection)!;
+    const last = new Map<string, { doc: Doc; text: string }>();
+    for (const d of docs) {
+      const text = checkDoc(d, c.edges);
+      last.set(d.id, { doc: JSON.parse(text) as Doc, text });
+    }
     const masks = await this.liveSegmentVersions(
       collection,
       c,
       [...last.keys()].filter((id) => !c.docs.has(id)),
     );
-    const puts: DeltaDoc[] = [...last.values()].map((e) => ({ coll: collection, id: e.id, src: e.from, dst: e.to, at: e.at }));
+    const puts: DeltaDoc[] = [...last.values()].map(({ doc, text }) => ({ coll: collection, id: doc.id, body: text }));
     delta.apply({ puts, deletes: [], masks });
     // Le miroir ne change qu'une fois la transaction validée.
     this.mirrorMasks(c, masks);
-    for (const e of last.values()) c.putDoc(e);
+    for (const { doc } of last.values()) c.putDoc(doc);
     await this.flushIfFull();
   }
 
-  /** Supprime des arêtes par id, en une transaction du delta. Un id inconnu est ignoré. */
+  /** Supprime des documents par id, en une transaction du delta. Un id inconnu est ignoré. */
   async deleteMany(collection: string, ids: readonly string[]): Promise<void> {
     const delta = this.needDelta();
     checkCollection(collection);
@@ -464,22 +622,30 @@ export class Engine {
       const dict = new Dictionary();
       const edges = new EdgeBuffer();
       const ids: string[] = [];
-      for (const e of [...c.docs.values()].sort((a, b) => (a.id < b.id ? -1 : 1))) {
-        edges.push(dict.intern(e.from), dict.intern(e.to), e.at);
-        ids.push(e.id);
+      const bodies: string[] = [];
+      const keys = new Map(c.meta.indexes.map((path) => [path, [] as string[]]));
+      for (const doc of [...c.docs.values()].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+        for (const [path, list] of keys) for (const k of keysOf(doc, parsePath(path))) list.push(k);
+        if (c.edges !== null) {
+          const e = edgeOf(doc, c.edges);
+          edges.push(dict.intern(e.from), dict.intern(e.to), e.at);
+        }
+        ids.push(doc.id);
+        bodies.push(segmentBody(doc, c.edges));
       }
-      written.set(name, await writeEdgeSegment(this.dir, this.manifest.ring, this.body.blockBytes, dict.values, edges, ids, c.deltaMasks));
+      const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names: dict.values, edges, docIds: ids, bodies, masks: c.deltaMasks });
+      meta.indexes = await this.writeIndexes(keys);
+      written.set(name, meta);
     }
     const collections = { ...this.body.collections };
-    for (const [name, meta] of written) collections[name] = { segments: [...(collections[name]?.segments ?? []), meta] };
-    const body: Body = { ...this.body, collections, flushedSeq };
-    await this.manifest.publish(body);
-    this.body = body;
+    for (const [name, meta] of written) collections[name] = { ...collections[name]!, segments: [...collections[name]!.segments, meta] };
+    await this.publish({ ...this.body, collections, flushedSeq });
     this.afterFlushPublish?.();
     delta.purge(flushedSeq);
     for (const [name, meta] of written) {
-      const c = this.coll(name);
-      const seg = await EdgeSegment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
+      const c = this.colls.get(name)!;
+      c.meta = collections[name]!;
+      const seg = await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
       seg.masks = []; // déjà dans les MaskSet de la collection
       c.segments.push(seg);
       c.docs.clear();
@@ -501,7 +667,7 @@ export class Engine {
    * CSR (horodatage), chaque voisin une fois par nœud, sans les entrées masquées. Mêmes résultats que
    * `expand` des bancs.
    */
-  private async neighborIds(seg: EdgeSegment, nodes: Int32Array, w: TimeWindow, masks?: MaskSet): Promise<number[][]> {
+  private async neighborIds(seg: Segment, nodes: Int32Array, w: TimeWindow, masks?: MaskSet): Promise<number[][]> {
     const all = w[0] <= seg.meta.minKey && w[1] >= seg.meta.maxKey;
     const out: number[][] = new Array(nodes.length);
     // Nœuds traités par id croissant (localité des blocs), par lots de copies bornées.
@@ -580,7 +746,7 @@ export class Engine {
 
   /** Forme compacte d'`adjacent` (transport Worker → client) : nombre de voisins par nœud demandé, puis les voisins. */
   async adjacentPacked(collection: string, ids: readonly string[], window: TimeWindow = ALL_TIME): Promise<PackedAdjacent> {
-    const c = this.existing(collection);
+    const c = this.edgeCollection(collection);
     checkWindow(window);
     const seg = c.single;
     if (seg !== null) {
@@ -608,6 +774,7 @@ export class Engine {
   private async mergedNeighbors(c: Collection, ids: readonly string[], w: TimeWindow): Promise<Set<string>[]> {
     const per = ids.map(() => new Set<string>());
     for (const seg of c.segments) {
+      if (seg.meta.edges === 0) continue;
       const lists = await this.neighborIds(seg, await seg.lookup(ids), w, c.masks.get(seg.meta.id));
       let total = 0;
       for (const l of lists) if (l !== undefined) total += l.length;
@@ -630,7 +797,7 @@ export class Engine {
 
   /** Nœuds atteints depuis `id` en au plus `depth` sauts dans la fenêtre (sans `id`), par ordre de découverte. */
   async neighbors(collection: string, id: string, opts: { depth?: number; window?: TimeWindow; limit?: number } = {}): Promise<string[]> {
-    const c = this.existing(collection);
+    const c = this.edgeCollection(collection);
     const depth = opts.depth ?? 1;
     const window = opts.window ?? ALL_TIME;
     const limit = opts.limit ?? Infinity;
@@ -688,22 +855,160 @@ export class Engine {
 
   // ---------- documents ----------
 
-  /** Arête d'id donné, ou null si elle n'existe pas. */
-  async get(collection: string, id: string): Promise<EdgeInput | null> {
+  /** Documents de ces ids, dans le même ordre (null pour un id absent). */
+  async getMany(collection: string, ids: readonly string[]): Promise<(Doc | null)[]> {
     const c = this.existing(collection);
-    if (typeof id !== 'string') throw new NeuroneDBError('INVALID', 'Id de document invalide');
-    const d = c.docs.get(id);
-    if (d !== undefined) return { ...d };
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) throw new NeuroneDBError('INVALID', "Tableau d'ids attendu");
+    const out: (Doc | null)[] = new Array(ids.length).fill(null);
+    let rest: number[] = [];
+    ids.forEach((id, i) => {
+      const d = c.docs.get(id);
+      if (d !== undefined) out[i] = structuredClone(d);
+      else rest.push(i);
+    });
     // Le segment le plus récent qui contient l'id décide : masquée, la version est retouchée ou supprimée.
-    for (let s = c.segments.length - 1; s >= 0; s--) {
+    for (let s = c.segments.length - 1; s >= 0 && rest.length > 0; s--) {
       const seg = c.segments[s]!;
-      const [hit] = await seg.docs([id]);
-      if (hit === null || hit === undefined) continue;
-      if (c.masks.get(seg.meta.id)?.has(id)) return null;
-      const [from, to] = await seg.names([hit.src, hit.dst]);
-      return { id, from: from!, to: to!, at: hit.at };
+      const pos = await seg.positions(rest.map((i) => ids[i]!));
+      const masks = c.masks.get(seg.meta.id);
+      const hits: number[] = [];
+      const next: number[] = [];
+      rest.forEach((i, k) => {
+        if (pos[k]! < 0) next.push(i);
+        else if (masks === undefined || !masks.has(ids[i]!)) hits.push(k);
+      });
+      const at = hits.map((k) => pos[k]!);
+      const bodies = await seg.bodies(at);
+      let edges: ({ from: string; to: string; at: number } | null)[] = hits.map(() => null);
+      if (c.edges !== null && hits.length > 0) {
+        const ends = await seg.edgesAt(at);
+        const names = await seg.names(ends.flatMap((e) => [e.src, e.dst]));
+        edges = ends.map((e, j) => ({ from: names[2 * j]!, to: names[2 * j + 1]!, at: e.at }));
+      }
+      hits.forEach((k, j) => (out[rest[k]!] = rebuild(ids[rest[k]!]!, bodies[j]!, c.edges, edges[j]!)));
+      rest = next;
     }
-    return null;
+    return out;
+  }
+
+  /** Document d'id donné, ou null s'il n'existe pas. */
+  async get(collection: string, id: string): Promise<Doc | null> {
+    if (typeof id !== 'string') throw new NeuroneDBError('INVALID', 'Id de document invalide');
+    return (await this.getMany(collection, [id]))[0]!;
+  }
+
+  // ---------- index de champ et find ----------
+
+  /** Écrit les index annexes d'un segment (clés non triées : triées ici). */
+  private async writeIndexes(keys: Map<string, string[]>): Promise<Record<string, IndexFiles>> {
+    const out: Record<string, IndexFiles> = {};
+    for (const [path, list] of keys) out[path] = await writeSortedIndex(this.dir, this.manifest.ring, this.body.blockBytes, list.sort());
+    return out;
+  }
+
+  /** Clés d'index de tous les documents d'un segment (versions masquées comprises : elles sont écartées à la lecture). */
+  private async segmentKeys(c: Collection, seg: Segment, parts: readonly string[]): Promise<string[]> {
+    const out: string[] = [];
+    const STEP = 4096;
+    for (let a = 0; a < seg.meta.docs; a += STEP) {
+      const b = Math.min(seg.meta.docs, a + STEP);
+      const pos = Array.from({ length: b - a }, (_, i) => a + i);
+      const ids = await seg.idsAt(a, b);
+      const bodies = await seg.bodies(pos);
+      let edges: ({ from: string; to: string; at: number } | null)[] = pos.map(() => null);
+      if (c.edges !== null) {
+        const ends = await seg.edgesAt(pos);
+        const names = await seg.names(ends.flatMap((e) => [e.src, e.dst]));
+        edges = ends.map((e, j) => ({ from: names[2 * j]!, to: names[2 * j + 1]!, at: e.at }));
+      }
+      ids.forEach((id, i) => {
+        for (const k of keysOf(rebuild(id, bodies[i]!, c.edges, edges[i]!), parts)) out.push(k);
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Déclare un index sur un champ (chemin pointé, `a.b`) : écrit un index annexe pour chaque segment
+   * existant, puis pour chaque nouveau segment. Sans effet s'il existe déjà. Sur un gros segment,
+   * l'index est construit en mémoire (comme un chargement en masse) ; indexer les extrémités d'une
+   * collection d'arêtes relit tous ses identifiants.
+   */
+  async ensureIndex(collection: string, path: string): Promise<void> {
+    const c = this.existing(collection);
+    const parts = parsePath(path);
+    if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
+    if (c.meta.indexes.includes(path)) return;
+    const files: IndexFiles[] = [];
+    for (const seg of c.segments) files.push(await writeSortedIndex(this.dir, this.manifest.ring, this.body.blockBytes, (await this.segmentKeys(c, seg, parts)).sort()));
+    const segments = c.segments.map((seg, i) => ({ ...seg.meta, indexes: { ...(seg.meta.indexes ?? {}), [path]: files[i]! } }));
+    const meta: CollectionMeta = { ...c.meta, indexes: [...c.meta.indexes, path], segments };
+    await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: meta } });
+    c.meta = meta;
+    for (let i = 0; i < c.segments.length; i++) {
+      const seg = c.segments[i]!;
+      seg.meta.indexes = segments[i]!.indexes;
+      seg.indexes.set(path, await SortedIndex.open(this.dir, this.manifest.ring, this.cache, files[i]!));
+    }
+  }
+
+  /**
+   * Documents dont le champ indexé satisfait la condition, triés par (valeur, id) : égalité
+   * (`{ where: { pays: 'FR' } }`) ou intervalle (`{ where: { date: { gte, lt } } }`), un seul champ,
+   * déclaré par `ensureIndex` (sinon INVALID). `limit` : 100 par défaut, 10 000 au plus. `next` :
+   * curseur à passer en `after` pour la page suivante, null à la fin. Un document dont un tableau a
+   * plusieurs éléments dans l'intervalle sort une fois par page (il peut ressortir à la suivante).
+   */
+  async find(collection: string, q: { where: Record<string, Condition>; limit?: number; after?: string | null }): Promise<{ docs: Doc[]; next: string | null }> {
+    const c = this.existing(collection);
+    if (typeof q !== 'object' || q === null || typeof q.where !== 'object' || q.where === null) throw new NeuroneDBError('INVALID', 'find : { where } attendu');
+    const fields = Object.keys(q.where);
+    if (fields.length !== 1) throw new NeuroneDBError('INVALID', 'find : une condition sur un seul champ (P1)');
+    const path = fields[0]!;
+    const parts = parsePath(path);
+    if (!c.meta.indexes.includes(path)) throw new NeuroneDBError('INVALID', `find : champ non indexé ${path} (ensureIndex d'abord)`);
+    const limit = q.limit ?? 100;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 10_000) throw new NeuroneDBError('INVALID', 'find : limit entre 1 et 10 000');
+    const cond = q.where[path]!;
+    let { lo, hi } = rangeOf(cond);
+    if (q.after !== undefined && q.after !== null) {
+      if (typeof q.after !== 'string') throw new NeuroneDBError('INVALID', 'find : curseur invalide');
+      const next = q.after + '\u0000';
+      if (next > lo) lo = next;
+    }
+    if (lo >= hi) return { docs: [], next: null };
+    // Chaque source rend au plus `limit` clés visibles de [lo, hi), dans l'ordre.
+    const keys: string[] = [];
+    for (const seg of c.segments) {
+      const idx = seg.indexes.get(path);
+      if (idx === undefined) throw new NeuroneDBError('CORRUPT', `Index ${path} manquant dans un segment`);
+      const masks = c.masks.get(seg.meta.id);
+      let p = await idx.lowerBound(lo);
+      let taken = 0;
+      const step = Math.max(64, limit);
+      while (taken < limit && p < idx.count) {
+        const chunk = await idx.read(p, p + step);
+        p += chunk.length;
+        let done = false;
+        for (const k of chunk) {
+          if (k >= hi) {
+            done = true;
+            break;
+          }
+          if (masks?.has(idOfKey(k))) continue;
+          keys.push(k);
+          if (++taken >= limit) break;
+        }
+        if (done) break;
+      }
+    }
+    for (const doc of c.docs.values()) for (const k of keysOf(doc, parts)) if (k >= lo && k < hi) keys.push(k);
+    keys.sort();
+    const page = keys.slice(0, limit);
+    const ids = [...new Set(page.map(idOfKey))];
+    const got = await this.getMany(collection, ids);
+    const docs = got.filter((d): d is Doc => d !== null && matches(d, parts, cond));
+    return { docs, next: page.length === limit && keys.length >= limit ? page[page.length - 1]! : null };
   }
 
   // ---------- état ----------
@@ -714,14 +1019,14 @@ export class Engine {
     let resident = 0;
     let cachedNames = 0;
     for (const [name, c] of this.colls) {
-      let edges = c.docs.size - c.maskCount;
+      let docs = c.docs.size - c.maskCount;
       for (const seg of c.segments) {
-        edges += seg.meta.edges;
+        docs += seg.meta.docs;
         resident += seg.residentBytes;
         cachedNames += seg.cachedNames;
       }
       for (const m of c.masks.values()) resident += m.approxBytes;
-      if (c.segments.length > 0 || c.docs.size > 0) collections[name] = { segments: c.segments.length, edges, deltaDocs: c.docs.size, masks: c.maskCount };
+      collections[name] = { edges: c.edges !== null, segments: c.segments.length, docs, deltaDocs: c.docs.size, masks: c.maskCount };
     }
     return {
       cacheBudgetBytes: this.cacheBudget,
@@ -755,53 +1060,54 @@ export class Engine {
   }
 }
 
-export interface PackedAdjacent {
-  counts: Uint32Array;
-  neighbors: string[];
-}
-
-/** Paires (nœud demandé, voisin) à partir de la forme compacte. */
-export function unpackAdjacent(ids: readonly string[], p: PackedAdjacent): [string, string][] {
-  const out: [string, string][] = new Array(p.neighbors.length);
-  let at = 0;
-  for (let k = 0; k < ids.length; k++) for (let j = 0; j < p.counts[k]!; j++) out[at] = [ids[k]!, p.neighbors[at++]!];
-  return out;
-}
 
 export class BulkLoader {
   private names = new Dictionary();
   private edges = new EdgeBuffer();
   private ids: string[] = [];
+  private bodies: string[] = [];
+  private keys: Map<string, string[]>;
   private done = false;
 
   constructor(
     private readonly engine: Engine,
     readonly collection: string,
-  ) {}
+    private readonly fields: EdgeFields | null,
+    indexes: readonly string[],
+  ) {
+    this.keys = new Map(indexes.map((p) => [p, []]));
+  }
 
-  /** Ajoute un lot d'arêtes ; un lot invalide est refusé en entier. */
-  add(batch: readonly EdgeInput[]): void {
+  /** Ajoute un lot de documents ; un lot invalide est refusé en entier. */
+  add(batch: readonly Doc[]): void {
     if (this.done) throw new NeuroneDBError('CLOSED', 'Chargement déjà terminé');
-    for (const e of batch) checkEdge(e);
-    for (const e of batch) {
-      this.edges.push(this.names.intern(e.from), this.names.intern(e.to), e.at);
-      this.ids.push(e.id);
+    for (const d of batch) checkDoc(d, this.fields);
+    for (const d of batch) {
+      if (this.fields !== null) {
+        const e = edgeOf(d, this.fields);
+        this.edges.push(this.names.intern(e.from), this.names.intern(e.to), e.at);
+      }
+      this.ids.push(d.id);
+      this.bodies.push(segmentBody(d, this.fields));
+      for (const [path, list] of this.keys) for (const k of keysOf(d, parsePath(path))) list.push(k);
     }
   }
 
   get count(): number {
-    return this.edges.length;
+    return this.ids.length;
   }
 
-  /** Écrit le segment et le publie ; rend le nombre de nœuds et d'arêtes. Un id en double est refusé (INVALID). */
-  async commit(): Promise<{ nodes: number; edges: number }> {
+  /** Écrit le segment et le publie ; rend le nombre de nœuds et de documents. Un id en double est refusé (INVALID). */
+  async commit(): Promise<{ nodes: number; docs: number }> {
     if (this.done) throw new NeuroneDBError('CLOSED', 'Chargement déjà terminé');
     this.done = true;
-    const meta = await this.engine.publishEdges(this.collection, this.names.values, this.edges, this.ids);
+    const meta = await this.engine.publishBulk(this.collection, this.names.values, this.edges, this.ids, this.bodies, this.keys);
     this.names = new Dictionary();
     this.edges = new EdgeBuffer();
     this.ids = [];
-    return { nodes: meta.n, edges: meta.edges };
+    this.bodies = [];
+    this.keys = new Map();
+    return { nodes: meta.n, docs: meta.docs };
   }
 
   /** Abandonne le chargement sans rien publier. */
@@ -811,4 +1117,3 @@ export class BulkLoader {
     this.engine.abandon(this.collection);
   }
 }
-

@@ -1,7 +1,9 @@
 // Client du thread principal : proxy RPC vers le Worker de la base. Rien n'est chargé à l'import ;
 // le Worker est créé à `open()` et terminé à `close()`.
 
-import { unpackAdjacent, type EdgeInput, type EngineStats, type PackedAdjacent, type TimeWindow } from '../engine';
+import type { Doc, EdgeFields, EngineStats, TimeWindow } from '../engine';
+import type { Condition } from '../indexes/fields';
+import { unpackAdjacent, type PackedAdjacent } from '../shared';
 import { fromShape, NeuroneDBError } from '../errors';
 import type { Reply, Request } from '../protocol';
 
@@ -60,11 +62,11 @@ export class BulkLoad {
     private readonly id: number,
   ) {}
 
-  add(batch: EdgeInput[]): Promise<void> {
+  add(batch: Doc[]): Promise<void> {
     return this.rpc.call({ op: 'bulkLoad.add', loader: this.id, batch });
   }
 
-  commit(): Promise<{ nodes: number; edges: number }> {
+  commit(): Promise<{ nodes: number; docs: number }> {
     return this.rpc.call({ op: 'bulkLoad.commit', loader: this.id });
   }
 
@@ -102,8 +104,17 @@ export class NeuroneDB {
   }
 
   /** Commence le chargement en masse d'une collection d'arêtes (une fois par collection pour l'instant). */
-  async bulkLoad(collection: string): Promise<BulkLoad> {
-    return new BulkLoad(this.rpc, await this.call<number>({ op: 'bulkLoad.begin', collection }));
+  async bulkLoad(collection: string, opts: { edges?: EdgeFields | null } = {}): Promise<BulkLoad> {
+    return new BulkLoad(this.rpc, await this.call<number>({ op: 'bulkLoad.begin', collection, edges: opts.edges ?? null }));
+  }
+
+  /**
+   * Déclare une collection avant sa première écriture : `edges` (champs `from`, `to`, et `at`
+   * facultatif) en fait une collection d'arêtes, indexée dans le voisinage ; null (défaut) : documents
+   * simples. Sans effet si elle existe déjà ainsi déclarée ; INVALID si elle l'est autrement.
+   */
+  ensureCollection(collection: string, opts: { edges?: EdgeFields | null } = {}): Promise<void> {
+    return this.call({ op: 'ensureCollection', collection, edges: opts.edges ?? null });
   }
 
   /** Paires (nœud demandé, voisin) des arêtes de la fenêtre, dans les deux sens, chaque voisin une fois par nœud. */
@@ -112,14 +123,14 @@ export class NeuroneDB {
   }
 
   /**
-   * Écrit des arêtes (nouvelles ou retouchées) en une transaction du delta ; dans un lot, le dernier
+   * Écrit des documents (nouveaux ou retouchés) en une transaction du delta ; dans un lot, le dernier
    * document d'un id l'emporte. Grouper les écritures : une transaction par lot, pas par document.
    */
-  putMany(collection: string, docs: EdgeInput[]): Promise<void> {
+  putMany(collection: string, docs: Doc[]): Promise<void> {
     return this.call({ op: 'putMany', collection, docs });
   }
 
-  /** Supprime des arêtes par id, en une transaction du delta ; un id inconnu est ignoré. */
+  /** Supprime des documents par id, en une transaction du delta ; un id inconnu est ignoré. */
   deleteMany(collection: string, ids: string[]): Promise<void> {
     return this.call({ op: 'deleteMany', collection, ids });
   }
@@ -129,9 +140,31 @@ export class NeuroneDB {
     return this.call({ op: 'flush' });
   }
 
-  /** Arête d'id donné, ou null. */
-  get(collection: string, id: string): Promise<EdgeInput | null> {
+  /**
+   * Déclare un index sur un champ (chemin pointé `a.b` ; un tableau est indexé élément par élément).
+   * Construit l'index des segments existants : sur une grosse collection, c'est une opération longue.
+   */
+  ensureIndex(collection: string, path: string): Promise<void> {
+    return this.call({ op: 'ensureIndex', collection, path });
+  }
+
+  /**
+   * Documents dont le champ indexé satisfait la condition (égalité, ou { gt, gte, lt, lte }), triés
+   * par (valeur, id), une page de `limit` (100 par défaut, 10 000 au plus) ; `next` se passe en `after`
+   * pour la page suivante (null à la fin). Un seul champ par requête, déclaré par ensureIndex.
+   */
+  find(collection: string, q: { where: Record<string, Condition>; limit?: number; after?: string | null }): Promise<{ docs: Doc[]; next: string | null }> {
+    return this.call({ op: 'find', collection, where: q.where, limit: q.limit, after: q.after });
+  }
+
+  /** Document d'id donné, ou null. */
+  get(collection: string, id: string): Promise<Doc | null> {
     return this.call({ op: 'get', collection, id });
+  }
+
+  /** Documents de ces ids, dans le même ordre (null pour un id absent). */
+  getMany(collection: string, ids: string[]): Promise<(Doc | null)[]> {
+    return this.call({ op: 'getMany', collection, ids });
   }
 
   /** Nœuds atteints en au plus `depth` sauts (sans le nœud de départ), par ordre de découverte. */

@@ -1,6 +1,7 @@
 // Messages entre le client (thread principal) et le Worker.
 
-import type { EdgeInput, TimeWindow } from './engine';
+import type { Doc, EdgeFields, TimeWindow } from './engine';
+import type { Condition } from './indexes/fields';
 import type { ErrorShape } from './errors';
 
 export interface OpenArgs {
@@ -14,15 +15,19 @@ export interface OpenArgs {
 
 export type Request =
   | { op: 'open'; args: OpenArgs }
-  | { op: 'bulkLoad.begin'; collection: string }
-  | { op: 'bulkLoad.add'; loader: number; batch: EdgeInput[] }
+  | { op: 'ensureCollection'; collection: string; edges: EdgeFields | null }
+  | { op: 'bulkLoad.begin'; collection: string; edges: EdgeFields | null }
+  | { op: 'bulkLoad.add'; loader: number; batch: Doc[] }
   | { op: 'bulkLoad.commit'; loader: number }
   | { op: 'bulkLoad.abort'; loader: number }
   | { op: 'adjacent'; collection: string; ids: string[]; window?: TimeWindow }
   | { op: 'get'; collection: string; id: string }
-  | { op: 'putMany'; collection: string; docs: EdgeInput[] }
+  | { op: 'getMany'; collection: string; ids: string[] }
+  | { op: 'putMany'; collection: string; docs: Doc[] }
   | { op: 'deleteMany'; collection: string; ids: string[] }
   | { op: 'flush' }
+  | { op: 'ensureIndex'; collection: string; path: string }
+  | { op: 'find'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
   | { op: 'stats' }
   | { op: 'close' };

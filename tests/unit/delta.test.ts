@@ -7,7 +7,7 @@ import type { Sqlite3Static } from '@sqlite.org/sqlite-wasm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
 import { cipherVfs, loadSqlite } from '../../src/delta/sqlite';
-import { Engine, type EdgeInput, type EngineOptions } from '../../src/engine';
+import { DEFAULT_EDGE_FIELDS, Engine, type EdgeInput, type EngineOptions } from '../../src/engine';
 import { MemoryDir } from '../../src/storage/fs';
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 13 + 5) & 0xff);
@@ -66,7 +66,7 @@ async function expectModel(db: Engine, model: Map<string, EdgeInput>, nodes: str
   }
   for (const start of nodes.slice(0, 3)) expect(new Set(await db.neighbors('c', start, { depth: 2 }))).toEqual(modelBfs(model, start, 2, ALL));
   for (const id of probeIds) expect(await db.get('c', id), `get ${id}`).toEqual(model.get(id) ?? null);
-  expect(db.stats().collections['c']?.edges).toBe(model.size);
+  expect(db.stats().collections['c']?.docs).toBe(model.size);
 }
 
 function edge(rng: () => number, id: string, nodes: number): EdgeInput {
@@ -82,7 +82,7 @@ describe('Delta', () => {
       let db = await Engine.open(dir, opts);
       const model = new Map<string, EdgeInput>();
       const base = Array.from({ length: 1500 }, (_, i) => edge(rng, `b${String(i).padStart(5, '0')}`, 60));
-      const l = db.bulkLoad('c');
+      const l = (await db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS }));
       l.add(base);
       await l.commit();
       for (const e of base) model.set(e.id, e);
@@ -126,6 +126,7 @@ describe('Delta', () => {
     const opts: EngineOptions = { delta: { sqlite3, vfs, filename: freshFile() } };
     const dir = new MemoryDir();
     let db = await Engine.open(dir, opts);
+    await db.ensureCollection('c', { edges: DEFAULT_EDGE_FIELDS });
     await db.putMany('c', [
       { id: 'a', from: 'x', to: 'y', at: 1 },
       { id: 'b', from: 'y', to: 'z', at: 2 },
@@ -139,7 +140,7 @@ describe('Delta', () => {
     expect(await db.get('c', 'b')).toBeNull();
     // Seul un masque reste dans le delta : le vidage écrit un segment sans arête.
     await db.flush();
-    expect(db.stats().collections['c']).toMatchObject({ segments: 2, edges: 1, masks: 1, deltaDocs: 0 });
+    expect(db.stats().collections['c']).toMatchObject({ segments: 2, docs: 1, masks: 1, deltaDocs: 0 });
     db.close();
     db = await Engine.open(dir, opts);
     expect(await db.get('c', 'b')).toBeNull();
@@ -156,6 +157,7 @@ describe('Delta', () => {
       const model = new Map<string, EdgeInput>();
       const rng = createRng('panne-a', label);
       const docs = Array.from({ length: 200 }, (_, i) => edge(rng, `d${i}`, 30));
+      await db.ensureCollection('c', { edges: DEFAULT_EDGE_FIELDS });
       await db.putMany('c', docs);
       for (const e of docs) model.set(e.id, e);
       const before = (await dir.list()).length;
@@ -187,7 +189,7 @@ describe('Delta', () => {
         },
       };
       let db = await Engine.open(dir, crashing);
-      const l = db.bulkLoad('c');
+      const l = (await db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS }));
       const base = Array.from({ length: 300 }, (_, i) => edge(rng, `b${i}`, 30));
       l.add(base);
       await l.commit();
@@ -245,7 +247,10 @@ describe('Delta', () => {
     await expect(ro.putMany('c', [{ id: 'a', from: 'x', to: 'y', at: 1 }])).rejects.toMatchObject({ code: 'INVALID' });
     ro.close();
     const db = await Engine.open(new MemoryDir(), { delta: { sqlite3, vfs, filename: freshFile() } });
+    await db.ensureCollection('c', { edges: DEFAULT_EDGE_FIELDS });
     await expect(db.putMany('c', [{ id: '', from: 'x', to: 'y', at: 1 }])).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(db.putMany('c', [{ id: 'a', from: 'x', at: 1 }])).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(db.ensureCollection('c')).rejects.toMatchObject({ code: 'INVALID' }); // déclarée autrement
     await expect(db.putMany('c', [{ id: 'a', from: 'x', to: 'y', at: -5 }])).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.putMany('', [{ id: 'a', from: 'x', to: 'y', at: 1 }])).rejects.toMatchObject({ code: 'INVALID' });
     await db.deleteMany('inconnue', ['a']);

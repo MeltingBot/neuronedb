@@ -55,7 +55,7 @@ async function handle(req: Request): Promise<unknown> {
     }
     case 'bulkLoad.begin': {
       const id = nextLoader++;
-      loaders.set(id, need().bulkLoad(req.collection));
+      loaders.set(id, await need().bulkLoad(req.collection, { edges: req.edges }));
       return id;
     }
     case 'bulkLoad.add':
@@ -72,14 +72,22 @@ async function handle(req: Request): Promise<unknown> {
       return null;
     case 'adjacent':
       return need().adjacentPacked(req.collection, req.ids, req.window);
+    case 'ensureCollection':
+      return need().ensureCollection(req.collection, { edges: req.edges });
     case 'get':
       return need().get(req.collection, req.id);
+    case 'getMany':
+      return need().getMany(req.collection, req.ids);
     case 'putMany':
       return need().putMany(req.collection, req.docs);
     case 'deleteMany':
       return need().deleteMany(req.collection, req.ids);
     case 'flush':
       return need().flush();
+    case 'ensureIndex':
+      return need().ensureIndex(req.collection, req.path);
+    case 'find':
+      return need().find(req.collection, { where: req.where, limit: req.limit, after: req.after });
     case 'neighbors':
       return need().neighbors(req.collection, req.id, { depth: req.depth, window: req.window, limit: req.limit });
     case 'stats':

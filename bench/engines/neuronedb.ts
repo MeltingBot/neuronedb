@@ -3,7 +3,7 @@
 // `adjacent`. Ses empreintes doivent être celles du prototype `segments`.
 
 import type { CallRecord } from '../../generator/types';
-import { NeuroneDB, type BulkLoad, type EngineStats } from '../../src/index';
+import { DEFAULT_EDGE_FIELDS, NeuroneDB, type BulkLoad, type EngineStats } from '../../src/index';
 import { type EngineInfo, type GraphEngine, type Kind, type RecordOf, type Window } from './types';
 
 const NAME = 'bench';
@@ -56,7 +56,7 @@ export class NeuroneDBEngine implements GraphEngine {
     const top = await root.getDirectoryHandle('neuronedb', { create: true });
     await top.removeEntry(NAME, { recursive: true }).catch(() => {});
     this.db = await this.connect();
-    this.loader = await this.db.bulkLoad('calls');
+    this.loader = await this.db.bulkLoad('calls', { edges: DEFAULT_EDGE_FIELDS });
     this.pending = 0;
   }
 
@@ -129,7 +129,7 @@ export class NeuroneDBEngine implements GraphEngine {
   async count(kind: Kind): Promise<number> {
     if (kind !== 'calls') return 0;
     if (this.loader !== null) return this.pending;
-    return (await this.need().stats()).collections['calls']?.edges ?? 0;
+    return (await this.need().stats()).collections['calls']?.docs ?? 0;
   }
 
   expand(frontier: string[], w: Window): Promise<[string, string][]> {
