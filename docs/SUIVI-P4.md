@@ -100,7 +100,8 @@ Opérations :
 - [x] Bascules Dexie ↔ NeuroneDB et rechiffrement, dossier par dossier (ZN `7b3619b`).
 - [x] Dépôts des plugins : anciennes signatures (API et mode workspace), le dossier retrouvé d'après l'id
   comme Dexie le faisait (import ForeNeurone sans dossier ouvert) (ZN `30c58eb`).
-- [ ] NeuroneDB par défaut : réglage et retour vers Dexie retirés ; suite e2e sous NeuroneDB seulement.
+- [x] NeuroneDB par défaut : réglage et retour vers Dexie retirés ; suite e2e sous NeuroneDB : 119 réussis,
+  3 sautés (comme ZN d'origine) ; copie de ZN sur les ports 5180 et 4180 (ZN `0718677`).
 - [ ] `api.storage` pour les plugins : lecture des tables de chaque dossier, requêtes (voisinage, chemin,
   recherche) ; documentation des plugins ; `api.db` déclarée dépréciée pour les tables des dossiers.
 - [ ] Vérifier si les écritures d'un plugin par les dépôts contournent le Y.Doc. Décision à prendre (compatibilité ou API
