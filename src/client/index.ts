@@ -391,10 +391,18 @@ export class NeuroneDB {
   }
 
   /**
+   * Index de mots (sans accents ni majuscules) des valeurs texte d'un chemin ou d'une expression : avec un
+   * index de morceaux de mots `fold: true` de la même expression, sert `query` pour `fuzzy`.
+   */
+  ensureWordIndex(collection: string, path: string, expr: Omit<IndexExpr, 'keyed'> = {}): Promise<void> {
+    return this.call({ op: 'ensureWordIndex', collection, path, ...(Object.keys(expr).length > 0 ? { expr } : {}) });
+  }
+
+  /**
    * Retire l'index de champ de ce chemin et de cette expression (quel que soit son pliage) et ses
    * fichiers ; faux s'il n'existait pas. Pour changer le pliage d'un index : le retirer, le redéclarer.
    */
-  dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' } = {}): Promise<boolean> {
+  dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' } = {}): Promise<boolean> {
     const { kind, ...expr } = opts;
     return this.call({ op: 'dropIndex', collection, path, ...(kind ? { kind } : {}), ...(Object.keys(expr).length > 0 ? { expr } : {}) });
   }

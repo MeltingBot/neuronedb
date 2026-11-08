@@ -1,4 +1,5 @@
-// Index de morceaux de mots d'un segment (`ensureNgramIndex`) : pour chaque trigramme des valeurs
+// Index de morceaux de mots d'un segment (`ensureNgramIndex`), ou de mots (`ensureWordIndex`, mêmes
+// fichiers, les mots à la place des trigrammes) : pour chaque trigramme des valeurs
 // texte des documents (repliées selon l'index, bornées par une marque de début et une de fin, en
 // points de code), la liste des positions des documents qui le contiennent.
 // Fichiers : `grams` (les trigrammes distincts, triés : les fichiers d'un index trié), `starts` (début
@@ -109,8 +110,20 @@ export class NgramIndex {
     return out;
   }
 
+  private vocabulary: string[] | null = null;
+
+  /** Toutes les entrées (trigrammes, ou mots d'un index de mots), triées ; lues une fois, puis résidentes. */
+  async terms(): Promise<readonly string[]> {
+    if (this.vocabulary !== null) return this.vocabulary;
+    const out: string[] = [];
+    const STEP = 4096;
+    for (let a = 0; a < this.grams.count; a += STEP) for (const t of await this.grams.read(a, a + STEP)) out.push(t);
+    this.vocabulary = out;
+    return out;
+  }
+
   get residentBytes(): number {
-    return this.grams.residentBytes;
+    return this.grams.residentBytes + (this.vocabulary === null ? 0 : this.vocabulary.reduce((n, t) => n + 2 * t.length, 0));
   }
 
   close(): void {

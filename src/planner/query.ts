@@ -146,13 +146,13 @@ export function compileQuery(expr: unknown): Compiled {
 
 // ---------- texte approché (fuzzy) ----------
 
-const words = (s: string) => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+export const words = (s: string) => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 /** Fautes admises pour un mot de cette longueur. */
 export const allowedTypos = (n: number) => (n <= 3 ? 0 : Math.max(1, Math.floor(n / 5)));
 
 /** Distance de Levenshtein, abandonnée au-delà de `max`. */
-function boundedDistance(a: string, b: string, max: number): number {
+export function boundedDistance(a: string, b: string, max: number): number {
   if (Math.abs(a.length - b.length) > max) return max + 1;
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {

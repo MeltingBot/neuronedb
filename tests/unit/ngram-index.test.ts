@@ -87,6 +87,7 @@ async function all(db: Engine, e: QueryExpr, limit: number): Promise<string[]> {
 async function declare(db: Engine): Promise<void> {
   await db.ensureNgramIndex('c', 'label', { fold: 'case' });
   await db.ensureNgramIndex('c', 'tags', { fold: true });
+  await db.ensureWordIndex('c', 'tags'); // texte approché sur les étiquettes : par le vocabulaire
   await db.ensureNgramIndex('c', 'label', { fallback: ['alt'], cast: ['text'] });
 }
 
@@ -256,6 +257,32 @@ describe('index de morceaux de mots', () => {
     expect(spy.mock.calls.length).toBeGreaterThan(0);
     expect(await db.dropIndex('c', 'label', { kind: 'ngram' })).toBe(true);
     expect(db.collections().find((x) => x.name === 'c')!.indexes).toEqual([]);
+    db.close();
+  });
+
+  it('texte approché par le vocabulaire : mots courts, fautes, début de mot, requête entière contenue', async () => {
+    const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 10 });
+    await db.ensureCollection('c');
+    await db.ensureNgramIndex('c', 'label', { fold: true, cast: ['text'] });
+    await db.ensureWordIndex('c', 'label', { cast: ['text'] });
+    const docs: Doc[] = [
+      { id: 'a', label: 'Anna Martin 4242' },
+      { id: 'b', label: 'Ana Martín' },
+      { id: 'c', label: 'Zoé Dupont' },
+      { id: 'd', label: 'Johanna Martinez 4243' },
+      { id: 'e', label: 4242 as never },
+    ];
+    await db.putMany('c', docs);
+    await db.flush();
+    const terms = vi.spyOn(NgramIndex.prototype, 'terms');
+    for (const value of ['anna martn 4242', 'martin', 'mart', 'nna mar', 'dupnt', 'zoe', '4242', 'xyz']) {
+      const e: QueryExpr = { path: 'label', cast: 'text', op: 'fuzzy', value };
+      const want = docs.filter((d) => matches(d, compileQuery(e))).map((d) => d.id);
+      terms.mockClear();
+      expect((await db.query('c', e)).ids, value).toEqual(want);
+      expect(terms.mock.calls.length, value).toBeGreaterThan(0);
+    }
+    expect((await db.query('c', { path: 'label', cast: 'text', op: 'fuzzy', value: 'anna martn 4242' }, { indexOnly: true })).ids).toEqual(['a']);
     db.close();
   });
 

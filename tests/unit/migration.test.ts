@@ -112,7 +112,7 @@ describe('Format et migrations', () => {
     });
   }
 
-  for (const old of [3, 4]) {
+  for (const old of [3, 4, 5]) {
     for (const variant of ['clair', 'cle'] as const) {
       it(`${variant} : la base figée au format ${old}, migrée par les étapes réelles, se relit à l'identique et prend les index récents`, async () => {
         const key = variant === 'cle' ? FIXTURE_KEY : null;

@@ -2,7 +2,7 @@
 // segments, masques (retouches et suppressions vidées) et un journal non vide. Sert à figer une base
 // par format (tests/fixtures/format-<n>/, écrites par make-fixture.ts) et à vérifier qu'elle se relit.
 // Depuis le format 4 : index sur expression, index par clé et pliage sans les majuscules ; depuis le 5 :
-// index de morceaux de mots (`since`).
+// index de morceaux de mots ; depuis le 6 : index de mots (`since`).
 
 import { createRng, randInt } from '../../generator/rng';
 import { DEFAULT_EDGE_FIELDS, Engine, type Doc, type EngineOptions } from '../../src/engine';
@@ -38,6 +38,9 @@ export async function buildBase(dir: Dir, key: Uint8Array | null, opts: EngineOp
   await db.ensureIndex('fiches', 'props', { pick: { fold: 'case', take: 'v' }, keyed: 'k', cast: ['number'] });
   // Format 5
   await db.ensureNgramIndex('fiches', 'nom', { fold: 'case' });
+  // Format 6
+  await db.ensureNgramIndex('fiches', 'notes', { fold: true });
+  await db.ensureWordIndex('fiches', 'notes');
   const fiche = (i: number): Doc => ({
     id: `f${String(i).padStart(3, '0')}`,
     nom: ['Émilie Dupont', 'Zoé Durand', 'Société Marseille', 'Ötzi'][randInt(rng, 4)]!,
@@ -82,9 +85,17 @@ export async function queryAll(db: Engine, format = FORMAT_VERSION): Promise<Rec
           queryNgramContains: await all({ path: 'nom', op: 'contains', value: 'DUPON', fold: 'case' }),
           queryNgramEnds: await all({ path: 'nom', op: 'ends', value: 'lle' }),
         };
+  const since6 =
+    format < 6
+      ? {}
+      : {
+          queryFuzzyWords: await all({ path: 'notes', op: 'fuzzy', value: 'releve vehicle' }),
+          queryFuzzyShort: await all({ path: 'notes', op: 'fuzzy', value: 'rel 1' }),
+        };
   return {
     ...since4,
     ...since5,
+    ...since6,
     get: await db.getMany('liens', ['e000', 'e001', 'e005', 'e009', 'e119', 'e-1938', 'e-2128', 'absent']),
     getFiches: await db.getMany('fiches', ['f000', 'f003', 'f004', 'f079', 'sans-corps-utile']),
     find: ids((await db.find('liens', { where: { type: 'sms' } })).docs),

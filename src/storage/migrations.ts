@@ -50,6 +50,13 @@ export const MIGRATIONS: readonly Migration[] = [
     describe: 'index de morceaux de mots : sorte d’index nouvelle, rien à convertir',
     run: async (body) => body,
   },
+  {
+    // Le format 6 ajoute l'index de mots (`kind: 'words'`, les fichiers d'un index de morceaux de mots),
+    // qu'un moteur du format 5 ne saurait ni construire ni garder. Une base au format 5 n'en a aucun.
+    from: 5,
+    describe: 'index de mots : sorte d’index nouvelle, rien à convertir',
+    run: async (body) => body,
+  },
 ];
 
 /** Étapes de `found` à `current`, ou null s'il en manque une. */

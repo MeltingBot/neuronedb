@@ -24,7 +24,7 @@ import { PointIndex, writePointIndex, type Rect } from './storage/points';
 import { NgramIndex, writeNgramIndex } from './storage/ngrams';
 import { fuzzyGroups, gramsNeeded, regexGrams, type GramGroup } from './indexes/ngrams';
 import { mergeSegments } from './storage/compact';
-import { allowedTypos, compileQuery, matches as matchesQuery, type Compiled, type CompiledLeaf, type QueryExpr } from './planner/query';
+import { allowedTypos, boundedDistance, compileQuery, matches as matchesQuery, words, type Compiled, type CompiledLeaf, type QueryExpr } from './planner/query';
 import { compileValue } from './planner/values';
 import { BloomFilter } from './storage/bloom';
 import { Dictionary } from './storage/dictionary';
@@ -474,6 +474,9 @@ class Collection {
  * de quelques milliers d'ids d'extrémités) : 12 s par l'index, moins d'une demi-seconde en relisant.
  */
 const PLAN_IN_MAX = 1000;
+
+/** Mots du vocabulaire au plus qu'un mot d'un texte approché peut désigner pour restreindre les candidats. */
+const FUZZY_TERMS = 2000;
 
 /** Première position d'un tableau trié dont la valeur est >= v. */
 function lowerBoundOf(sorted: readonly string[], v: string): number {
@@ -1622,7 +1625,7 @@ export class Engine {
       const key = specKey(b.spec);
       if (b.spec.kind === 'point') {
         out[key] = await writePointIndex(this.dir, this.manifest.ring, this.body.blockBytes, b.xs, b.ys, b.rows.map(positionOf));
-      } else if (b.spec.kind === 'ngram') {
+      } else if (b.spec.kind === 'ngram' || b.spec.kind === 'words') {
         const lists = new Map<string, number[]>();
         for (const [g, rows] of b.grams) lists.set(g, rows.map(positionOf));
         out[key] = await writeNgramIndex(this.dir, this.manifest.ring, this.body.blockBytes, lists);
@@ -1718,23 +1721,45 @@ export class Engine {
   }
 
   /**
+   * Index de mots des valeurs texte d'un chemin ou d'une expression (repli, choix, conversions ; pas
+   * `keyed`) : mots sans accents ni majuscules, découpés comme le texte approché. Avec un index de
+   * morceaux de mots sans accents ni majuscules (`fold: true`) de la même expression, sert `query` pour
+   * `fuzzy` : le vocabulaire de chaque segment (gardé en mémoire à la première demande) comparé aux mots
+   * de la requête. Candidats revérifiés.
+   */
+  async ensureWordIndex(collection: string, path: string, opts: Omit<IndexExpr, 'keyed'> = {}): Promise<void> {
+    parsePath(path);
+    const c = this.existing(collection);
+    const { fallback, pick, cast } = opts;
+    if ((opts as IndexExpr).keyed !== undefined) throw new NeuroneDBError('INVALID', 'ensureWordIndex : pas de keyed');
+    const edgeFields = c.edges === null ? [] : [c.edges.from, c.edges.to, ...(c.edges.at !== undefined ? [c.edges.at] : [])];
+    if ([path, ...(fallback ?? [])].some((p) => edgeFields.includes(p))) throw new NeuroneDBError('INVALID', "ensureWordIndex : pas sur un champ d'arête");
+    const expr: IndexExpr | undefined =
+      fallback === undefined && pick === undefined && cast === undefined
+        ? undefined
+        : { ...(fallback ? { fallback } : {}), ...(pick ? { pick } : {}), ...(cast ? { cast: Array.isArray(cast) ? cast : [cast] } : {}) };
+    if (expr !== undefined) compileValue({ path, ...expr });
+    await this.declareIndex(collection, { kind: 'words', path, ...(expr ? { expr } : {}) });
+  }
+
+  /**
    * Retire l'index de champ (ou de morceaux de mots, `kind: 'ngram'`) de ce chemin et de cette
    * expression, quel que soit son pliage : sa déclaration, puis ses fichiers. Sans effet s'il n'existe
    * pas. Pour changer le pliage d'un index : le retirer, puis le déclarer à nouveau.
    */
-  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' } = {}): Promise<boolean> {
+  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' } = {}): Promise<boolean> {
     const c = this.existing(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     const { fallback, pick, cast, keyed } = opts;
-    if (opts.kind !== undefined && opts.kind !== 'field' && opts.kind !== 'ngram') throw new NeuroneDBError('INVALID', "dropIndex : kind 'field' ou 'ngram'");
-    const probe: IndexSpec = {
+    if (opts.kind !== undefined && opts.kind !== 'field' && opts.kind !== 'ngram' && opts.kind !== 'words') throw new NeuroneDBError('INVALID', "dropIndex : kind 'field', 'ngram' ou 'words'");
+    const probe = {
       kind: opts.kind ?? 'field',
       path,
       fold: false,
       ...(fallback === undefined && pick === undefined && cast === undefined && keyed === undefined
         ? {}
         : { expr: { ...(fallback ? { fallback } : {}), ...(pick ? { pick } : {}), ...(cast ? { cast: Array.isArray(cast) ? cast : [cast] } : {}), ...(keyed !== undefined ? { keyed } : {}) } }),
-    };
+    } as IndexSpec; // la clé ne dépend que de la sorte, du chemin et de l'expression
     const key = specKey(probe);
     if (!c.meta.indexes.some((x) => specKey(x) === key)) return false;
     const segments = c.segments.map((seg) => {
@@ -2107,6 +2132,73 @@ export class Engine {
     return { ids, exact: found.exact };
   }
 
+  /**
+   * Candidats d'un texte approché par un index de mots et un index de morceaux de mots sans accents ni
+   * majuscules de la même expression : les valeurs qui contiennent la requête entière (ses trigrammes),
+   * plus celles dont chaque mot de la requête est le début d'un mot ou en est à moins de fautes que
+   * admises (les mots du vocabulaire de chaque segment comparés un à un, puis leurs documents). Un mot
+   * qui en désigne plus de FUZZY_TERMS ne restreint rien. Toujours à revérifier. undefined : pas ces
+   * deux index (la méthode des trigrammes seuls) ; null : rien ne restreint.
+   */
+  private async planFuzzyByWords(
+    c: Collection,
+    q: CompiledLeaf,
+    shape: string,
+    grams: Extract<IndexSpec, { kind: 'ngram' }> | undefined,
+  ): Promise<{ ids: Set<string>; exact: boolean } | null | undefined> {
+    const { leaf } = q;
+    const wordsSpec = c.meta.indexes.find(
+      (x): x is Extract<IndexSpec, { kind: 'words' }> =>
+        x.kind === 'words' && x.path === leaf.path && canonical({ fallback: x.expr?.fallback, pick: x.expr?.pick, cast: x.expr?.cast }) === shape,
+    );
+    if (wordsSpec === undefined || grams === undefined || grams.fold !== true) return undefined;
+    const query = foldText(leaf.value as string).trim();
+    // Requête vide : le texte approché ne reconnaît rien
+    if (query === '') return { ids: new Set(), exact: true };
+    const whole = gramsNeeded('contains', query);
+    if (whole === null) return null; // la requête entière, trop courte pour ses trigrammes
+    const asked = words(query);
+    const ids = new Set<string>();
+    for (const seg of c.segments) {
+      const gramIdx = seg.indexes.get(specKey(grams));
+      const wordIdx = seg.indexes.get(specKey(wordsSpec));
+      if (!(gramIdx instanceof NgramIndex) || !(wordIdx instanceof NgramIndex)) throw new NeuroneDBError('CORRUPT', 'Index de mots ou de morceaux de mots manquant dans un segment');
+      // Les valeurs qui contiennent la requête entière
+      let contained: Set<number> | null = null;
+      for (const g of whole) {
+        const l = await gramIdx.positions(g);
+        const next = new Set<number>();
+        for (const r of l) if (contained === null || contained.has(r)) next.add(r);
+        contained = next;
+        if (contained.size === 0) break;
+      }
+      // Les valeurs dont chaque mot de la requête trouve un mot proche
+      const vocab = await wordIdx.terms();
+      let each: Set<number> | null = null;
+      let restricted = false;
+      for (const w of asked) {
+        const max = allowedTypos(w.length);
+        const matched: string[] = [];
+        let p = lowerBoundOf(vocab, w);
+        for (; p < vocab.length && vocab[p]!.startsWith(w); p++) matched.push(vocab[p]!);
+        for (const x of vocab) if (Math.abs(x.length - w.length) <= max && !x.startsWith(w) && boundedDistance(x, w, max) <= max) matched.push(x);
+        if (matched.length > FUZZY_TERMS) continue; // trop de mots : ne restreint rien
+        restricted = true;
+        const rows = new Set<number>();
+        for (const x of matched) for (const r of await wordIdx.positions(x)) if (each === null || each.has(r)) rows.add(r);
+        each = rows;
+        if (each.size === 0) break;
+      }
+      if (!restricted) return null;
+      const rows = new Set<number>([...(contained ?? []), ...(each ?? [])]);
+      if (rows.size === 0) continue;
+      const masks = c.masks.get(seg.meta.id);
+      for (const id of await seg.idsAtPositions([...rows].sort((a, b) => a - b))) if (masks === undefined || !masks.has(id)) ids.add(id);
+    }
+    for (const doc of c.docs.values()) if (matchesQuery(doc, q)) ids.add(doc.id);
+    return { ids, exact: false };
+  }
+
   /** Ids des documents vivants : ceux des segments (versions masquées écartées) et du delta, sans relire les corps. */
   private async liveIds(c: Collection): Promise<Set<string>> {
     const out = new Set<string>();
@@ -2137,6 +2229,10 @@ export class Engine {
       (x): x is Extract<IndexSpec, { kind: 'ngram' }> =>
         x.kind === 'ngram' && x.path === leaf.path && canonical({ fallback: x.expr?.fallback, pick: x.expr?.pick, cast: x.expr?.cast }) === shape,
     );
+    if (leaf.op === 'fuzzy') {
+      const viaWords = await this.planFuzzyByWords(c, q, shape, spec);
+      if (viaWords !== undefined) return viaWords;
+    }
     if (spec === undefined) return null;
     let groups: GramGroup[] | null;
     if (leaf.op === 'fuzzy') {
