@@ -66,7 +66,8 @@ Conception :
   - [x] (d) e2e : deux onglets sur deux dossiers, le même dossier deux fois (refus clair), bascules et
     chiffrement, sous Chromium et Firefox (ZN `7b3619b`).
 - [x] Le même dossier dans un second onglet : refus clair à l'ouverture (`BUSY`, message de NeuroneDB).
-- [ ] Un message propre à ZN pour ce refus, et le passage en mode collaboratif.
+- [x] Un message propre à ZN pour ce refus, 11 langues (ZN `3138e09`).
+- [ ] Le passage en mode collaboratif quand le dossier est ouvert ailleurs (aujourd'hui : refus clair).
 
 Tables d'un dossier, vers sa base NeuroneDB (nombre de fichiers de ZN qui y accèdent directement) :
 - [x] `elements`, `links` : dans la base du dossier (ZN `7b3619b`).
