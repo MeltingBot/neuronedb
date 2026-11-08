@@ -321,8 +321,15 @@ L'onglet des données importées et la promotion restent en place en attendant, 
     - banc de stockage à 5 000 éléments : import 2,56 s, accueil 439 ms, ouverture 636 ms (sans copie
       avant : 2,63 s, ~560 ms, ~690 ms ; avec la copie : 3,2 s, 640 ms, 740 ms) : la copie ne coûte
       plus rien, les index des lignes non mesurables à cette taille.
-  - [ ] Index replié « sans les majuscules » seulement (le pliage de ZN) : les index repliés en entier
-    obligent à relire les candidats (`tag = …` : 133 ms pour 6 587 éléments).
+  - [x] Index plié sans les majuscules seulement (`fold: 'case'`, le pliage de ZN), `dropIndex` pour
+    changer de pliage ; format 4 (étape 3 → 4 sans conversion), bases migrées par ZN à l'ouverture
+    (copie, puis migration, copie supprimée). À 100 000 éléments : `tag = …` 116 → 20 ms, libellé 1 ms,
+    `ville` 2 ms ; toutes les requêtes indexées au niveau de ZN en mémoire ou mieux. Non vérifié dans le
+    navigateur : la migration d'une vraie base au format 3 (les profils de test partent de zéro).
+  - [x] Barrière de lecture : une lecture de la base (requêtes, données importées) attend les écritures
+    demandées avant elle ; les changements d'un collaborateur sont bien écrits dans la base.
+  - [ ] Bascule du panneau : seulement après l'index des morceaux de mots (`contains`, `ends`, `regex`,
+    `LIKE`, 0,8 à 1,2 s contre ~60 ms en mémoire) ; sinon la bascule régresse ces requêtes.
   - [x] Lecture d'une plage d'index bornée à sa fin (dichotomie) : une plage étroite décodait jusqu'à
     100 000 clés par segment. Requêtes par un index, à 100 000 éléments : libellé 91 → 6 ms,
     `from.label` 107 → 6 ms, `ville` 18 → 5 ms, `naissance <` 90 → 13 ms, `in_group` 24 → 3 ms. Clés du
