@@ -2134,7 +2134,9 @@ export class Engine {
     }
     if (leaf.op === 'contains' || leaf.op === 'starts' || leaf.op === 'ends' || leaf.op === 'regex' || leaf.op === 'fuzzy') return this.planNgram(c, q);
     if (leaf.op === 'near') return this.planNear(c, q);
-    if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte'].includes(leaf.op)) return null;
+    // Tous les documents par leur id : les ids vivants, sans relire les documents
+    if (leaf.path === 'id' && leaf.op === 'exists' && q.expr.plain && leaf.exists === undefined) return { ids: await this.liveIds(c), exact: true };
+    if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'between'].includes(leaf.op)) return null;
     // Une longue liste `in` coûte une recherche dans l'index par valeur : au-delà de PLAN_IN_MAX valeurs,
     // relire les documents (ou passer par une autre condition) revient moins cher
     if (leaf.op === 'in' && (leaf.value as Scalar[]).length > PLAN_IN_MAX) return null;
@@ -2380,20 +2382,29 @@ export class Engine {
     const ownFold = (spec: { fold: Fold }) => (spec.fold === true ? 'all' : spec.fold === 'case' ? 'case' : undefined);
     const foldOk = (spec: { fold: Fold }) => spec.fold === true || leaf.fold === undefined || leaf.fold === ownFold(spec);
     const exactOf = (spec: { fold: Fold }) => leaf.fold === ownFold(spec);
-    const plainCond = (): Condition => (leaf.op === 'eq' ? (raw as Scalar) : leaf.op === 'in' ? { in: raw as Scalar[] } : { [leaf.op]: raw as Scalar });
+    // Valeur de l'intervalle (between : sa borne basse) pour juger de son type
+    const bound = leaf.op === 'between' ? (raw as Scalar[])[0]! : (raw as Scalar);
+    const plainCond = (): Condition =>
+      leaf.op === 'eq'
+        ? (raw as Scalar)
+        : leaf.op === 'in'
+          ? { in: raw as Scalar[] }
+          : leaf.op === 'between'
+            ? { gte: (raw as Scalar[])[0]!, lt: (raw as Scalar[])[1]! }
+            : { [leaf.op]: raw as Scalar };
     // Un texte replié n'a pas la même place qu'un texte exact dans l'ordre : pas d'intervalle de textes replié
-    const textRangeOnFold = (spec: { fold: Fold }) => spec.fold !== false && ranged && typeof raw === 'string';
+    const textRangeOnFold = (spec: { fold: Fold }) => spec.fold !== false && ranged && typeof bound === 'string';
     if (q.expr.plain) {
       const spec = fields.find((x) => x.expr === undefined);
       if (spec === undefined || !foldOk(spec) || textRangeOnFold(spec)) return null;
-      return { spec, cond: plainCond(), exact: exactOf(spec), numbers: typeof raw === 'number' };
+      return { spec, cond: plainCond(), exact: exactOf(spec), numbers: typeof bound === 'number' };
     }
     // Même expression
     const shape = canonical({ fallback: leaf.fallback, pick: leaf.pick, cast: casts });
     const same = fields.find((x) => x.expr !== undefined && x.expr.keyed === undefined && canonical({ fallback: x.expr.fallback, pick: x.expr.pick, cast: x.expr.cast }) === shape);
     if (same !== undefined) {
       if (!foldOk(same) || textRangeOnFold(same)) return null;
-      return { spec: same, cond: plainCond(), exact: exactOf(same), numbers: typeof raw === 'number' };
+      return { spec: same, cond: plainCond(), exact: exactOf(same), numbers: typeof bound === 'number' };
     }
     // Par clé : le choix de l'objet de clé K, le reste de l'expression identique à celle de l'index
     const pick = leaf.pick;
@@ -2408,15 +2419,19 @@ export class Engine {
     if (leaf.op === 'eq') return { spec: keyed, cond: entry(raw as Scalar), exact: exactOf(keyed), numbers: false };
     if (leaf.op === 'in') return { spec: keyed, cond: { in: (raw as Scalar[]).map(entry) }, exact: exactOf(keyed), numbers: false };
     // Intervalle de nombres, dans la plage des nombres de la clé K
-    if (typeof raw !== 'number') return null;
+    if (typeof bound !== 'number') return null;
+    if (leaf.op === 'between') {
+      const [a, b] = raw as number[];
+      return { spec: keyed, cond: { gte: entry(a!), lt: entry(b!) } as Condition, exact: exactOf(keyed), numbers: true };
+    }
     const lo = k + KEYED_SEP + '2';
     const hi = k + KEYED_SEP + '3';
     const cond: Record<string, string> = {};
-    if (leaf.op === 'gt') cond.gt = entry(raw);
-    else if (leaf.op === 'gte') cond.gte = entry(raw);
+    if (leaf.op === 'gt') cond.gt = entry(bound);
+    else if (leaf.op === 'gte') cond.gte = entry(bound);
     else cond.gte = lo;
-    if (leaf.op === 'lt') cond.lt = entry(raw);
-    else if (leaf.op === 'lte') cond.lte = entry(raw);
+    if (leaf.op === 'lt') cond.lt = entry(bound);
+    else if (leaf.op === 'lte') cond.lte = entry(bound);
     else cond.lt = hi;
     return { spec: keyed, cond: cond as Condition, exact: exactOf(keyed), numbers: true };
   }

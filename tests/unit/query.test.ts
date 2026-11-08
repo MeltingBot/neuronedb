@@ -30,13 +30,17 @@ function randomLeaf(rng: Rng): QueryExpr {
   const fold = pick([undefined, undefined, 'case', 'all'] as const);
   const text = () => pick([...NAMES, ...TAGS, 'emi', 'ROU', 'e', 'x']);
   const value = () => (randInt(rng, 2) === 0 ? text() : randInt(rng, 7) - 3);
-  const op = pick(['eq', 'eq', 'neq', 'in', 'gt', 'gte', 'lt', 'lte', 'exists', 'contains', 'starts', 'ends', 'regex'] as const);
+  const op = pick(['eq', 'eq', 'neq', 'in', 'gt', 'gte', 'lt', 'lte', 'between', 'exists', 'contains', 'starts', 'ends', 'regex'] as const);
   const base = { path, ...(fold ? { fold } : {}) };
   switch (op) {
     case 'exists':
       return { path, op };
     case 'in':
       return { ...base, op, value: Array.from({ length: 1 + randInt(rng, 3) }, value) };
+    case 'between': {
+      const a = randInt(rng, 7) - 3;
+      return randInt(rng, 2) === 0 ? { ...base, op, value: [a, a + randInt(rng, 4)] } : { ...base, op, value: [text(), text()].sort() };
+    }
     case 'contains':
     case 'starts':
     case 'ends':
@@ -54,8 +58,10 @@ function indexableLeaf(rng: Rng): QueryExpr {
   switch (randInt(rng, 4)) {
     case 0:
       return randInt(rng, 2) === 0 ? { path: 'name', op: 'eq', value: pick(NAMES), fold: 'all' } : { path: 'name', op: 'in', value: [pick(NAMES), pick(NAMES)], fold: 'all' };
-    case 1:
-      return { path: 'n', op: pick(['eq', 'gt', 'gte', 'lt', 'lte'] as const), value: randInt(rng, 7) - 3 };
+    case 1: {
+      const a = randInt(rng, 7) - 3;
+      return randInt(rng, 3) === 0 ? { path: 'n', op: 'between', value: [a, a + 0.5 + randInt(rng, 3)] } : { path: 'n', op: pick(['eq', 'gt', 'gte', 'lt', 'lte'] as const), value: a };
+    }
     case 2:
       return { path: 'tags', op: 'in', value: [pick(TAGS), pick(TAGS)] };
     default:
@@ -208,6 +214,27 @@ describe('query', () => {
     expect((await db.query('c', { path: 'id', op: 'in', value: ['a', 'c', 'd', 'zz'] })).ids).toEqual(['a', 'd']);
     expect((await db.query('c', { and: [{ path: 'id', op: 'in', value: ['a', 'b', 'd'] }, { path: 'n', op: 'gte', value: 2 }] })).ids).toEqual(['b', 'd']);
     expect((await db.query('c', { not: { path: 'id', op: 'eq', value: 'a' } })).ids).toEqual(['b', 'd']);
+    db.close();
+  });
+
+  it('between : une même valeur entre les bornes (pas deux valeurs différentes) ; id exists : tous les ids, sans relire', async () => {
+    const db = await Engine.open(new MemoryDir());
+    await db.ensureCollection('c');
+    await db.ensureIndex('c', 'd');
+    // a : deux valeurs, l'une avant, l'autre après l'intervalle ; b : une valeur dedans ; c : sur la borne haute
+    await db.putMany('c', [{ id: 'a', d: [1, 10] }, { id: 'b', d: [5] }, { id: 'c', d: 6 }, { id: 'e', d: 'x' }]);
+    const e: QueryExpr = { path: 'd', op: 'between', value: [4, 6] };
+    expect((await db.query('c', e)).ids).toEqual(['b']);
+    expect((await db.query('c', { and: [{ path: 'd', op: 'gte', value: 4 }, { path: 'd', op: 'lt', value: 6 }] })).ids).toEqual(['a', 'b']);
+    expect((await db.query('c', e, { indexOnly: true })).ids).toEqual(['b']);
+    await db.flush();
+    await db.deleteMany('c', ['c']);
+    const reads = vi.spyOn(Engine.prototype, 'getMany');
+    expect(await db.query('c', { path: 'id', op: 'exists' }, { indexOnly: true })).toEqual({ ids: ['a', 'b', 'e'], next: null });
+    expect(reads).not.toHaveBeenCalled();
+    await expect(db.query('c', { path: 'd', op: 'between', value: [1, 'x'] } as never)).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(db.query('c', { path: 'd', op: 'between', value: [1] } as never)).rejects.toMatchObject({ code: 'INVALID' });
+    vi.restoreAllMocks();
     db.close();
   });
 

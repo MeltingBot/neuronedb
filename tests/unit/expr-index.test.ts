@@ -37,8 +37,14 @@ function randomLeaf(rng: Rng): QueryExpr {
   const range = pick(['gt', 'gte', 'lt', 'lte'] as const);
   const scalar = () => pick(VALUES.filter((v) => typeof v !== 'object' || v === null) as (string | number | boolean | null)[]);
   switch (randInt(rng, 7)) {
-    case 0: // date avec repli, en instant
-      return randInt(rng, 3) === 0 ? { path: 'date', ...DATE_EXPR, op: 'eq', value: pick(MS) } : { path: 'date', ...DATE_EXPR, op: range, value: pick(MS) };
+    case 0: { // date avec repli, en instant
+      const lo = pick(MS);
+      return randInt(rng, 4) === 0
+        ? { path: 'date', ...DATE_EXPR, op: 'between', value: [lo, lo + pick([1, 3_600_000, 86_400_000])] }
+        : randInt(rng, 3) === 0
+          ? { path: 'date', ...DATE_EXPR, op: 'eq', value: pick(MS) }
+          : { path: 'date', ...DATE_EXPR, op: range, value: pick(MS) };
+    }
     case 1: // date sans le repli : pas l'index
       return { path: 'date', cast: 'instant', op: range, value: pick(MS) };
     case 2: // libellé en texte, replié
@@ -57,6 +63,10 @@ function randomLeaf(rng: Rng): QueryExpr {
       const p = { field: 'key', equals: pick(KEYS), fold: 'case' as const, take: 'value' };
       const op = pick(['eq', 'in', 'gt', 'gte', 'lt', 'lte'] as const);
       const n = () => pick([12, 3.5, -1, 0, 1_709_600_000_000]);
+      if (randInt(rng, 4) === 0) {
+        const a = n();
+        return { path: 'props', pick: p, cast: 'number', op: 'between', value: [a, a + pick([1, 10, 1e12])] } as QueryExpr;
+      }
       return { path: 'props', pick: p, cast: 'number', op, value: op === 'in' ? [n(), n()] : n() } as QueryExpr;
     }
     case 5: // le premier objet de clé K : pas d'index

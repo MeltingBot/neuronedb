@@ -12,6 +12,7 @@
 // `foldText`, celle des index `fold`) ; sans `fold`, la comparaison est exacte. Opérateurs :
 //   eq, neq, in            égalité (même type ; textes repliés selon `fold`)
 //   gt, gte, lt, lte       ordre, entre valeurs de même type, nombres ou textes
+//   between                `value` [début, fin] de même type : une même valeur v avec début <= v < fin
 //   exists                 au moins une valeur non nulle
 //   contains, starts, ends texte (repliés selon `fold`)
 //   regex                  expression régulière (`flags` de JavaScript), sur les textes
@@ -29,7 +30,7 @@ import { NeuroneDBError } from '../errors';
 import { foldText, parsePath, valuesAt, type Scalar } from '../indexes/fields';
 import { compileValue, extract, pointsOf, present, type CompiledValue, type ValueSpec } from './values';
 
-export type QueryOp = 'eq' | 'neq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' | 'exists' | 'contains' | 'starts' | 'ends' | 'regex' | 'fuzzy' | 'near';
+export type QueryOp = 'eq' | 'neq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' | 'between' | 'exists' | 'contains' | 'starts' | 'ends' | 'regex' | 'fuzzy' | 'near';
 export type QueryFold = 'case' | 'all';
 
 export interface QueryLeaf extends ValueSpec {
@@ -53,7 +54,7 @@ const MAX_NODES = 10_000;
 const MAX_IN = 10_000;
 /** Ids au plus d'une condition `in` sur l'id. */
 export const MAX_ID_IN = 1_000_000;
-const OPS = new Set<QueryOp>(['eq', 'neq', 'in', 'gt', 'gte', 'lt', 'lte', 'exists', 'contains', 'starts', 'ends', 'regex', 'fuzzy', 'near']);
+const OPS = new Set<QueryOp>(['eq', 'neq', 'in', 'gt', 'gte', 'lt', 'lte', 'between', 'exists', 'contains', 'starts', 'ends', 'regex', 'fuzzy', 'near']);
 
 const isScalar = (v: unknown): v is Scalar => v === null || typeof v === 'boolean' || typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v));
 
@@ -116,6 +117,12 @@ export function compileQuery(expr: unknown): Compiled {
       }
       if (leaf.fold !== undefined) throw new NeuroneDBError('INVALID', 'query : near sans fold');
       value = v as Scalar[];
+    } else if (leaf.op === 'between') {
+      const v = leaf.value as unknown;
+      if (!Array.isArray(v) || v.length !== 2 || !v.every((x) => (typeof x === 'number' && Number.isFinite(x)) || typeof x === 'string') || typeof v[0] !== typeof v[1]) {
+        throw new NeuroneDBError('INVALID', 'query : between attend [début, fin] de même type, nombres ou textes');
+      }
+      value = (v as Scalar[]).map((x) => normalize(x, leaf.fold));
     } else if (leaf.op === 'exists') {
       if (leaf.value !== undefined) throw new NeuroneDBError('INVALID', 'query : exists ne prend pas de valeur');
     } else if (leaf.op === 'in') {
@@ -232,6 +239,14 @@ function matchLeaf(doc: Doc, c: CompiledLeaf): boolean {
         const b = v as number | string;
         return c.leaf.op === 'gt' ? a > b : c.leaf.op === 'gte' ? a >= b : c.leaf.op === 'lt' ? a < b : a <= b;
       });
+    case 'between': {
+      const [lo, hi] = v as (number | string)[];
+      return values.some((x) => {
+        if (!sameType(x, lo!) || (typeof x !== 'number' && typeof x !== 'string')) return false;
+        const a = normalize(x, fold) as number | string;
+        return a >= lo! && a < hi!;
+      });
+    }
     case 'contains':
     case 'starts':
     case 'ends':
