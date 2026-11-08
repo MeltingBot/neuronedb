@@ -212,7 +212,8 @@ Décisions (2026-11-08) :
   dernier ; chaque copie garde l'id de son origine (propriété `importedId`) et n'est jamais doublée ; une
   seule annulation. e2e et tests unitaires. En chemin : **défaut d'intégrité du moteur corrigé** (ordre
   chronologique du CSR faux pour des arêtes écrites dans le désordre depuis eaa5f4d, commit `2d70903`).
-  Limites : liens seulement de l'origine vers les correspondants (pas entre correspondants) ; la couche du
+  Toute paire de numéros importés du graphe qui se sont appelés reçoit un lien (un relais apparaît en
+  triangle, un numéro ajouté plus tard est relié à ceux déjà présents). Limites : la couche du
   canevas dessine toujours la masse à ses positions d'import (sans objet pour des fadettes sans position) ;
   recherche par le début des mots seulement (pas par chiffres du milieu).
 - [ ] (d) Timeline (`inWindow`), carte (`inBox` sur la géographie).
