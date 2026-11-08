@@ -102,12 +102,15 @@ Opérations :
   comme Dexie le faisait (import ForeNeurone sans dossier ouvert) (ZN `30c58eb`).
 - [x] NeuroneDB par défaut : réglage et retour vers Dexie retirés ; suite e2e sous NeuroneDB : 119 réussis,
   3 sautés (comme ZN d'origine) ; copie de ZN sur les ports 5180 et 4180 (ZN `0718677`).
-- [ ] `api.storage` pour les plugins : lecture des tables de chaque dossier, requêtes (voisinage, chemin,
-  recherche) ; documentation des plugins ; `api.db` déclarée dépréciée pour les tables des dossiers.
+- [x] `api.storage` pour les plugins : lecture des tables de chaque dossier, requêtes (voisinage, chemin,
+  recherche) ; documentation des plugins (FR, EN) ; `api.db` déclarée dépréciée pour les tables des
+  dossiers (ZN `1faf4ce`).
 - [ ] Vérifier si les écritures d'un plugin par les dépôts contournent le Y.Doc. Décision à prendre (compatibilité ou API
   neutre). Vérifier si les écritures d'un plugin par les repositories contournent le Y.Doc.
-- [ ] Passage d'une installation existante (Dexie → NeuroneDB) à l'ouverture de ZN v3, avec l'accord de
-  l'utilisateur, sans retour (aujourd'hui : automatique, dossier par dossier, à sa première utilisation).
+- [ ] **Bloquant avant tout report en production.** Passage d'une installation existante (Dexie →
+  NeuroneDB) à l'ouverture de ZN v3 : accord de l'utilisateur, sauvegarde proposée avant, avertissement
+  (l'ancienne version de ZN ne lira plus les dossiers passés), sans retour. Aujourd'hui, dans la copie :
+  automatique, et le premier affichage de l'accueil fait passer tous les dossiers.
 - [x] Suite e2e verte sous Dexie et sous NeuroneDB, sauf `canvas-link-multiplicity` (intermittent, aussi
   sous Dexie) ; test de deux onglets sur deux dossiers (ZN `7b3619b`).
 - [ ] Mesures dans le navigateur : ouverture d'un dossier, accueil, suppression.
