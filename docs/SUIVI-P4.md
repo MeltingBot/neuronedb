@@ -198,14 +198,23 @@ Décisions (2026-11-08) :
   (étape c), liens seulement entre éléments tous deux visibles, libellés qui se chevauchent au zoom 1
   sur une disposition en grille (celle des données simulées). L'observateur de tâches longues ne voit
   rien dans le navigateur de test : mesure par minuterie à la place.
-- [ ] **Décision à prendre : la disposition des données importées.** Des fadettes réelles n'ont pas de
-  position (des numéros et des appels). Le banc de (b) les range en grille, dans l'ordre du fichier : les
-  mesures valent pour l'affichage, pas pour la lisibilité (densité presque uniforme, aucune structure
-  visible). Qui calcule les positions, et quand : à l'import (disposition de toute la masse dans un Worker,
-  coûteuse à 200 000 nœuds et 5 M de liens), à la demande (voisinage d'un numéro disposé quand l'analyste
-  l'ouvre, la masse servant de source plutôt que de dessin), ou un mélange. À trancher avant de tenir
-  l'affichage de fadettes réelles pour validé.
-- [ ] (c) Promotion d'une ligne importée vers le graphe de travail, et lecture par-dessus.
+- [x] **Décision (2026-11-08) : disposition à la demande.** Des fadettes réelles n'ont pas de position (des
+  numéros et des appels) ; le banc de (b) les range en grille, dans l'ordre du fichier : ses mesures valent
+  pour l'affichage, pas pour la lisibilité. La masse sert de **source** : l'analyste cherche un numéro,
+  ouvre ses correspondants, et ce qu'il retient est disposé au moment de l'ajout au graphe de travail. La
+  vue d'ensemble de la masse se limite aux nombres et à la densité. Une disposition de toute la masse
+  (à l'import, dans un Worker) n'est pas prévue.
+- [x] (c) Promotion d'une ligne importée vers le graphe de travail. Onglet « Données importées » du panneau
+  latéral, seulement dans un dossier qui a une masse : recherche par les premiers chiffres (index plein
+  texte du libellé), correspondants avec nombre d'appels, premier et dernier (nouvelle requête du moteur,
+  `contacts`, lue dans le CSR), puis ajout du numéro et des correspondants cochés au graphe de travail
+  autour du centre de la vue : un lien par correspondant, libellé du nombre d'appels, daté du premier au
+  dernier ; chaque copie garde l'id de son origine (propriété `importedId`) et n'est jamais doublée ; une
+  seule annulation. e2e et tests unitaires. En chemin : **défaut d'intégrité du moteur corrigé** (ordre
+  chronologique du CSR faux pour des arêtes écrites dans le désordre depuis eaa5f4d, commit `2d70903`).
+  Limites : liens seulement de l'origine vers les correspondants (pas entre correspondants) ; la couche du
+  canevas dessine toujours la masse à ses positions d'import (sans objet pour des fadettes sans position) ;
+  recherche par le début des mots seulement (pas par chiffres du milieu).
 - [ ] (d) Timeline (`inWindow`), carte (`inBox` sur la géographie).
 - [ ] Envoi des seules différences aux abonnés, si la mesure le demande.
 - [ ] Mesures avec chiffrement et sous Firefox.
