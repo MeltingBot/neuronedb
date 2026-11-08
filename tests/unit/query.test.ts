@@ -147,7 +147,9 @@ describe('query', () => {
         await indexed.putMany('c', [d]);
         model.set(id, d);
       }
-      const e = k % 2 === 0 ? indexableExpr(rng, 2) : { not: indexableExpr(rng, 2) };
+      // Aussi par l'id lui-même (ids présents, absents, supprimés), seul ou avec une condition indexée
+      const byId: QueryExpr = { path: 'id', op: 'in', value: Array.from({ length: 1 + randInt(rng, 6) }, () => `d${String(randInt(rng, 130)).padStart(3, '0')}`) };
+      const e = k % 4 === 0 ? indexableExpr(rng, 2) : k % 4 === 1 ? { not: indexableExpr(rng, 2) } : k % 4 === 2 ? byId : { and: [byId, indexableLeaf(rng)] };
       const want = [...model.values()].filter((d) => matches(d, compileQuery(e))).map((d) => d.id).sort();
       expect(await all(indexed, e, 1 + randInt(rng, 30))).toEqual(want);
     }

@@ -2107,10 +2107,10 @@ export class Engine {
       return { ids, exact: true };
     }
     const { leaf } = q;
-    // L'id lui-même : les candidats sont les ids donnés (leur existence est vérifiée sur les documents)
-    if (leaf.path === 'id' && (leaf.op === 'eq' || leaf.op === 'in') && leaf.fold === undefined) {
+    // L'id lui-même : les ids donnés qui existent (vérifiés par les ids des segments, sans relire les documents)
+    if (leaf.path === 'id' && (leaf.op === 'eq' || leaf.op === 'in') && leaf.fold === undefined && q.expr.plain) {
       const values = leaf.op === 'eq' ? [leaf.value] : (leaf.value as Scalar[]);
-      return { ids: new Set(values.filter((v): v is string => typeof v === 'string')), exact: false };
+      return { ids: await this.existingIds(c, [...new Set(values.filter((v): v is string => typeof v === 'string'))]), exact: true };
     }
     if (leaf.op === 'contains' || leaf.op === 'starts' || leaf.op === 'ends' || leaf.op === 'regex' || leaf.op === 'fuzzy') return this.planNgram(c, q);
     if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte'].includes(leaf.op)) return null;
@@ -2197,6 +2197,31 @@ export class Engine {
     }
     for (const doc of c.docs.values()) if (matchesQuery(doc, q)) ids.add(doc.id);
     return { ids, exact: false };
+  }
+
+  /**
+   * Ceux de ces ids qui désignent un document vivant, sans relire les corps : le delta, puis le segment
+   * le plus récent qui contient l'id (masquée, sa version est retouchée ou supprimée), comme `getMany`.
+   */
+  private async existingIds(c: Collection, ids: readonly string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    let rest: string[] = [];
+    for (const id of ids) {
+      if (c.docs.has(id)) out.add(id);
+      else rest.push(id);
+    }
+    for (let s = c.segments.length - 1; s >= 0 && rest.length > 0; s--) {
+      const seg = c.segments[s]!;
+      const pos = await seg.positions(rest);
+      const masks = c.masks.get(seg.meta.id);
+      const next: string[] = [];
+      rest.forEach((id, k) => {
+        if (pos[k]! < 0) next.push(id);
+        else if (masks === undefined || !masks.has(id)) out.add(id);
+      });
+      rest = next;
+    }
+    return out;
   }
 
   /** Ids des documents vivants : ceux des segments (versions masquées écartées) et du delta, sans relire les corps. */
