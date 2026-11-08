@@ -134,6 +134,11 @@ interface ScanView {
 interface Change {
   /** État final de chaque id touché : sa dernière version, ou null (supprimé). */
   final: Map<string, Doc | null>;
+  /**
+   * Version de chaque id touché avant le premier lot depuis la dernière réévaluation (null : absent),
+   * relevée seulement si un abonnement `neighbors` suit la collection ; sinon vide.
+   */
+  before: Map<string, Doc | null>;
   /** Tout peut avoir changé (chargement en masse). */
   all: boolean;
 }
@@ -780,6 +785,15 @@ export class Engine {
       plan.push({ name, c, masks: m, drops, docs });
     }
     if (puts.length === 0 && deletes.length === 0 && masks.length === 0) return;
+    // Versions d'avant, pour les abonnements neighbors (une arête retirée ou déplacée compte par ses
+    // anciennes extrémités) : relues seulement s'il y en a.
+    const before = new Map<string, Map<string, Doc | null>>();
+    for (const [name, f] of finals) {
+      if (!this.followsNeighbors(name)) continue;
+      const ids = [...f.keys()];
+      const old = await this.getMany(name, ids);
+      before.set(name, new Map(ids.map((id, i) => [id, old[i] ?? null])));
+    }
     await journal.append({ puts, deletes, masks }); // QUOTA ici : rien n'est écrit (trame coupée)
     // Le miroir ne change qu'une fois la transaction validée.
     for (const p of plan) {
@@ -788,7 +802,7 @@ export class Engine {
       for (const d of p.docs) p.c.putDoc(d);
       if (p.drops.length > 0 || p.docs.length > 0 || p.masks.length > 0) {
         // État final : supprimé, sauf s'il est réécrit dans le lot (sa nouvelle version).
-        this.touch(p.name, [...[...p.drops, ...p.masks.map((m) => m.id)].map((id) => [id, null] as const), ...p.docs.map((d) => [d.id, d] as const)]);
+        this.touch(p.name, [...[...p.drops, ...p.masks.map((m) => m.id)].map((id) => [id, null] as const), ...p.docs.map((d) => [d.id, d] as const)], before.get(p.name));
       }
     }
     try {
@@ -1672,6 +1686,8 @@ export class Engine {
    * croît avec le nombre de documents comptés.
    */
   async count(collection: string, q: { where: Record<string, Condition> }): Promise<number> {
+    const single = await this.countSingle(collection, q);
+    if (single !== null) return single;
     const PAGE = 100_000;
     const many = new Set<string>();
     let n = 0;
@@ -1683,6 +1699,44 @@ export class Engine {
       else n += r.docs.length;
       if ((after = r.next) === null) return multi ? many.size : n;
     }
+  }
+
+  /**
+   * count d'une égalité (une seule plage) : chaque document vivant a une clé et une seule dans la
+   * plage, dans le delta ou dans un segment où sa version n'est pas masquée. Les clés sont donc
+   * comptées source par source, sans tri ni fusion. null : condition à plusieurs plages (in).
+   */
+  private async countSingle(collection: string, q: { where: Record<string, Condition> }): Promise<number | null> {
+    const c = this.existing(collection);
+    if (typeof q !== 'object' || q === null || typeof q.where !== 'object' || q.where === null) throw new NeuroneDBError('INVALID', 'count : { where } attendu');
+    const fields = Object.keys(q.where);
+    if (fields.length !== 1) throw new NeuroneDBError('INVALID', 'count : une condition sur un seul champ');
+    const path = fields[0]!;
+    const parts = parsePath(path);
+    const spec = this.spec(c, 'field', (s) => s.path === path, `count sur ${path} (ensureIndex d'abord)`);
+    const cond = q.where[path]!;
+    const ranges = rangesOf(spec.fold ? foldCondition(cond) : cond);
+    if (ranges.some((r) => r.exact === null)) throw new NeuroneDBError('INVALID', 'count : égalité ou { in } seulement');
+    if (ranges.length !== 1) return null;
+    const { lo, hi, exact } = ranges[0]!;
+    const key = specKey(spec);
+    let n = 0;
+    for (const seg of c.segments) {
+      const idx = seg.indexes.get(key);
+      if (!(idx instanceof SortedIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
+      const masks = c.masks.get(seg.meta.id);
+      let p = await idx.lowerBound(lo);
+      scan: while (p < idx.count) {
+        const part = await idx.read(p, p + 4096);
+        p += part.length;
+        for (const k of part) {
+          if (k >= hi) break scan;
+          if (keyHasValue(k, exact!) && !masks?.has(idOfKey(k))) n++;
+        }
+      }
+    }
+    for (const doc of c.docs.values()) for (const k of keysOf(doc, parts, spec.fold)) if (k >= lo && k < hi && keyHasValue(k, exact!)) n++;
+    return n;
   }
 
   /** find, findIds et count : plages de la condition parcourues dans l'ordre des clés. */
@@ -1918,12 +1972,20 @@ export class Engine {
   }
 
   /** Note des changements (état final par id ; absent : tout peut avoir changé) pour la prochaine réévaluation. */
-  private touch(collection: string, changes?: readonly (readonly [string, Doc | null])[]): void {
+  private touch(collection: string, changes?: readonly (readonly [string, Doc | null])[], before?: Map<string, Doc | null>): void {
     if (this.subs.size === 0) return;
     let ch = this.dirty.get(collection);
-    if (ch === undefined) this.dirty.set(collection, (ch = { final: new Map(), all: false }));
+    if (ch === undefined) this.dirty.set(collection, (ch = { final: new Map(), before: new Map(), all: false }));
     if (changes === undefined) ch.all = true;
     else for (const [id, d] of changes) ch.final.set(id, d); // le dernier lot l'emporte
+    // Le premier lot l'emporte : la version sur laquelle le dernier résultat a été calculé.
+    if (before !== undefined) for (const [id, d] of before) if (!ch.before.has(id)) ch.before.set(id, d);
+  }
+
+  /** Vrai si un abonnement neighbors suit cette collection. */
+  private followsNeighbors(collection: string): boolean {
+    for (const s of this.subs.values()) if (s.q.op === 'neighbors' && s.q.collection === collection) return true;
+    return false;
   }
 
   /** Ids d'un résultat de liste (`docs`), et sa page suivante ; null : résultat sans liste. */
@@ -1938,7 +2000,7 @@ export class Engine {
    * touché (il peut en sortir), ou une nouvelle version satisfait la requête (elle peut y entrer).
    * Conservateur : un vrai de trop ne coûte qu'une réévaluation, les résultats étant comparés.
    */
-  private mayAffect(s: { q: LiveQuery; ids: Set<string> | null; next: string | null }, ch: Change): boolean {
+  private mayAffect(s: { q: LiveQuery; result: unknown; ids: Set<string> | null; next: string | null }, ch: Change): boolean {
     const q = s.q;
     if (ch.all) return true;
     switch (q.op) {
@@ -1947,7 +2009,9 @@ export class Engine {
       case 'getMany':
         return q.ids.some((id) => ch.final.has(id));
       case 'neighbors':
+        return this.neighborsMayChange(q, s.result, ch);
       case 'path':
+        // Un chemin plus court peut passer par des nœuds que rien ne retient : réévalué.
         return true;
     }
     if (s.ids === null) return true;
@@ -2001,6 +2065,26 @@ export class Engine {
     }
     if (enters === null) return true;
     for (const d of ch.final.values()) if (d !== null && enters(d)) return true;
+    return false;
+  }
+
+  /**
+   * Voisinage atteint (résultat et départ) : une arête ne peut le changer que si l'une de ses
+   * extrémités y est, avant ou après l'écriture. Une arête nouvelle entre deux nœuds non atteints
+   * n'en atteint aucun ; une arête retirée ne compte qu'à l'intérieur. Conservateur si le résultat
+   * a été coupé par `limit`, ou si une version d'avant manque.
+   */
+  private neighborsMayChange(q: Extract<LiveQuery, { op: 'neighbors' }>, result: unknown, ch: Change): boolean {
+    const edges = this.colls.get(q.collection)?.edges ?? null;
+    if (edges === null || !Array.isArray(result)) return true;
+    if (q.limit !== undefined && result.length >= q.limit) return true;
+    const ball = new Set<unknown>(result);
+    ball.add(q.id);
+    const touches = (d: Doc | null) => d !== null && (ball.has(d[edges.from]) || ball.has(d[edges.to]));
+    for (const [id, d] of ch.final) {
+      if (!ch.before.has(id)) return true;
+      if (touches(ch.before.get(id)!) || touches(d)) return true;
+    }
     return false;
   }
 

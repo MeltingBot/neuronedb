@@ -157,6 +157,43 @@ describe('subscribe', () => {
     db.close();
   });
 
+  it('neighbors : une arête loin du voisinage ne le fait pas réévaluer, et chaque vue reste juste', async () => {
+    const rng = createRng('subscribe', 'voisinage');
+    const db = await open();
+    // Deux îlots (a* et b*) : les écritures dans b ne concernent pas les voisinages de a.
+    const edge = (id: string, from: string, to: string) => ({ id, from, to, at: 1 });
+    await db.putMany('liens', [edge('a01', 'a0', 'a1'), edge('a12', 'a1', 'a2'), edge('a23', 'a2', 'a3'), edge('b01', 'b0', 'b1')]);
+    const views: LiveQuery[] = [
+      { op: 'neighbors', collection: 'liens', id: 'a0', depth: 2 },
+      { op: 'neighbors', collection: 'liens', id: 'a3', depth: 1 },
+      { op: 'neighbors', collection: 'liens', id: 'b0', depth: 3 },
+      { op: 'neighbors', collection: 'liens', id: 'a0', depth: 4, limit: 2 },
+    ];
+    const last: unknown[] = [];
+    for (const [k, q] of views.entries()) last[k] = (await db.subscribe(q, (u) => (last[k] = (u as { result: unknown }).result))).result;
+    const before = db.reevaluations;
+    const nodes = ['a0', 'a1', 'a2', 'a3', 'a4', 'b0', 'b1', 'b2', 'b3', 'b4'];
+    for (let round = 0; round < 120; round++) {
+      const ids = Array.from({ length: 1 + randInt(rng, 2) }, () => `e${randInt(rng, 25)}`);
+      // Le plus souvent dans l'îlot b ; parfois un pont, une suppression ou un déplacement.
+      const island = randInt(rng, 5) === 0 ? '' : 'b';
+      const pick = () => (island === 'b' ? `b${randInt(rng, 5)}` : nodes[randInt(rng, nodes.length)]!);
+      if (randInt(rng, 4) === 0) await db.deleteMany('liens', ids);
+      else await db.putMany('liens', ids.map((id) => edge(id, pick(), pick())));
+      await db.refresh();
+      if (round % 10 === 9) {
+        for (const [k, q] of views.entries()) {
+          const { id, result } = await db.subscribe(q, () => {});
+          db.unsubscribe(id);
+          expect([...(last[k] as string[])].sort(), `vue ${k} au tour ${round}`).toEqual([...(result as string[])].sort());
+        }
+      }
+    }
+    // Sans le filtre, les 4 vues seraient rejouées à chaque tour (480 réévaluations).
+    expect(db.reevaluations - before).toBeLessThan(300);
+    db.close();
+  });
+
   it('requête invalide refusée à l’abonnement ; erreur de réévaluation transmise à l’abonné', async () => {
     const db = await open();
     await expect(db.subscribe({ op: 'find', collection: 'fiches', where: { absent: 1 } }, () => {})).rejects.toMatchObject({ code: 'INVALID' });

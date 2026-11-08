@@ -129,6 +129,13 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
 Les intersections (deux conditions de `find`, un `find` dans une zone) sont à faire chez l'hôte pour
 l'instant (planificateur : P2).
 
+`scan` paginé n'est pas une image figée : une écriture entre deux pages peut y apparaître ou non. Pour un
+export ou une sauvegarde cohérente, utiliser `exportCollection` (§12).
+
+Une suppression ne réécrit pas les fichiers : les anciennes versions y restent (chiffrées avec une clé)
+jusqu'à une compaction. Après une purge qui doit effacer, appeler `flush()` puis `compact(collection)` ;
+cela réécrit toute la collection (§13).
+
 ## 8. Suivre une requête (`subscribe`)
 
 Pour que les stores (Zustand pour ZN) deviennent le cache d'une requête plutôt qu'une copie du dossier :
