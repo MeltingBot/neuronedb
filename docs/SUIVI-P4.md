@@ -195,6 +195,13 @@ Décisions (2026-11-08) :
   (étape c), liens seulement entre éléments tous deux visibles, libellés qui se chevauchent au zoom 1
   sur une disposition en grille (celle des données simulées). L'observateur de tâches longues ne voit
   rien dans le navigateur de test : mesure par minuterie à la place.
+- [ ] **Décision à prendre : la disposition des données importées.** Des fadettes réelles n'ont pas de
+  position (des numéros et des appels). Le banc de (b) les range en grille, dans l'ordre du fichier : les
+  mesures valent pour l'affichage, pas pour la lisibilité (densité presque uniforme, aucune structure
+  visible). Qui calcule les positions, et quand : à l'import (disposition de toute la masse dans un Worker,
+  coûteuse à 200 000 nœuds et 5 M de liens), à la demande (voisinage d'un numéro disposé quand l'analyste
+  l'ouvre, la masse servant de source plutôt que de dessin), ou un mélange. À trancher avant de tenir
+  l'affichage de fadettes réelles pour validé.
 - [ ] (c) Promotion d'une ligne importée vers le graphe de travail, et lecture par-dessus.
 - [ ] (d) Timeline (`inWindow`), carte (`inBox` sur la géographie).
 - [ ] Envoi des seules différences aux abonnés, si la mesure le demande.
