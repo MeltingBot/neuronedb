@@ -153,10 +153,25 @@ Décisions (2026-11-08) :
   Collections `importedElements` (index de points du canevas) et `importedLinks` (arêtes datées), chargées
   par `bulkLoad`, jamais dans le Y.Doc. Chromium, en clair : 200 000 identifiants en 0,8 s,
   5 000 452 appels en 66 s, base de 629 Mio (`e2e/mass-bench.spec.ts`, `ZN_MASS_BENCH=1`). Chiffré : non
-  mesuré. La suppression efface la base entière ; le rechiffrement copie toutes les collections (test du pool).
+  mesuré. La suppression efface la base entière ; le rechiffrement copie toutes les collections (test du pool,
+  quelques documents), désormais par chargement en lot : 5 M d'appels en 95 s (Chromium, en clair → chiffré).
+  Pendant la copie, le dossier occupe deux fois sa place (l'ancienne base n'est effacée qu'à la fin). Chaque
+  base dit si elle est chiffrée : un rechiffrement interrompu (stockage plein) laisse chaque dossier lisible
+  sous sa clé, efface la copie partielle et reprend où il s'est arrêté ; vérifié avec un vrai quota plein en
+  pleine copie (5 M : dossier intact, une seule base). Refusé d'avance si la place annoncée ne suffit pas
+  (le navigateur peut annoncer plus qu'il n'accepte : le retour arrière reste la protection).
+  Reprise d'un rechiffrement interrompu : par un nouvel essai du chiffrement, pas encore proposée à l'écran.
   Chargement par un outil de dev (`src/dev/massFadettes.ts`), pas encore depuis l'interface.
-- [ ] (a') **Sauvegarde et export ZIP de la masse importée** : ils ne parcourent aujourd'hui que les tables du
-  graphe de travail ; une sauvegarde omettrait toute la masse. À faire avant toute utilisation réelle.
+- [x] (a') **Sauvegarde et export ZIP de la masse importée** : dossier `imported/` du ZIP du dossier (manifeste,
+  NDJSON gzip par morceaux de 64 Mio, lisible sans ZN ; un ZN antérieur l'ignore), donc aussi dans la
+  sauvegarde complète et l'export chiffré ; absente d'un export anonymisé (elle n'est pas anonymisée).
+  Relue seulement dans un dossier qui n'en a pas (pas de fusion dans le dossier ouvert : avertissement) ;
+  taille décompressée bornée au fil de la lecture ; un manifeste visant une table du graphe de travail est
+  refusé. ZIP jusqu'à 2 Go avec NeuroneDB s'il porte une masse (500 Mo sinon). 5 M d'appels (Chromium, en
+  clair, profil sur disque) : ZIP de 125 Mio, export 47 s, import dans un nouveau dossier 71 s, mêmes
+  documents. Moteur corrigé pour cela : l'export relisait le CSR à chaque page au-delà du cache
+  (5 M : 434 s → 22 s sous Node, commit `2bfec6f`). Sauvegarde complète de plusieurs grosses masses : un
+  seul fichier sans plafond, relu en mémoire, non mesuré.
 - [ ] Annoncer dans l'interface que la recherche, les filtres, les requêtes et les analyses ne voient pas
   encore la masse importée (portage prévu : moteur de requêtes, analyses, recherche).
 - [ ] (b) Canevas en lecture seule sur la masse : zone visible suivie (`inBox`), densité au-delà d'un
