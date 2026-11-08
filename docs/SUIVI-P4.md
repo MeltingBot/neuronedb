@@ -131,20 +131,31 @@ Opérations :
 
 ## Palier 2 : gros volumes
 
-But : ouvrir et parcourir un dossier de 5 M d'événements sans tout charger. Critères proposés : premier
-affichage en moins de 3 s ; aucun blocage du thread principal de plus de 100 ms ; mémoire du thread
-principal indépendante du volume.
+But : ouvrir et parcourir un dossier de 5 M d'événements sans tout charger. Critères : premier affichage en
+moins de 3 s ; aucun blocage du thread principal de plus de 100 ms ; mémoire du thread principal
+indépendante du volume.
 
-- [ ] Gros dossier ZN généré pour les mesures (données simulées).
-- [ ] Imports en masse directement dans NeuroneDB, sans passer par le Y.Doc ; les retouches de
-  l'analyste deviennent une surcouche dans le Y.Doc.
-- [ ] Canevas : zone visible suivie (`inBox` et `subscribe`), niveau de détail au-delà d'un seuil.
-- [ ] Envoi des seules différences aux abonnés (forme décidée avec le canevas).
-- [ ] Timeline : fenêtre suivie (`inWindow`), agrégation par période.
-- [ ] Carte : zone suivie.
-- [ ] Matrice : défilement lu depuis NeuroneDB.
-- [ ] Stores Zustand : cache d'une requête suivie pour les gros dossiers.
-- [ ] Critères mesurés et consignés.
+Décisions (2026-11-08) :
+- **Deux sortes de données dans un dossier.** Le *graphe de travail* (ce que l'analyste crée et modifie)
+  reste tel qu'aujourd'hui : Y.Doc, store, collaboration ; les 57 fichiers de ZN qui le lisent en entier
+  ne changent pas. Les *données importées en masse* (fadettes, extractions) vivent seulement dans la base
+  NeuroneDB du dossier, dans leurs propres collections, jamais dans le Y.Doc ; les vues converties les
+  lisent par requête.
+- **Promotion** : une ligne importée que l'analyste modifie (ou ouvre pour la travailler) est copiée dans
+  le graphe de travail, reliée à son origine ; elle s'affiche dès lors depuis le Y.Doc.
+- La masse importée reste locale au navigateur : elle n'est pas partagée en direct avec les
+  collaborateurs.
+- Premier pas : **fadettes sur le canevas** (numéros = éléments, appels = liens datés).
+
+Étapes :
+- [ ] (a) Gros dossier de fadettes chargé directement dans la base d'un dossier (5 M d'appels simulés,
+  `data/large`), collections à part ; le rechiffrement et la suppression couvrent ces collections.
+- [ ] (b) Canevas en lecture seule sur la masse : zone visible suivie (`inBox`), densité au-delà d'un
+  seuil ; critères mesurés. Cette étape valide ou invalide l'approche.
+- [ ] (c) Promotion d'une ligne importée vers le graphe de travail, et lecture par-dessus.
+- [ ] (d) Timeline (`inWindow`), carte (`inBox` sur la géographie).
+- [ ] Envoi des seules différences aux abonnés, si la mesure le demande.
+- [ ] Mesures avec chiffrement et sous Firefox.
 
 ## Moteur de requêtes (planificateur, P2 du moteur)
 
