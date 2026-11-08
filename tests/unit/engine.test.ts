@@ -41,12 +41,33 @@ describe('BlockCache', () => {
         await cache.read(reads);
         for (const r of reads) expect(r.out).toEqual(plain.subarray(r.from, r.to));
       }
-      expect(cache.allocatedBytes).toBeLessThanOrEqual(2 * B + 2 * (B + 28));
+      expect(cache.allocatedBytes).toBeLessThanOrEqual(2 * B + BlockCache.scratchBytes(B, 28)); // arène, plus la zone de travail
       const s = cache.takeStats();
       expect(s.blocksRead).toBeGreaterThan(0);
       expect(s.hits).toBeGreaterThan(0);
     });
   }
+
+  it('mémoire bornée : une lecture de tout un gros fichier ne dépasse pas le budget plus la zone de travail', async () => {
+    const B = 1024;
+    const dir = new MemoryDir();
+    const plain = pattern(300 * B + 17);
+    const cipher = await aesGcm(KEY);
+    const f = await dir.open('f', true);
+    f.write(await sealFile(cipher, 'f', plain, B), 0);
+    const budget = 64 * B; // 64 emplacements, bien moins que les 301 blocs du fichier
+    const cache = new BlockCache(budget, B);
+    const pf = cache.add(f, cipher, 'f');
+    const out = new Uint8Array(plain.length);
+    await cache.read([{ file: pf, from: 0, to: plain.length, out, outAt: 0 }]);
+    expect(out).toEqual(plain);
+    expect(cache.allocatedBytes).toBeLessThanOrEqual(budget + BlockCache.scratchBytes(B, 28));
+    // Lot de 64 blocs distincts à la fois (un par emplacement) : la zone de travail reste à 16 blocs.
+    const many = Array.from({ length: 64 }, (_, i) => ({ file: pf, from: (4 * i + 1) * B, to: (4 * i + 1) * B + 10, out: new Uint8Array(10), outAt: 0 }));
+    await cache.read(many);
+    for (const r of many) expect(r.out).toEqual(plain.subarray(r.from, r.to));
+    expect(cache.allocatedBytes).toBeLessThanOrEqual(budget + BlockCache.scratchBytes(B, 28));
+  });
 
   for (const sealed of [false, true]) it(`${sealed ? 'scellé' : 'en clair'} : bloc altéré, CORRUPT, et le cache reste utilisable`, async () => {
     const B = 64;

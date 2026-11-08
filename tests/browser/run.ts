@@ -118,7 +118,8 @@ try {
         const r64 = runs[64]!;
         const line = (r: M) => Object.entries(r.steps!).map(([k, v]) => `${k} ${v.workerMiB}`).join(', ');
         // Invariants du moteur, sans seuil choisi : cache alloué dans son budget, Worker libéré à la fermeture.
-        const bounded = (r: M, cache: number) => r.ok && r.steps!.readAll!.cacheAllocatedMiB! <= cache && r.steps!.closed!.workerMiB === 0;
+        // Arène au plus du budget, plus la zone de travail des blocs scellés (16 blocs de 64 Kio, environ 1 Mio).
+        const bounded = (r: M, cache: number) => r.ok && r.steps!.readAll!.cacheAllocatedMiB! <= cache + 1.01 && r.steps!.closed!.workerMiB === 0;
         report(`${name} : mémoire du Worker, cache de 16 Mio (Mio)`, bounded(r16, 16), line(r16));
         report(`${name} : mémoire du Worker, cache de 64 Mio (Mio)`, bounded(r64, 64), r64.ok ? line(r64) : r64.message);
         memory[name] = { version: browser.version(), headless: name === 'chromium' ? 'channel chromium' : 'défaut', runs };

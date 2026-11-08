@@ -1,7 +1,8 @@
 // Cache borné de blocs déchiffrés, dans une arène de taille fixe (DESIGN §5 « Mémoire »).
 //
 // - L'arène compte `slots` emplacements de `blockBytes` octets, alloués une fois : la mémoire du cache
-//   ne dépend pas de la taille des fichiers. Une zone de travail fixe reçoit les blocs scellés lus.
+//   ne dépend pas de la taille des fichiers. Une zone de travail de SCRATCH_BLOCKS blocs (environ 1 Mio)
+//   reçoit les blocs scellés lus, paquet par paquet : au total, au plus le budget plus cette zone.
 // - On ne lit jamais directement dans l'arène : `read` copie des plages d'octets vers des tampons de
 //   l'appelant. Une plage est découpée en morceaux par bloc ; les morceaux sont traités par lots dont
 //   les blocs distincts tiennent dans l'arène : lecture et déchiffrement du lot (en parallèle), copie,
@@ -53,6 +54,8 @@ export interface CacheStats {
 /** Emplacements par tranche de l'arène (1 Mio pour des blocs de 64 Kio). */
 const SLOTS_SHIFT = 4;
 const SLOTS_PER_CHUNK = 1 << SLOTS_SHIFT;
+/** Blocs lus et déchiffrés à la fois : taille de la zone de travail des blocs scellés (1 Mio en blocs de 64 Kio). */
+export const SCRATCH_BLOCKS = 16;
 /** Blocs d'un fichier au plus (1 Tio en blocs de 64 Kio) ; la clé (fichier, bloc) reste un entier exact. */
 const MAX_BLOCKS = 2 ** 24 - 1;
 
@@ -93,6 +96,11 @@ export class BlockCache {
     for (let s = this.slots - 1; s >= 0; s--) this.free.push(s);
   }
 
+  /** Taille au plus de la zone de travail des blocs scellés, pour des blocs de `blockBytes` et un surcoût de chiffre `overhead`. */
+  static scratchBytes(blockBytes: number, overhead: number): number {
+    return SCRATCH_BLOCKS * (blockBytes + overhead);
+  }
+
   /** Vue sur l'emplacement `s` (sa tranche est allouée à la première utilisation). */
   private slotView(s: number): Uint8Array {
     const c = s >>> SLOTS_SHIFT;
@@ -102,7 +110,10 @@ export class BlockCache {
     return chunk.subarray(at, at + this.blockBytes);
   }
 
-  /** Mémoire du cache allouée à ce jour (tranches de l'arène et zone de travail), en octets ; au plus le budget. */
+  /**
+   * Mémoire du cache allouée à ce jour (tranches de l'arène et zone de travail), en octets : au plus le
+   * budget, plus la zone de travail (`BlockCache.scratchBytes`).
+   */
   get allocatedBytes(): number {
     let n = this.sealed.byteLength;
     for (const c of this.chunks) if (c !== undefined) n += c.byteLength;
@@ -204,14 +215,31 @@ export class BlockCache {
     return s;
   }
 
+  /**
+   * Lit et déchiffre les blocs manquants d'un lot, par paquets d'au plus SCRATCH_BLOCKS : la zone de
+   * travail des blocs scellés reste petite (environ 1 Mio), quelle que soit la taille du lot. Un paquet
+   * refusé laisse libres ses emplacements et ceux des paquets suivants ; les précédents sont publiés.
+   */
   private async load(missing: { src: Source; block: number; slot: number }[]): Promise<void> {
+    for (let from = 0; from < missing.length; from += SCRATCH_BLOCKS) {
+      const part = missing.slice(from, from + SCRATCH_BLOCKS);
+      try {
+        await this.loadPart(part);
+      } catch (err) {
+        for (const m of missing.slice(from)) this.free.push(m.slot);
+        if (err instanceof DecryptError) throw new NeuroneDBError('CORRUPT', `Bloc refusé : ${err.message}`);
+        throw err;
+      }
+    }
+  }
+
+  private async loadPart(part: { src: Source; block: number; slot: number }[]): Promise<void> {
     let t0 = performance.now();
-    const jobs: Promise<void>[] = [];
     let sealedAt = 0;
-    const need = missing.reduce((n, m) => n + this.blockBytes + m.src.layout.overhead, 0);
-    if (this.sealed.length < need) this.sealed = new Uint8Array(Math.max(need, this.sealed.length * 2));
-    const pending: { m: (typeof missing)[number]; sealed: Uint8Array; out: Uint8Array }[] = [];
-    for (const m of missing) {
+    const need = part.reduce((n, m) => n + this.blockBytes + m.src.layout.overhead, 0);
+    if (this.sealed.length < need) this.sealed = new Uint8Array(need);
+    const pending: { m: (typeof part)[number]; sealed: Uint8Array; out: Uint8Array }[] = [];
+    for (const m of part) {
       const at = m.block * this.blockBytes;
       const plainLen = Math.min(this.blockBytes, m.src.bytes - at);
       const out = this.slotView(m.slot).subarray(0, plainLen);
@@ -222,21 +250,12 @@ export class BlockCache {
       pending.push({ m, sealed, out });
     }
     this.stats.readMs += performance.now() - t0;
-    this.stats.blocksRead += missing.length;
-    if (pending.length > 0) {
-      t0 = performance.now();
-      for (const p of pending) jobs.push(p.m.src.cipher.open(p.sealed, blockAad(p.m.src.aadId, p.m.block, p.m.src.layout.count), p.out));
-      try {
-        await Promise.all(jobs);
-      } catch (err) {
-        // Les emplacements du lot restent libres : rien d'à moitié déchiffré n'est publié.
-        for (const m of missing) this.free.push(m.slot);
-        if (err instanceof DecryptError) throw new NeuroneDBError('CORRUPT', `Bloc refusé : ${err.message}`);
-        throw err;
-      }
-      this.stats.decryptMs += performance.now() - t0;
-    }
-    for (const m of missing) {
+    this.stats.blocksRead += part.length;
+    t0 = performance.now();
+    // Rien d'à moitié déchiffré n'est publié : les emplacements ne sont attribués qu'après le paquet entier.
+    await Promise.all(pending.map((p) => p.m.src.cipher.open(p.sealed, blockAad(p.m.src.aadId, p.m.block, p.m.src.layout.count), p.out)));
+    this.stats.decryptMs += performance.now() - t0;
+    for (const m of part) {
       m.src.slotOf[m.block] = m.slot;
       this.ownerSrc[m.slot] = m.src.id;
       this.ownerBlock[m.slot] = m.block;
