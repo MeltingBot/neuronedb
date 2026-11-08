@@ -119,8 +119,9 @@ Opérations :
   compris ce que la nouvelle version a ajouté ; un dossier créé par la nouvelle version s'ouvre aussi ;
   seul l'accueil affiche 0 élément (copie Dexie vide). Texte de la fenêtre précisé (ZN `9458421`).
   Non vérifié : un dossier jamais ouvert depuis son import (Y.Doc vide) pourrait y apparaître vide.
-  Et une modification faite dans l'ancien ZN n'atteint la base NeuroneDB qu'à la réouverture dans la
-  nouvelle version (le Y.Doc reste la référence).
+  Et une modification faite dans l'ancien ZN (sans changer le nombre d'éléments) pourrait ne pas
+  atteindre la copie dans la base NeuroneDB : le contrôle à l'ouverture ne compare que les nombres de
+  lignes. L'affichage reste juste (Y.Doc) ; l'accueil, les exports et les plugins lisent la copie.
 - [x] Suite e2e verte sous Dexie et sous NeuroneDB, sauf `canvas-link-multiplicity` (intermittent, aussi
   sous Dexie) ; test de deux onglets sur deux dossiers (ZN `7b3619b`).
 - [x] Mesures dans le navigateur (Chromium, sans chiffrement, médianes de 3 passages ; ZN `5b2a830`,
