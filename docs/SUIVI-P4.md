@@ -51,6 +51,13 @@ Conception :
   dépassé sous charge, 3/3 seul) ; les autres tables suivent la même forme.
 - [ ] Une base par dossier, ouverte quand le dossier sert, fermée ensuite ; deux noms en alternance pour
   le rechiffrement.
+  - [x] (a) Gestionnaire des bases (`neuronedbPool`), testé sous Node : contrat, ids identiques dans deux
+    dossiers, comptage des utilisateurs, 50 ouvertures de suite, rechiffrement, purge (ZN `cd31d26`).
+  - [ ] (b) Branché dans ZN : marqueur sur la fiche du dossier, bascules dossier par dossier, attente de
+    la clé quand la session est verrouillée.
+  - [ ] (c) Dossier ouvert : base maintenue ouverte ; comptes de l'accueil sur la fiche du dossier.
+  - [ ] (d) e2e : deux onglets sur deux dossiers, le même dossier deux fois (refus clair), Chromium et
+    Firefox.
 - [ ] Le même dossier dans un second onglet : refus clair (`BUSY`), mode collaboratif de ZN.
 
 Tables d'un dossier, vers sa base NeuroneDB (nombre de fichiers de ZN qui y accèdent directement) :
