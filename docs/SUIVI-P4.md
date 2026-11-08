@@ -77,16 +77,17 @@ Tables d'un dossier, vers sa base NeuroneDB (nombre de fichiers de ZN qui y acc�
   d'OCR) ; elle n'est touchée que par l'API des plugins et sa synchronisation avec le Y.Doc.
 
 Données communes, et tables qui restent dans Dexie :
-- [ ] `dossiers` (25 fichiers), avec les comptes d'éléments et de liens pour l'accueil, tenus à jour à
-  chaque écriture et vérifiés à l'ouverture du dossier.
-- [ ] `tagSets`, `customIcons`, `jsonMappings`, `pluginData` globales, `_encryptionMeta`.
-- [ ] Chiffrer les 4 tables aujourd'hui en clair (tagSets, savedQueries, customIcons, jsonMappings) :
-  savedQueries part dans la base du dossier ; les 3 autres demandent une migration de la base commune.
+- [x] `dossiers` (25 fichiers) : reste dans Dexie (données communes) ; les comptes de l'accueil sont gardés
+  dans `storageBases` à la fermeture de chaque base.
+- [x] `tagSets`, `customIcons`, `jsonMappings`, `pluginData` globales, `_encryptionMeta` : restent dans Dexie.
+- [ ] Chiffrer les 3 tables communes encore en clair (tagSets, customIcons, jsonMappings) : migration de la
+  base Dexie ; savedQueries est chiffrée dans la base du dossier.
 
 Opérations :
 - [x] Suppression d'un dossier : suppression de sa base (effacement réel, immédiat) ; un dossier pas
   encore passé dans NeuroneDB est effacé de Dexie (ZN `7b3619b`).
-- [ ] Écritures sur plusieurs tables d'un dossier atomiques (`writeMany`) : import, restauration.
+- [x] Écritures sur plusieurs tables d'un dossier atomiques : une écriture par dossier (`insertByDossier`,
+  `writeMany` du moteur) pour les imports de graphes et la restauration d'une sauvegarde.
 - [ ] Dossier fermé (import, export depuis l'accueil, sauvegarde de tous les dossiers) : chaque opération
   ouvre et ferme la base (correct, testé) ; reste à garder la base ouverte le temps d'un import entier
   (`storage().using`).
