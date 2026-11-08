@@ -161,11 +161,14 @@ Décisions (2026-11-08) :
   pleine copie (5 M : dossier intact, une seule base). Refusé d'avance si la place annoncée ne suffit pas
   (le navigateur peut annoncer plus qu'il n'accepte : le retour arrière reste la protection).
   Reprise d'un rechiffrement interrompu : par un nouvel essai du chiffrement, pas encore proposée à l'écran.
-- [ ] **Terminer un chiffrement interrompu**, avant toute utilisation réelle : activé quand la place manquait,
+- [x] **Terminer un chiffrement interrompu**, avant toute utilisation réelle : activé quand la place manquait,
   le chiffrement se dit actif alors que des dossiers restent en clair sur le disque (lisibles, rien de
-  perdu). À faire : signaler ces dossiers (réglages du chiffrement, et au démarrage), et un bouton
-  « Terminer le chiffrement » qui reprend la copie (`rekey` reprend déjà où il s'est arrêté), avec la place
-  nécessaire annoncée. De même pour une désactivation interrompue.
+  perdu). Ces dossiers sont signalés sur l'accueil et dans les réglages du chiffrement, avec la place que
+  demande la copie du plus gros ; « Terminer le chiffrement » reprend la copie (les dossiers déjà chiffrés
+  sont sautés), refusée avant toute écriture si la place annoncée ne suffit pas. Une désactivation
+  interrompue laisse le chiffrement actif (DEK gardée) et des dossiers déjà en clair : même signalement,
+  même bouton, qui les rechiffre (état cohérent : tout chiffré). e2e : l'état laissé par une copie
+  interrompue, signalé, terminé, dossier relu sous la clé ; 11 langues.
   Chargement par un outil de dev (`src/dev/massFadettes.ts`), pas encore depuis l'interface.
 - [x] (a') **Sauvegarde et export ZIP de la masse importée** : dossier `imported/` du ZIP du dossier (manifeste,
   NDJSON gzip par morceaux de 64 Mio, lisible sans ZN ; un ZN antérieur l'ignore), donc aussi dans la
