@@ -378,7 +378,7 @@ décision (normalisations, score, seuils, foules, rejets). Trois niveaux : N0 sa
 N1 champs dérivés écrits par ZN dans ses lignes (format des lignes 3, comme `asDate`), N2 format du
 moteur.
 
-- [ ] **Préalable, à accepter par l'utilisateur** : trier les entrées par id dans `findMergeCandidates`,
+- [x] **Préalable** (accepté par l'utilisateur, 2026-11-08 ; fait) : trier les entrées par id dans `findMergeCandidates`,
   `analyzeLinkSuggestions` et les deux `buildGraph`. Aujourd'hui l'ordre du Y.Map change le résultat lui-
   même (fenêtre de voisins des doublons, forme affichée d'une valeur, départage des égalités, cycles) ;
   trié, il devient reproductible et le moteur le suit par l'ordre des ids. Test : f(mélange(x)) = f(x).
