@@ -10,13 +10,15 @@ import { writeFile } from 'node:fs/promises';
 import { cpus, platform, release, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { chromium, firefox, type BrowserType, type Page } from 'playwright';
+import { chromium, firefox, webkit, type BrowserType, type Page } from 'playwright';
 import { createServer } from 'vite';
 
 const { values } = parseArgs({ options: { browsers: { type: 'string', default: 'chromium,firefox' }, kills: { type: 'string', default: '3' }, 'memory-out': { type: 'string' } } });
 const memory: Record<string, unknown> = {};
 const root = resolve(import.meta.dirname, '../..');
-const BROWSERS: Record<string, BrowserType> = { chromium, firefox };
+// WebKit (Safari) : optionnel (--browsers chromium,firefox,webkit) ; il demande des bibliothèques système
+// (`sudo npx playwright install-deps webkit`). Les coupures du banc de crash restent sur Chromium et Firefox.
+const BROWSERS: Record<string, BrowserType> = { chromium, firefox, webkit };
 let failures = 0;
 const report = (name: string, ok: boolean, detail = '') => {
   process.stdout.write(`${ok ? 'ok    ' : 'ÉCHEC '} ${name}${detail ? ` : ${detail}` : ''}\n`);
@@ -136,8 +138,11 @@ if (values['memory-out'] !== undefined && Object.keys(memory).length > 0) {
   process.stdout.write(`mesures de mémoire : ${values['memory-out']}\n`);
 }
 // 3. Coupures courtes du banc de crash.
-const crash = spawnSync('npx', ['tsx', 'bench/crash-run.ts', '--browsers', values.browsers, '--kills', values.kills, '--no-save'], { cwd: root, encoding: 'utf8' });
-for (const line of (crash.stdout ?? '').split('\n')) if (/coupure/.test(line)) process.stdout.write(`       ${line}\n`);
-report(`coupures (${values.kills} par navigateur et par mode de clé)`, crash.status === 0, crash.status === 0 ? '' : (crash.stderr ?? '').slice(-500));
+const crashBrowsers = values.browsers.split(',').filter((b) => b !== 'webkit').join(',');
+if (crashBrowsers !== '') {
+  const crash = spawnSync('npx', ['tsx', 'bench/crash-run.ts', '--browsers', crashBrowsers, '--kills', values.kills, '--no-save'], { cwd: root, encoding: 'utf8' });
+  for (const line of (crash.stdout ?? '').split('\n')) if (/coupure/.test(line)) process.stdout.write(`       ${line}\n`);
+  report(`coupures (${values.kills} par navigateur et par mode de clé)`, crash.status === 0, crash.status === 0 ? '' : (crash.stderr ?? '').slice(-500));
+}
 process.stdout.write(failures === 0 ? 'tous les tests navigateur passent\n' : `${failures} échec(s)\n`);
 process.exit(failures === 0 ? 0 : 1);
