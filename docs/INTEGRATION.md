@@ -124,6 +124,7 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
 | `inWindow(c, nom, [t0, t1])` | `{ docs, next }` par (début, id) | chevauchement, bornes comprises ; 100 par défaut, 10 000 au plus |
 | `search(c, nom, texte, { prefix })` | `{ docs, next }` | tous les mots ; le dernier comme début de mot (2 lettres au moins) ; **sans pertinence** ; un document peut revenir d'une page à l'autre quand le début de mot mène |
 | `adjacent(c, ids, { window })` | paires `[nœud, voisin]` | un voisin une fois par nœud |
+| `contacts(c, id, { window, limit })` | `{ contacts: [{ id, count, first, last }], total }` | correspondants d'un nœud avec le nombre d'arêtes et la première et la dernière date (null si aucune n'est datée), triés par nombre ; exact, sans relire les documents ; 1 000 par défaut, 100 000 au plus |
 | `neighbors(c, id, { depth, window, limit })` | ids atteints | `depth` 1 par défaut |
 | `path(c, a, b, { maxDepth, window })` | plus court chemin (extrémités comprises), ou `null` | `maxDepth` 4 par défaut, 64 au plus ; bien plus rapide qu'une suite d'`adjacent` (§13) |
 
