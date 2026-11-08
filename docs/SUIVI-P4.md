@@ -212,8 +212,11 @@ Décisions (2026-11-08) :
   dernier ; chaque copie garde l'id de son origine (propriété `importedId`) et n'est jamais doublée ; une
   seule annulation. e2e et tests unitaires. En chemin : **défaut d'intégrité du moteur corrigé** (ordre
   chronologique du CSR faux pour des arêtes écrites dans le désordre depuis eaa5f4d, commit `2d70903`).
-  Toute paire de numéros importés du graphe qui se sont appelés reçoit un lien (un relais apparaît en
-  triangle, un numéro ajouté plus tard est relié à ceux déjà présents). Limites : la couche du
+  Toute paire de numéros importés du graphe qui se sont appelés est reliée (un relais apparaît en
+  triangle, un numéro ajouté plus tard est relié à ceux déjà présents), **un lien par sens**, fléché de
+  l'appelant vers l'appelé, avec le nombre et les dates de ce sens : le moteur connaît le sens des
+  arêtes (DESIGN, décision 17 ; choix de l'utilisateur : « le sens est la base pour définir une
+  relation »). La liste des correspondants dit les appels émis et reçus. Limites : la couche du
   canevas dessine toujours la masse à ses positions d'import (sans objet pour des fadettes sans position) ;
   recherche par le début des mots seulement (pas par chiffres du milieu).
 - [x] Retour critique (2026-11-08), pris en compte :
@@ -239,7 +242,10 @@ Décisions (2026-11-08) :
     d'arêtes) ; Firefox : 3 à 7,5 ms par fichier ouvert, à surveiller avec beaucoup de segments ;
   - toujours absents : plusieurs onglets, vecteurs et BM25, polygones, conditions composées, index
     automatiques, réplication ; `delete` n'efface pas les octets (seul le chiffrement les rend illisibles).
-- [ ] (d) Timeline (`inWindow`), carte (`inBox` sur la géographie).
+- [ ] (d) Chronologie et carte **par numéro** (choix de l'utilisateur, 2026-11-08), dans l'onglet des données
+  importées : (d1) période réglable qui filtre les correspondants, histogramme des appels du numéro ouvert
+  (émis, reçus ; requête `histogram` du moteur, faite) ; (d2) ses positions sur la carte de ZN pour la
+  période.
 - [ ] Envoi des seules différences aux abonnés, si la mesure le demande.
 - [ ] Mesures avec chiffrement et sous Firefox.
 
