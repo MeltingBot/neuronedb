@@ -295,6 +295,21 @@ L'onglet des données importées et la promotion restent en place en attendant, 
   coûtait +21 % à l'import (5 000 éléments) ; les requêtes sans index relisaient toute la base en ~3 s à
   100 000 éléments et 150 000 liens. Défaut latent de la copie relevé : les valeurs Date des propriétés y
   étaient traitées comme du texte (comparaison numérique, minuit UTC).
+  - [x] Conditions sur des expressions (`fallback`, `pick`, `cast`, `exists`) ; traduction de ZN sur les
+    lignes (`translateRows`), comparée à l'évaluateur : 3 000 requêtes aléatoires sans écart.
+  - [x] **Interprétation des dates laissée à ZN** (choix de l'utilisateur, 2026-11-08) : le moteur lit la
+    date civile standard (un texte avec fuseau est l'instant exact) ; la règle de ZN « 00:00 UTC
+    exactement = ce jour civil » n'y entre pas. Une valeur de propriété texte que ZN lit autrement porte
+    la lecture de ZN (`asDate`), écrite par ZN, lue par la traduction. Limite : un tel texte dans le
+    libellé, les notes ou les étiquettes est lu comme l'instant (autre voie possible : une option
+    explicite du moteur).
+  - [x] Index sur expression et **index par clé** (propriétés `[{ key, value }]` : `clé ‖ valeur`, bornes
+    sur les nombres de la clé) ; base indexée et base sans index identiques sur des requêtes aléatoires, à
+    travers vidages, compactions et réouverture ; l'index est bien lu (espion) ; pliage, repli, bornes et
+    casse de la clé faussés exprès : le test échoue.
+  - [ ] Index déclarés par ZN sur ses lignes ; écriture des lignes au format marqué (`{ $date }`,
+    `asDate`) ; exécution sur `elements` / `links`, collections de copie retirées ; mesures (import,
+    accueil, ouverture ; requêtes à 100 000 éléments) et e2e en double exécution.
 - [ ] Ce socle sert **la recherche, les filtres et les analyses** aussi (demande de l'utilisateur), pas
   seulement le panneau des requêtes.
 - [ ] Bascule : requêtes du panneau, filtres, recherche et analyses servis par NeuroneDB.
