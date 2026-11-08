@@ -118,7 +118,10 @@ Opérations :
   dit « pourraient apparaître incomplets », sans plus de précision.
 - [x] Suite e2e verte sous Dexie et sous NeuroneDB, sauf `canvas-link-multiplicity` (intermittent, aussi
   sous Dexie) ; test de deux onglets sur deux dossiers (ZN `7b3619b`).
-- [ ] Mesures dans le navigateur : ouverture d'un dossier, accueil, suppression.
+- [x] Mesures dans le navigateur (Chromium, sans chiffrement, médianes de 3 passages ; ZN `5b2a830`,
+  `docs/bench/2026-11-08-storage.md`) : Dexie (ZN 2.92.2) → NeuroneDB, à 5 000 éléments : import
+  2 612 → 2 580 ms, accueil 328 → 442 ms, ouverture 529 → 636 ms, suppression 493 → 217 ms.
+- [ ] Mesures avec chiffrement, sous Firefox, et sur un gros dossier (palier 2).
 
 ## Palier 2 : gros volumes
 
