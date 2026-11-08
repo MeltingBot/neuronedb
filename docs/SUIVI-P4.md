@@ -150,6 +150,10 @@ Décisions (2026-11-08) :
 Étapes :
 - [ ] (a) Gros dossier de fadettes chargé directement dans la base d'un dossier (5 M d'appels simulés,
   `data/large`), collections à part ; le rechiffrement et la suppression couvrent ces collections.
+- [ ] (a') **Sauvegarde et export ZIP de la masse importée** : ils ne parcourent aujourd'hui que les tables du
+  graphe de travail ; une sauvegarde omettrait toute la masse. À faire avant toute utilisation réelle.
+- [ ] Annoncer dans l'interface que la recherche, les filtres, les requêtes et les analyses ne voient pas
+  encore la masse importée (portage prévu : moteur de requêtes, analyses, recherche).
 - [ ] (b) Canevas en lecture seule sur la masse : zone visible suivie (`inBox`), densité au-delà d'un
   seuil ; critères mesurés. Cette étape valide ou invalide l'approche.
 - [ ] (c) Promotion d'une ligne importée vers le graphe de travail, et lecture par-dessus.
