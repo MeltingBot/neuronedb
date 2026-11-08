@@ -67,7 +67,7 @@ Conception :
     chiffrement, sous Chromium et Firefox (ZN `7b3619b`).
 - [x] Le même dossier dans un second onglet : refus clair à l'ouverture (`BUSY`, message de NeuroneDB).
 - [x] Un message propre à ZN pour ce refus, 11 langues (ZN `3138e09`).
-- [ ] Le passage en mode collaboratif quand le dossier est ouvert ailleurs (aujourd'hui : refus clair).
+- [x] Pas de passage en mode collaboratif entre onglets (décision du 2026-11-08) : le refus clair suffit.
 
 Tables d'un dossier, vers sa base NeuroneDB (nombre de fichiers de ZN qui y accèdent directement) :
 - [x] `elements`, `links` : dans la base du dossier (ZN `7b3619b`).
@@ -86,8 +86,8 @@ Données communes, et tables qui restent dans Dexie :
 - [x] `dossiers` (25 fichiers) : reste dans Dexie (données communes) ; les comptes de l'accueil sont gardés
   dans `storageBases` à la fermeture de chaque base.
 - [x] `tagSets`, `customIcons`, `jsonMappings`, `pluginData` globales, `_encryptionMeta` : restent dans Dexie.
-- [ ] Chiffrer les 3 tables communes encore en clair (tagSets, customIcons, jsonMappings) : migration de la
-  base Dexie ; savedQueries est chiffrée dans la base du dossier.
+- [x] Les 3 tables communes en clair (tagSets, customIcons, jsonMappings) **restent en clair** (décision du
+  2026-11-08) : les chiffrer changerait la base principale, qu'un ZN antérieur doit pouvoir relire.
 
 Opérations :
 - [x] Suppression d'un dossier : suppression de sa base (effacement réel, immédiat) ; un dossier pas
