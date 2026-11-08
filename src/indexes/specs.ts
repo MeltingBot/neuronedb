@@ -7,7 +7,7 @@
 
 import type { Doc } from '../engine';
 import { NeuroneDBError } from '../errors';
-import { encodeValue, foldScalar, keysOf, numberAt, parsePath, valuesAt, type Scalar } from './fields';
+import { encodeValue, foldScalar, keysOf, numberAt, parsePath, valuesAt, type Fold, type Scalar } from './fields';
 import { compileValue, extract, extractKeyed, type Cast, type CompiledValue, type ValuePick } from '../planner/values';
 import { tokenize } from './fulltext/tokenize';
 
@@ -23,7 +23,7 @@ export interface IndexExpr {
 }
 
 export type IndexSpec =
-  | { kind: 'field'; path: string; fold: boolean; expr?: IndexExpr }
+  | { kind: 'field'; path: string; fold: Fold; expr?: IndexExpr }
   | { kind: 'interval'; name: string; start: string; end?: string }
   | { kind: 'point'; name: string; x: string; y: string }
   | { kind: 'text'; name: string; paths: string[] };
@@ -46,8 +46,8 @@ export function specKey(s: IndexSpec): string {
 export const KEYED_SEP = '\u0001';
 
 /** Entrée `clé ‖ valeur encodée` d'un index par clé (la valeur repliée si l'index l'est). */
-export function keyedValue(key: string, v: Scalar, fold: boolean): string {
-  return key + KEYED_SEP + encodeValue(fold ? foldScalar(v) : v);
+export function keyedValue(key: string, v: Scalar, fold: Fold): string {
+  return key + KEYED_SEP + encodeValue(foldScalar(v, fold));
 }
 
 const compiledExprs = new WeakMap<object, CompiledValue>();
@@ -74,12 +74,12 @@ export function fieldValues(doc: Doc, spec: Extract<IndexSpec, { kind: 'field' }
 /** Clés d'un document dans un index de champ (sans doublon). */
 export function fieldKeys(doc: Doc, spec: Extract<IndexSpec, { kind: 'field' }>): string[] {
   if (spec.expr === undefined) return keysOf(doc, parsePath(spec.path), spec.fold);
-  const fold = spec.fold && spec.expr.keyed === undefined;
-  return [...new Set(fieldValues(doc, spec).map((v) => encodeValue(fold ? foldScalar(v) : v) + '\u0000' + doc.id))];
+  const fold = foldsAtCompare(spec);
+  return [...new Set(fieldValues(doc, spec).map((v) => encodeValue(foldScalar(v, fold)) + '\u0000' + doc.id))];
 }
 
-/** L'index replie-t-il ses valeurs au moment de la comparaison (un index par clé les range déjà repliées) ? */
-export const foldsAtCompare = (spec: Extract<IndexSpec, { kind: 'field' }>) => spec.fold && spec.expr?.keyed === undefined;
+/** Pliage appliqué au moment de la comparaison (aucun pour un index par clé : ses entrées sont déjà repliées). */
+export const foldsAtCompare = (spec: Extract<IndexSpec, { kind: 'field' }>): Fold => (spec.expr?.keyed === undefined ? spec.fold : false);
 
 export function sameSpec(a: IndexSpec, b: IndexSpec): boolean {
   return JSON.stringify(a) === JSON.stringify(b);

@@ -9,6 +9,8 @@
 // Index replié (`fold`) : une chaîne est rangée et cherchée sans accents ni majuscules
 // (décomposition NFD, diacritiques supprimés, minuscules) ; « Émilie » se range avec « emilie », avant
 // « Zoé ». Ce n'est pas un tri linguistique complet (ICU), mais l'ordre attendu d'une liste de noms.
+// Pliage `'case'` : sans les majuscules seulement, accents gardés (« Émile » avec « émile », pas avec
+// « emile »).
 //
 // Limite connue : une chaîne qui contient le caractère NUL peut être manquée par une borne stricte
 // (`gt`) ; les résultats rendus sont toujours revérifiés sur la valeur réelle du document.
@@ -47,14 +49,22 @@ export function foldText(s: string): string {
   return s.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
 }
 
-export const foldScalar = (v: Scalar): Scalar => (typeof v === 'string' ? foldText(v) : v);
+/**
+ * Pliage d'un index de champ : `true` sans accents ni majuscules, `'case'` sans les majuscules
+ * seulement (accents gardés), `false` aucun.
+ */
+export type Fold = boolean | 'case';
 
-/** Condition dont les textes sont repliés (index `fold`). */
-export function foldCondition(c: Condition): Condition {
-  if (c === null || typeof c !== 'object') return foldScalar(c);
-  if (isIn(c)) return { in: Array.isArray(c.in) ? c.in.map((v) => (isScalar(v) ? foldScalar(v) : v)) : c.in };
+/** Texte replié selon `mode` (sans accents ni majuscules par défaut) ; les autres valeurs telles quelles. */
+export const foldScalar = (v: Scalar, mode: Fold = true): Scalar =>
+  typeof v !== 'string' || mode === false ? v : mode === 'case' ? v.toLowerCase() : foldText(v);
+
+/** Condition dont les textes sont repliés selon `mode` (index `fold`). */
+export function foldCondition(c: Condition, mode: Fold = true): Condition {
+  if (c === null || typeof c !== 'object') return foldScalar(c, mode);
+  if (isIn(c)) return { in: Array.isArray(c.in) ? c.in.map((v) => (isScalar(v) ? foldScalar(v, mode) : v)) : c.in };
   const out: { gt?: Scalar; gte?: Scalar; lt?: Scalar; lte?: Scalar } = {};
-  for (const k of ['gt', 'gte', 'lt', 'lte'] as const) if (c[k] !== undefined) out[k] = foldScalar(c[k]!);
+  for (const k of ['gt', 'gte', 'lt', 'lte'] as const) if (c[k] !== undefined) out[k] = foldScalar(c[k]!, mode);
   return out;
 }
 
@@ -116,8 +126,8 @@ export function encodeValue(v: Scalar): string {
 }
 
 /** Clés d'index d'un document pour ce chemin (sans doublon) ; `fold` : textes repliés. */
-export function keysOf(doc: Doc, parts: readonly string[], fold = false): string[] {
-  return [...new Set(valuesAt(doc, parts).map((v) => encodeValue(fold ? foldScalar(v) : v) + SEP + doc.id))];
+export function keysOf(doc: Doc, parts: readonly string[], fold: Fold = false): string[] {
+  return [...new Set(valuesAt(doc, parts).map((v) => encodeValue(foldScalar(v, fold)) + SEP + doc.id))];
 }
 
 /** Id d'une clé d'index (les ids ne contiennent pas de NUL). */
@@ -172,14 +182,14 @@ export function rangeOf(cond: Condition): { lo: string; hi: string } {
  * Vrai si une valeur du document au chemin satisfait la condition (revérification des résultats) ;
  * `fold` : valeurs du document et condition repliées.
  */
-export function matches(doc: Doc, parts: readonly string[], cond: Condition, fold = false): boolean {
+export function matches(doc: Doc, parts: readonly string[], cond: Condition, fold: Fold = false): boolean {
   return matchValues(valuesAt(doc, parts), cond, fold);
 }
 
 /** Vrai si une de ces valeurs satisfait la condition ; `fold` : valeurs et condition repliées. */
-export function matchValues(raw: Scalar[], cond: Condition, fold = false): boolean {
-  if (fold) cond = foldCondition(cond);
-  const values = fold ? raw.map(foldScalar) : raw;
+export function matchValues(raw: Scalar[], cond: Condition, fold: Fold = false): boolean {
+  if (fold !== false) cond = foldCondition(cond, fold);
+  const values = fold !== false ? raw.map((v) => foldScalar(v, fold)) : raw;
   if (isScalar(cond)) return values.some((v) => v === cond || (typeof v === 'number' && typeof cond === 'number' && v === cond));
   if (isIn(cond)) {
     const wanted = new Set(cond.in.map(encodeValue));

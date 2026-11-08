@@ -375,9 +375,17 @@ export class NeuroneDB {
    * `fold` : textes rangés et cherchés sans accents ni majuscules (« Émilie » avec « emilie », avant
    * « Zoé ») ; se fixe à la déclaration.
    */
-  ensureIndex(collection: string, path: string, opts: { fold?: boolean } & IndexExpr = {}): Promise<void> {
+  ensureIndex(collection: string, path: string, opts: { fold?: boolean | 'case' } & IndexExpr = {}): Promise<void> {
     const { fold, ...expr } = opts;
     return this.call({ op: 'ensureIndex', collection, path, fold, ...(Object.keys(expr).length > 0 ? { expr } : {}) });
+  }
+
+  /**
+   * Retire l'index de champ de ce chemin et de cette expression (quel que soit son pliage) et ses
+   * fichiers ; faux s'il n'existait pas. Pour changer le pliage d'un index : le retirer, le redéclarer.
+   */
+  dropIndex(collection: string, path: string, expr: IndexExpr = {}): Promise<boolean> {
+    return this.call({ op: 'dropIndex', collection, path, ...(Object.keys(expr).length > 0 ? { expr } : {}) });
   }
 
   /**

@@ -183,6 +183,68 @@ describe('index sur expression et par clé', () => {
     db.close();
   });
 
+  it('un index plié sans les majuscules répond à une condition au même pliage par les ids seuls', async () => {
+    const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 10 });
+    await db.ensureCollection('c');
+    await db.ensureIndex('c', 'label', { fold: 'case', cast: ['text'] });
+    await db.ensureIndex('c', 'props', { pick: { fold: 'case', take: 'value' }, keyed: 'key', fold: 'case', cast: ['text'] });
+    const docs: Doc[] = [
+      { id: 'a', label: 'Émile', props: [{ key: 'Ville', value: 'Paris' }] },
+      { id: 'b', label: 'émile', props: [{ key: 'ville', value: 'PARIS' }] },
+      { id: 'c', label: 'Emile', props: [{ key: 'Ville', value: 'Pàris' }] },
+    ] as never;
+    await db.putMany('c', docs.slice(0, 2));
+    await db.flush();
+    await db.putMany('c', docs.slice(2)); // une partie dans le delta
+    const reads = vi.spyOn(Engine.prototype, 'getMany');
+    const cases: [QueryExpr, string[], boolean][] = [
+      [{ path: 'label', cast: 'text', op: 'eq', value: 'ÉMILE', fold: 'case' }, ['a', 'b'], true],
+      [{ path: 'label', cast: 'text', op: 'in', value: ['emile', 'x'], fold: 'case' }, ['c'], true],
+      [{ path: 'props', pick: { field: 'key', equals: 'VILLE', fold: 'case', take: 'value' }, cast: 'text', op: 'eq', value: 'paris', fold: 'case' }, ['a', 'b'], true],
+      // Sans pliage : candidats revérifiés ; sans accents : l'index ne sert pas
+      [{ path: 'label', cast: 'text', op: 'eq', value: 'Émile' }, ['a'], false],
+      [{ path: 'label', cast: 'text', op: 'eq', value: 'emile', fold: 'all' }, ['a', 'b', 'c'], false],
+    ];
+    for (const [e, want, idsOnly] of cases) {
+      reads.mockClear();
+      expect((await db.query('c', e, { limit: 100 })).ids.sort(), JSON.stringify(e)).toEqual(want);
+      if (idsOnly) expect(reads.mock.calls.length, JSON.stringify(e)).toBe(0);
+    }
+    await expect(db.ensureIndex('c', 'x', { fold: 'tout' as never })).rejects.toMatchObject({ code: 'INVALID' });
+    db.close();
+  });
+
+  it('dropIndex retire un index et ses fichiers ; redéclaré avec un autre pliage, il répond juste, delta compris, après réouverture', async () => {
+    const dir = new MemoryDir();
+    let db = await Engine.open(dir, { deltaMaxRows: 1000 });
+    await db.ensureCollection('c');
+    await db.ensureIndex('c', 'label', { fold: true, cast: ['text'] });
+    // x dans le delta : sa clé change avec le pliage (« emile » replié en entier, « émile » sans les majuscules)
+    const docs: Doc[] = [{ id: 'a', label: 'Émile' }, { id: 'b', label: 'émile' }, { id: 'c', label: 'Emile' }, { id: 'x', label: 'Émile' }];
+    await db.putMany('c', docs.slice(0, 2));
+    await db.flush();
+    await db.putMany('c', docs.slice(2));
+    const e: QueryExpr = { path: 'label', cast: 'text', op: 'eq', value: 'ÉMILE', fold: 'case' };
+    expect((await db.query('c', e)).ids).toEqual(['a', 'b', 'x']); // clés du delta triées gardées
+    const before = (await dir.list()).length;
+    await expect(db.ensureIndex('c', 'label', { fold: 'case', cast: ['text'] })).rejects.toMatchObject({ code: 'INVALID' });
+    expect(await db.dropIndex('c', 'label', { cast: ['text'] })).toBe(true);
+    expect(await db.dropIndex('c', 'label', { cast: ['text'] })).toBe(false);
+    expect((await dir.list()).length).toBeLessThan(before);
+    expect(db.collections().find((x) => x.name === 'c')!.indexes).toEqual([]);
+    await db.ensureIndex('c', 'label', { fold: 'case', cast: ['text'] });
+    const reads = vi.spyOn(Engine.prototype, 'getMany');
+    expect((await db.query('c', e)).ids).toEqual(['a', 'b', 'x']); // avant toute écriture
+    await db.putMany('c', [{ id: 'd', label: 'ÉMILE' }]);
+    expect((await db.query('c', e)).ids).toEqual(['a', 'b', 'd', 'x']);
+    expect(reads.mock.calls.length).toBe(0); // servi par le nouvel index, sans relecture
+    db.close();
+    db = await Engine.open(dir);
+    expect(db.collections().find((x) => x.name === 'c')!.indexes).toEqual([{ kind: 'field', path: 'label', fold: 'case', expr: { cast: ['text'] } }]);
+    expect((await db.query('c', e)).ids).toEqual(['a', 'b', 'd', 'x']);
+    db.close();
+  });
+
   it('refuse une déclaration mal formée', async () => {
     const db = await Engine.open(new MemoryDir());
     await db.ensureCollection('c');

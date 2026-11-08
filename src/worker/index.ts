@@ -110,6 +110,8 @@ async function handle(req: Request): Promise<unknown> {
       return need().compact(req.collection);
     case 'ensureIndex':
       return need().ensureIndex(req.collection, req.path, { fold: req.fold, ...req.expr });
+    case 'dropIndex':
+      return need().dropIndex(req.collection, req.path, req.expr ?? {});
     case 'find':
       return need().find(req.collection, { where: req.where, limit: req.limit, after: req.after });
     case 'findIds':

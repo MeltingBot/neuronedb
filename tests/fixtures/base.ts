@@ -1,10 +1,12 @@
 // Base de référence des tests de format : arêtes et documents, les quatre sortes d'index, plusieurs
 // segments, masques (retouches et suppressions vidées) et un journal non vide. Sert à figer une base
 // par format (tests/fixtures/format-<n>/, écrites par make-fixture.ts) et à vérifier qu'elle se relit.
+// Depuis le format 4 : index sur expression, index par clé et pliage sans les majuscules (`since`).
 
 import { createRng, randInt } from '../../generator/rng';
 import { DEFAULT_EDGE_FIELDS, Engine, type Doc, type EngineOptions } from '../../src/engine';
 import type { Dir } from '../../src/storage/fs';
+import { FORMAT_VERSION } from '../../src/storage/manifest';
 
 export const FIXTURE_KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 53 + 3) & 0xff);
 export const FIXTURE_OPTS: EngineOptions = { blockBytes: 1024, deltaMaxRows: 1000, maxSegments: 4 };
@@ -29,6 +31,10 @@ export async function buildBase(dir: Dir, key: Uint8Array | null, opts: EngineOp
   await db.ensurePointIndex('fiches', 'canevas', { x: 'pos.x', y: 'pos.y' });
   await db.ensureIntervalIndex('fiches', 'periode', { start: 'debut', end: 'fin' });
   await db.ensureTextIndex('fiches', 'texte', ['nom', 'notes']);
+  // Format 4
+  await db.ensureIndex('fiches', 'debut', { fallback: ['fin'], cast: ['instant'] });
+  await db.ensureIndex('fiches', 'props', { pick: { fold: 'case', take: 'v' }, keyed: 'k', fold: 'case', cast: ['text'] });
+  await db.ensureIndex('fiches', 'props', { pick: { fold: 'case', take: 'v' }, keyed: 'k', cast: ['number'] });
   const fiche = (i: number): Doc => ({
     id: `f${String(i).padStart(3, '0')}`,
     nom: ['Émilie Dupont', 'Zoé Durand', 'Société Marseille', 'Ötzi'][randInt(rng, 4)]!,
@@ -36,6 +42,10 @@ export async function buildBase(dir: Dir, key: Uint8Array | null, opts: EngineOp
     pos: { x: randInt(rng, 400) - 200, y: randInt(rng, 400) - 200 },
     ...(i % 7 === 0 ? {} : { debut: T0 + DAY * randInt(rng, 60), fin: T0 + DAY * (60 + randInt(rng, 60)) }),
     tags: ['a', 'b', 'c'].slice(0, 1 + randInt(rng, 3)),
+    props: [
+      { k: ['Ville', 'ville', 'VILLE'][randInt(rng, 3)]!, v: ['Marseille', 'marseille', 'Évry', 'evry'][randInt(rng, 4)]! },
+      { k: 'Score', v: [randInt(rng, 20), String(randInt(rng, 20))][randInt(rng, 2)]! },
+    ],
   });
   await db.putMany('fiches', Array.from({ length: 80 }, (_, i) => fiche(i)));
   await db.flush();
@@ -46,9 +56,24 @@ export async function buildBase(dir: Dir, key: Uint8Array | null, opts: EngineOp
 
 const ids = (docs: Doc[]) => docs.map((d) => d.id);
 
-/** Résultats de toutes les requêtes publiques sur la base de référence (ordres non garantis triés). */
-export async function queryAll(db: Engine): Promise<Record<string, unknown>> {
+const T = (n: number) => T0 + DAY * n;
+
+/**
+ * Résultats de toutes les requêtes publiques sur la base de référence (ordres non garantis triés) ;
+ * `format` : celui de la base figée lue (les requêtes des formats suivants n'y sont pas).
+ */
+export async function queryAll(db: Engine, format = FORMAT_VERSION): Promise<Record<string, unknown>> {
+  const all = async (e: Parameters<Engine['query']>[1]) => (await db.query('fiches', e, { limit: 10_000 })).ids;
+  const since4 =
+    format < 4
+      ? {}
+      : {
+          queryExpr: await all({ path: 'debut', fallback: ['fin'], cast: 'instant', op: 'lt', value: T(20) }),
+          queryKeyedText: await all({ path: 'props', pick: { field: 'k', equals: 'ville', fold: 'case', take: 'v' }, cast: 'text', op: 'eq', value: 'MARSEILLE', fold: 'case' }),
+          queryKeyedNumber: await all({ path: 'props', pick: { field: 'k', equals: 'score', fold: 'case', take: 'v' }, cast: 'number', op: 'gte', value: 15 }),
+        };
   return {
+    ...since4,
     get: await db.getMany('liens', ['e000', 'e001', 'e005', 'e009', 'e119', 'e-1938', 'e-2128', 'absent']),
     getFiches: await db.getMany('fiches', ['f000', 'f003', 'f004', 'f079', 'sans-corps-utile']),
     find: ids((await db.find('liens', { where: { type: 'sms' } })).docs),

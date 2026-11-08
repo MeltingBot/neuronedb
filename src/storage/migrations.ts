@@ -30,8 +30,19 @@ export interface Migration {
 /** Format le plus ancien qu'une migration sait encore lire : le format 3 est le premier diffusé. */
 export const OLDEST_MIGRATABLE = 3;
 
-/** Étapes du format, dans l'ordre (aucune tant que le format 3 est le seul diffusé). */
-export const MIGRATIONS: readonly Migration[] = [];
+/** Étapes du format, dans l'ordre. */
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    // Le format 4 ajoute aux déclarations d'index de champ une expression (`expr` : repli, choix,
+    // conversions, index par clé) et le pliage sans les majuscules (`fold: 'case'`) : un moteur du
+    // format 3 les prendrait pour des index simples et les fausserait en écrivant. Une base au format 3
+    // n'en contient aucun : rien à convertir, seule la version change (le moteur du format 3 refuse
+    // alors la base).
+    from: 3,
+    describe: 'index sur expression, par clé, pliage sans les majuscules : déclarations nouvelles, rien à convertir',
+    run: async (body) => body,
+  },
+];
 
 /** Étapes de `found` à `current`, ou null s'il en manque une. */
 export function migrationPath(found: number, current: number, list: readonly Migration[], oldest = OLDEST_MIGRATABLE): Migration[] | null {

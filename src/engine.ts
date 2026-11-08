@@ -17,7 +17,7 @@ import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
-import { encodeValue, foldCondition, foldScalar, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, type Condition, type Scalar } from './indexes/fields';
+import { encodeValue, foldCondition, foldScalar, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, type Condition, type Scalar } from './indexes/fields';
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
@@ -397,6 +397,11 @@ class Collection {
       this.sortedDelta.set(key, sorted);
     }
     return sorted;
+  }
+
+  /** Les clés triées du delta d'un index oubliées (index retiré ou redéclaré). */
+  forgetDeltaKeys(key: string): void {
+    this.sortedDelta.delete(key);
   }
 
   /** Le delta vidé en segment. */
@@ -1675,6 +1680,7 @@ export class Engine {
       throw err;
     }
     c.meta = meta;
+    c.forgetDeltaKeys(key);
     for (let i = 0; i < c.segments.length; i++) {
       const seg = c.segments[i]!;
       seg.meta.indexes = segments[i]!.indexes;
@@ -1683,11 +1689,48 @@ export class Engine {
   }
 
   /**
+   * Retire l'index de champ de ce chemin et de cette expression (quel que soit son pliage) : sa
+   * déclaration, puis ses fichiers. Sans effet s'il n'existe pas. Pour changer le pliage d'un index :
+   * le retirer, puis le déclarer à nouveau.
+   */
+  async dropIndex(collection: string, path: string, opts: IndexExpr = {}): Promise<boolean> {
+    const c = this.existing(collection);
+    if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
+    const { fallback, pick, cast, keyed } = opts;
+    const probe: IndexSpec = {
+      kind: 'field',
+      path,
+      fold: false,
+      ...(fallback === undefined && pick === undefined && cast === undefined && keyed === undefined
+        ? {}
+        : { expr: { ...(fallback ? { fallback } : {}), ...(pick ? { pick } : {}), ...(cast ? { cast: Array.isArray(cast) ? cast : [cast] } : {}), ...(keyed !== undefined ? { keyed } : {}) } }),
+    };
+    const key = specKey(probe);
+    if (!c.meta.indexes.some((x) => specKey(x) === key)) return false;
+    const segments = c.segments.map((seg) => {
+      const { [key]: _gone, ...rest } = seg.meta.indexes ?? {};
+      void _gone;
+      return { ...seg.meta, indexes: rest };
+    });
+    const meta: CollectionMeta = { ...c.meta, indexes: c.meta.indexes.filter((x) => specKey(x) !== key), segments };
+    await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: meta } });
+    c.meta = meta;
+    c.forgetDeltaKeys(key);
+    for (let i = 0; i < c.segments.length; i++) {
+      const seg = c.segments[i]!;
+      seg.meta.indexes = segments[i]!.indexes;
+      seg.indexes.delete(key);
+    }
+    await this.sweep();
+    return true;
+  }
+
+  /**
    * Index de champ (chemin pointé `a.b` ; un tableau est indexé élément par élément), requis par
    * `find`. `fold` : textes rangés et cherchés sans accents ni majuscules (« Émilie » avec « emilie »,
    * avant « Zoé ») ; il se fixe à la déclaration.
    */
-  async ensureIndex(collection: string, path: string, opts: { fold?: boolean } & IndexExpr = {}): Promise<void> {
+  async ensureIndex(collection: string, path: string, opts: { fold?: Fold } & IndexExpr = {}): Promise<void> {
     if (path !== 'id') parsePath(path);
     const { fold, fallback, pick, cast, keyed } = opts;
     const expr: IndexExpr | undefined =
@@ -1703,7 +1746,8 @@ export class Engine {
         if (expr.pick === undefined || expr.pick.field !== undefined) throw new NeuroneDBError('INVALID', 'ensureIndex : keyed avec un pick sans field');
       }
     }
-    await this.declareIndex(collection, { kind: 'field', path, fold: fold === true, ...(expr ? { expr } : {}) });
+    if (fold !== undefined && fold !== true && fold !== false && fold !== 'case') throw new NeuroneDBError('INVALID', "ensureIndex : fold true, false ou 'case'");
+    await this.declareIndex(collection, { kind: 'field', path, fold: fold ?? false, ...(expr ? { expr } : {}) });
   }
 
   /**
@@ -2032,11 +2076,14 @@ export class Engine {
     const ranged = !(leaf.op === 'eq' || leaf.op === 'in');
     const casts = leaf.cast === undefined ? undefined : Array.isArray(leaf.cast) ? leaf.cast : [leaf.cast];
     const fields = c.meta.indexes.filter((x): x is Extract<IndexSpec, { kind: 'field' }> => x.kind === 'field' && x.path === leaf.path);
-    const foldOk = (spec: { fold: boolean }) => spec.fold || leaf.fold === undefined;
-    const exactOf = (spec: { fold: boolean }) => (spec.fold ? leaf.fold === 'all' : leaf.fold === undefined);
+    // Pliage de l'index dans les termes d'une condition : il sert une comparaison sans pliage (candidats
+    // revérifiés) ou à son propre pliage (exacte) ; un index sans accents ni majuscules sert aussi 'case'
+    const ownFold = (spec: { fold: Fold }) => (spec.fold === true ? 'all' : spec.fold === 'case' ? 'case' : undefined);
+    const foldOk = (spec: { fold: Fold }) => spec.fold === true || leaf.fold === undefined || leaf.fold === ownFold(spec);
+    const exactOf = (spec: { fold: Fold }) => leaf.fold === ownFold(spec);
     const plainCond = (): Condition => (leaf.op === 'eq' ? (raw as Scalar) : leaf.op === 'in' ? { in: raw as Scalar[] } : { [leaf.op]: raw as Scalar });
     // Un texte replié n'a pas la même place qu'un texte exact dans l'ordre : pas d'intervalle de textes replié
-    const textRangeOnFold = (spec: { fold: boolean }) => spec.fold && ranged && typeof raw === 'string';
+    const textRangeOnFold = (spec: { fold: Fold }) => spec.fold !== false && ranged && typeof raw === 'string';
     if (q.expr.plain) {
       const spec = fields.find((x) => x.expr === undefined);
       if (spec === undefined || !foldOk(spec) || textRangeOnFold(spec)) return null;
@@ -2191,7 +2238,7 @@ export class Engine {
     const parts = parsePath(path);
     const spec = this.spec(c, 'field', (s) => s.path === path && s.expr === undefined, `count sur ${path} (ensureIndex d'abord)`);
     const cond = q.where[path]!;
-    const ranges = rangesOf(spec.fold ? foldCondition(cond) : cond);
+    const ranges = rangesOf(spec.fold !== false ? foldCondition(cond, spec.fold) : cond);
     if (ranges.some((r) => r.exact === null)) throw new NeuroneDBError('INVALID', 'count : égalité ou { in } seulement');
     if (ranges.length !== 1) return null;
     const { lo, hi, exact } = ranges[0]!;
@@ -2248,7 +2295,7 @@ export class Engine {
     numberRange = false,
   ): Promise<{ docs: Doc[]; next: string | null; ranges: number }> {
     const fold = foldsAtCompare(spec);
-    const ranges = rangesOf(fold ? foldCondition(cond) : cond);
+    const ranges = rangesOf(fold !== false ? foldCondition(cond, fold) : cond);
     if (ids && !numberRange && ranges.some((r) => r.exact === null)) throw new NeuroneDBError('INVALID', `${what} : égalité ou { in } seulement`);
     const q = { after: afterKey };
     const after = q.after ?? null;

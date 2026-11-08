@@ -77,7 +77,7 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
 
   | Déclaration | Sert à |
   |---|---|
-  | `ensureIndex(c, 'chemin.pointé', { fold })` | `find` (égalité ou bornes) ; `fold` : sans accents ni majuscules |
+  | `ensureIndex(c, 'chemin.pointé', { fold })` | `find` (égalité ou bornes) ; `fold: true` : sans accents ni majuscules ; `fold: 'case'` : sans les majuscules seulement (sert exactement une condition `fold: 'case'`, sans relire les documents) |
   | `ensureIndex(c, chemin, { fold?, fallback?, pick?, cast? })` | `query` sur la **même expression** (égalité, `in`, bornes) : par exemple `ensureIndex('fiches', 'date', { fallback: ['periode.debut'], cast: ['instant'] })` |
   | `ensureIndex(c, chemin, { fold?, pick: { take, fold? }, cast?, keyed: champ })` | index **par clé** d'une liste d'objets (`[{ key, value }]`) : chaque valeur rangée sous la clé de son objet ; sert `query` avec `pick: { field: champ, equals: K, … }` (égalité, `in` ; bornes sur les nombres) |
   | `ensurePointIndex(c, nom, { x, y })` | `inBox` (canevas, carte en coordonnées brutes) |
@@ -86,7 +86,9 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
 
   Déclarer un index sur des données existantes le construit pour tout ce qui est déjà écrit.
   Un index et sa version repliée (`fold`) ne coexistent pas sur la même expression : on choisit à la
-  déclaration (un index replié sert aussi les comparaisons exactes, en revérifiant les candidats).
+  déclaration (un index replié sert aussi les comparaisons exactes, en revérifiant les candidats). Pour
+  changer le pliage : `dropIndex(c, chemin, { fallback?, pick?, cast?, keyed? })` (déclaration et
+  fichiers retirés ; faux s'il n'existait pas), puis `ensureIndex` à nouveau.
 
 ## 6. Écrire
 
@@ -213,7 +215,9 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
 - `NeuroneDB.copy(nom, copie)` : copie brute d'une base **fermée**, quel que soit son format ; la copie
   s'ouvre avec la même clé. Elle prend autant de place que la base (espace vérifié avant, sinon
   `QUOTA`) ; une copie qui échoue ne laisse rien.
-- Aujourd'hui, aucune étape n'existe : le format 3 est le premier diffusé.
+- Format courant : **4** (index sur expression, par clé, pliage `'case'`). L'étape 3 → 4 ne convertit
+  rien (une base au format 3 n'a aucun de ces index) : seule la version change, et un moteur du format
+  3 refuse ensuite la base.
 
 ## 11. Stockage
 

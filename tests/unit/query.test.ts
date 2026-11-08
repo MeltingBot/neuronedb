@@ -93,17 +93,22 @@ describe('query', () => {
     const opts = { deltaMaxRows: 60, maxSegments: 8, cacheBytes: 1 << 20 };
     const indexed = await Engine.open(new MemoryDir(), opts);
     const plain = await Engine.open(new MemoryDir(), opts);
+    // Pliage sans les majuscules seulement (accents gardés) : sert les comparaisons 'case' sans relecture
+    const cased = await Engine.open(new MemoryDir(), opts);
     await indexed.ensureCollection('c');
     await plain.ensureCollection('c');
+    await cased.ensureCollection('c');
     await indexed.ensureIndex('c', 'name', { fold: true });
     await indexed.ensureIndex('c', 'n');
     await indexed.ensureIndex('c', 'tags');
     await indexed.ensureIndex('c', 'a.b');
+    await cased.ensureIndex('c', 'name', { fold: 'case' });
+    await cased.ensureIndex('c', 'tags', { fold: 'case' });
     const model = new Map<string, Doc>();
     for (let round = 0; round < 6; round++) {
       const docs = Array.from({ length: 100 }, () => randomDoc(rng, `d${String(randInt(rng, 400)).padStart(3, '0')}`));
       const gone = Array.from({ length: 10 }, () => `d${String(randInt(rng, 400)).padStart(3, '0')}`);
-      for (const db of [indexed, plain]) {
+      for (const db of [indexed, plain, cased]) {
         await db.putMany('c', docs);
         await db.deleteMany('c', gone);
       }
@@ -114,11 +119,13 @@ describe('query', () => {
         const want = [...model.values()].filter((d) => matches(d, compileQuery(e))).map((d) => d.id).sort();
         expect(await all(indexed, e, 1 + randInt(rng, 50))).toEqual(want);
         expect(await all(plain, e, 1000)).toEqual(want);
+        expect(await all(cased, e, 1 + randInt(rng, 50))).toEqual(want);
       }
     }
     expect(indexed.stats().collections.c!.segments).toBeGreaterThan(1);
     indexed.close();
     plain.close();
+    cased.close();
   });
 
   it('petites écritures et requêtes alternées, sans vidage : le delta lu par l’index suit chaque écriture', async () => {
