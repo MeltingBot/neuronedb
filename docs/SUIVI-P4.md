@@ -342,7 +342,13 @@ L'onglet des données importées et la promotion restent en place en attendant, 
     trancher : l'index plein texte actuel n'a que les valeurs texte (un libellé nombre, converti en
     texte par ZN, lui échapperait) et n'existe pas sur les liens ; sinon un index de mots sur une
     expression (format 6).
-  - [ ] Bascule du panneau (la dernière frappe gagne, réponse du moteur si exacte, repli sur ZN).
+  - [x] **Bascule du panneau** (choix de l'utilisateur, 2026-11-08) : réponse du moteur si exacte ;
+    `LIKE` et `NEAR`, sans base, erreur ou `zn:query:engine` = `off` : l'évaluateur de ZN en mémoire.
+    Une exécution à la fois, la dernière demandée attend ; réponse dépassée non affichée. En
+    développement, la comparaison avec ZN se fait après l'affichage (un test à la main en dev ne
+    montre pas le gain : version construite). e2e : 33 réponses du moteur, 2 en mémoire, aucun écart.
+  - [ ] `LIKE` (vocabulaire, voir plus haut) et `NEAR` (564 ms contre ~100 ms en mémoire) dans le moteur,
+    puis retirés de la liste laissée à la mémoire.
   - [x] Lecture d'une plage d'index bornée à sa fin (dichotomie) : une plage étroite décodait jusqu'à
     100 000 clés par segment. Requêtes par un index, à 100 000 éléments : libellé 91 → 6 ms,
     `from.label` 107 → 6 ms, `ville` 18 → 5 ms, `naissance <` 90 → 13 ms, `in_group` 24 → 3 ms. Clés du
@@ -355,7 +361,7 @@ L'onglet des données importées et la promotion restent en place en attendant, 
     comparer (développement, ou `zn:query:dual`). Les gains mesurés ne se voient qu'après la bascule.
 - [ ] Ce socle sert **la recherche, les filtres et les analyses** aussi (demande de l'utilisateur), pas
   seulement le panneau des requêtes.
-- [ ] Bascule : requêtes du panneau, filtres, recherche et analyses servis par NeuroneDB.
+- [ ] Bascule : filtres, recherche et analyses servis par NeuroneDB (le panneau des requêtes l'est ; les filtres qui écrivent une requête passent par lui).
 - [ ] **Mesures sur un gros dossier**, en particulier des requêtes sans index (`contains`, `regex`, `not`) :
   elles relisent toute la collection (non mesuré).
 
