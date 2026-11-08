@@ -455,6 +455,25 @@ les vues pilotées par requête servent les trois.
   15 000 liens 22,6 Mo, 50 000 et 75 000 **113,9 Mo** : au-delà de ~44 000 éléments de ce jeu, un nouveau
   collaborateur ne peut plus rejoindre le dossier. Alléger le Y.Doc sert donc aussi la collaboration ;
   autre levier : découper l'envoi initial en plusieurs messages.
+- **Étude de l'envoi initial** (2026-11-09, vérifiée sur le vrai relais par des scripts) :
+  - aujourd'hui, au-delà de 100 Mo, c'est **le pair qui répond** que le relais ferme (1009, pas un code
+    définitif : il se reconnecte et se refait fermer), et **le nouveau venu ouvre un dossier vide** au
+    bout de 5 s (`waitForSync`), sans erreur ; chaque pair présent envoie l'état complet deux fois
+    (arrivée, puis `requestMissingUpdates`) ; `unshare()` envoie tout d'un bloc (et le tampon
+    asynchrone refuse en silence au-delà de 50 Mo) ;
+  - le découpage marche : un état de 102,6 Mo en 57 mises à jour Y.js d'au plus 2 Mio, document
+    reconstitué identique à l'octet, accepté par un pair d'une version antérieure ; mais il faut des
+    accusés de réception (le relais jette tout message quand plus de 4 Mo attendent vers un pair) : un
+    `SyncStep1` standard sert d'accusé avec toutes les versions ; et l'ordre de réception compte (dans
+    l'ordre 9 s, à l'envers 274 s) : déchiffrement entrant à sérialiser ;
+  - limite : tant qu'un pair déjà présent est d'une version antérieure, il répond en un bloc ;
+  - décisions : relever `MAX_MESSAGE_SIZE_MB` en attendant (mémoire du relais et des navigateurs), taille
+    du tampon asynchrone, taille des morceaux et fenêtre, un seul répondeur élu ou tous, épingler la
+    version de `yjs` (le découpeur lit ses structures internes).
+- **Masse par le relais asynchrone : à reprendre.** Le tampon tient 50 Mo par salle, 48 h, et il est vidé
+  au premier arrivant ; une masse de 5 M d'appels fait ~235 Mo compressée. Décision attendue : agrandir
+  ce tampon et le garder pour tous les retardataires, ou stocker les lots chiffrés à part sur le
+  serveur.
 - **Décisions de l'utilisateur (2026-11-09)** : la forme du Y.Doc est **gardée** (pas de regroupement) ;
   on **n'écrit plus** les anciens champs `position` et `_meta` à chaque déplacement ; la masse passe par
   le **mode asynchrone du relais** (il garde des messages chiffrés pour un pair absent) ; un ancien plugin
