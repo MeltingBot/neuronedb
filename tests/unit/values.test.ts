@@ -56,7 +56,7 @@ describe('expressions de valeur', () => {
     expect(vals(doc, { ...pick('naissance'), cast: 'number' })).toEqual([Date.parse('1980-05-01T22:00:00.000Z')]); // { $date } : en ms
     expect(vals(doc, { ...pick('naissance'), cast: 'text' })).toEqual(['1980-05-01T22:00:00.000Z']);
     expect(vals(doc, pick('naissance'))).toEqual(['1980-05-01T22:00:00.000Z']);
-    expect(vals(doc, { ...pick('jour'), cast: 'civil' })).toEqual([local(2024, 3, 12)]); // 00:00 UTC : le jour civil
+    expect(vals(doc, { ...pick('jour'), cast: 'civil' })).toEqual([Date.parse('2024-03-12T00:00:00Z')]); // avec fuseau : l'instant
     expect(vals(doc, { ...pick('jour'), cast: 'instant' })).toEqual([Date.parse('2024-03-12T00:00:00Z')]);
     expect(vals(doc, { ...pick('heure'), cast: 'civil' })).toEqual([local(2024, 3, 12, 9, 30)]); // sans fuseau : local
     expect(vals(doc, { ...pick('heure'), cast: ['civil', 'day'] })).toEqual([Date.UTC(2024, 2, 12) / 86_400_000]);

@@ -109,7 +109,7 @@ async function handle(req: Request): Promise<unknown> {
     case 'compact':
       return need().compact(req.collection);
     case 'ensureIndex':
-      return need().ensureIndex(req.collection, req.path, { fold: req.fold });
+      return need().ensureIndex(req.collection, req.path, { fold: req.fold, ...req.expr });
     case 'find':
       return need().find(req.collection, { where: req.where, limit: req.limit, after: req.after });
     case 'findIds':

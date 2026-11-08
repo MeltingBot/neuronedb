@@ -14,8 +14,7 @@
 //              écrit, en ms
 //     instant  date exacte en ms : une date ; un nombre (ms) ; un texte daté selon son fuseau
 //     civil    date en ms d'un texte civil : `AAAA-MM-JJ` est minuit local ; une date et heure sans
-//              fuseau est locale ; avec un fuseau, l'instant exact, sauf 00:00 UTC exactement, lu comme
-//              le jour civil (minuit local de ce jour : convention d'archives qui rangeaient un jour ainsi)
+//              fuseau est locale ; avec un fuseau, l'instant exact
 //     day      jour civil local d'une date en ms (nombre de jours depuis 1970)
 //   Les conversions locales suivent le fuseau du Worker, celui de la page.
 // - Une date peut s'écrire dans un document `{ "$date": "ISO" }` : `text` la rend en ISO, les autres
@@ -188,12 +187,7 @@ function civil(s: string): number | null {
   const str = s.trim();
   const m = WALL_CLOCK.exec(str);
   if (!m) return textDate(str);
-  if (ZONE_SUFFIX.test(str)) {
-    const instant = new Date(str);
-    if (Number.isNaN(instant.getTime())) return null;
-    const utcMidnight = instant.getUTCHours() === 0 && instant.getUTCMinutes() === 0 && instant.getUTCSeconds() === 0 && instant.getUTCMilliseconds() === 0;
-    return utcMidnight ? new Date(instant.getUTCFullYear(), instant.getUTCMonth(), instant.getUTCDate()).getTime() : instant.getTime();
-  }
+  if (ZONE_SUFFIX.test(str)) return ms(new Date(str));
   return ms(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] ?? 0)));
 }
 
@@ -267,6 +261,30 @@ export function extract(doc: Doc, e: CompiledValue): { values: Scalar[]; list: b
     out.push(v instanceof DateValue ? v.iso : v);
   }
   return { values: out, list };
+}
+
+/**
+ * Paires (clé, valeur) d'un document pour un index par clé : de chaque objet choisi (`pick` sans
+ * `field`), la valeur de son champ `keyField` (sans les majuscules si le choix est `fold: 'case'`) et
+ * chacune de ses valeurs converties.
+ */
+export function extractKeyed(doc: Doc, e: CompiledValue, keyField: string): [string, Scalar][] {
+  let raw: unknown;
+  for (const parts of e.paths) {
+    raw = rawAt(doc, parts);
+    if (raw !== undefined && raw !== null) break;
+  }
+  if (e.pick === null) return [];
+  const out: [string, Scalar][] = [];
+  const keyParts = parsePath(keyField);
+  for (const o of (Array.isArray(raw) ? raw : [raw]).filter(isObject)) {
+    const k = rawAt(o, keyParts);
+    if (typeof k !== 'string') continue;
+    const key = e.pick.fold ? k.toLowerCase() : k;
+    const one: CompiledValue = { paths: [[]], pick: { ...e.pick, field: null, equals: null, first: false }, casts: e.casts, plain: false };
+    for (const v of extract(o as Doc, one).values) out.push([key, v]);
+  }
+  return out;
 }
 
 /** Présence : au moins une valeur ni nulle ni vide ; dans une liste (`truthyList`), au moins une valeur vraie. */

@@ -47,7 +47,7 @@ export function foldText(s: string): string {
   return s.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
 }
 
-const foldScalar = (v: Scalar): Scalar => (typeof v === 'string' ? foldText(v) : v);
+export const foldScalar = (v: Scalar): Scalar => (typeof v === 'string' ? foldText(v) : v);
 
 /** Condition dont les textes sont repliés (index `fold`). */
 export function foldCondition(c: Condition): Condition {
@@ -173,8 +173,13 @@ export function rangeOf(cond: Condition): { lo: string; hi: string } {
  * `fold` : valeurs du document et condition repliées.
  */
 export function matches(doc: Doc, parts: readonly string[], cond: Condition, fold = false): boolean {
+  return matchValues(valuesAt(doc, parts), cond, fold);
+}
+
+/** Vrai si une de ces valeurs satisfait la condition ; `fold` : valeurs et condition repliées. */
+export function matchValues(raw: Scalar[], cond: Condition, fold = false): boolean {
   if (fold) cond = foldCondition(cond);
-  const values = fold ? valuesAt(doc, parts).map(foldScalar) : valuesAt(doc, parts);
+  const values = fold ? raw.map(foldScalar) : raw;
   if (isScalar(cond)) return values.some((v) => v === cond || (typeof v === 'number' && typeof cond === 'number' && v === cond));
   if (isIn(cond)) {
     const wanted = new Set(cond.in.map(encodeValue));

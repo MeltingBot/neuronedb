@@ -78,11 +78,15 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   | Déclaration | Sert à |
   |---|---|
   | `ensureIndex(c, 'chemin.pointé', { fold })` | `find` (égalité ou bornes) ; `fold` : sans accents ni majuscules |
+  | `ensureIndex(c, chemin, { fold?, fallback?, pick?, cast? })` | `query` sur la **même expression** (égalité, `in`, bornes) : par exemple `ensureIndex('fiches', 'date', { fallback: ['periode.debut'], cast: ['instant'] })` |
+  | `ensureIndex(c, chemin, { fold?, pick: { take, fold? }, cast?, keyed: champ })` | index **par clé** d'une liste d'objets (`[{ key, value }]`) : chaque valeur rangée sous la clé de son objet ; sert `query` avec `pick: { field: champ, equals: K, … }` (égalité, `in` ; bornes sur les nombres) |
   | `ensurePointIndex(c, nom, { x, y })` | `inBox` (canevas, carte en coordonnées brutes) |
   | `ensureIntervalIndex(c, nom, { start, end? })` | `inWindow` (chevauchement) |
   | `ensureTextIndex(c, nom, [chemins])` | `search` |
 
   Déclarer un index sur des données existantes le construit pour tout ce qui est déjà écrit.
+  Un index et sa version repliée (`fold`) ne coexistent pas sur la même expression : on choisit à la
+  déclaration (un index replié sert aussi les comparaisons exactes, en revérifiant les candidats).
 
 ## 6. Écrire
 
@@ -124,7 +128,7 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
 | `inWindow(c, nom, [t0, t1])` | `{ docs, next }` par (début, id) | chevauchement, bornes comprises ; 100 par défaut, 10 000 au plus |
 | `search(c, nom, texte, { prefix })` | `{ docs, next }` | tous les mots ; le dernier comme début de mot (2 lettres au moins) ; **sans pertinence** ; un document peut revenir d'une page à l'autre quand le début de mot mène |
 | `adjacent(c, ids, { window })` | paires `[nœud, voisin]` | un voisin une fois par nœud |
-| `query(c, expr, { limit, after })` | `{ ids, next }` | requête composée : `{ and }`, `{ or }`, `{ not }`, conditions `{ path, op, value?, fold?, flags? }` (eq, neq, in, gt, gte, lt, lte, exists, contains, starts, ends, regex, `fuzzy` (texte approché : mots proches, sans casse ni accents), `near` (`[lat, lng, km]` sur un point `{ lat, lng }` ou une liste de points) ; fold `'case'` ou `'all'` ; chemin `id` : l'id du document, `in` jusqu'à 1 000 000 d'ids, pris comme candidats) ; une condition est vraie si une valeur du champ la satisfait (`neq` : aucune n'est égale) ; égalités, `in` et intervalles sur un champ indexé par l'index, le reste en relisant les documents (toute la collection pour `not` ou des conditions non indexées seules : coût non mesuré à grande échelle) |
+| `query(c, expr, { limit, after })` | `{ ids, next }` | requête composée : `{ and }`, `{ or }`, `{ not }`, conditions `{ path, op, value?, fold?, flags?, fallback?, pick?, cast?, exists? }` (eq, neq, in, gt, gte, lt, lte, exists, contains, starts, ends, regex, `fuzzy` (texte approché : mots proches, sans casse ni accents), `near` (`[lat, lng, km]` sur un point `{ lat, lng }` ou une liste de points) ; fold `'case'` ou `'all'` ; chemin `id` : l'id du document, `in` jusqu'à 1 000 000 d'ids, pris comme candidats) ; expression de valeur : `fallback` (chemins essayés ensuite si le champ est absent ou nul), `pick` (dans une liste d'objets, ceux dont `field` vaut `equals`, `fold: 'case'` sans les majuscules, puis `take`), `cast` (`text`, `number`, `instant`, `civil`, `day` ; une date s'écrit `{ $date: ISO }`) ; une condition est vraie si une valeur du champ la satisfait (`neq` : aucune n'est égale) ; égalités, `in` et intervalles sur un champ indexé par l'index, le reste en relisant les documents (toute la collection pour `not` ou des conditions non indexées seules : coût non mesuré à grande échelle) |
 | `reach(c, ids, { depth, window })` | ids | nœuds atteints depuis plusieurs nœuds en au plus `depth` sauts, sans le sens, départs compris |
 | `contacts(c, id, { window, limit })` | `{ contacts: [{ id, count, first, last, out, in }], total }` | correspondants d'un nœud : nombre d'arêtes et première et dernière date (null si aucune n'est datée), les deux sens réunis, puis `out` (partant du nœud : il en est l'origine `from`) et `in` (arrivant), chacun `{ count, first, last }` ; triés par nombre ; exact, sans relire les documents ; 1 000 par défaut, 100 000 au plus |
 | `histogram(c, id, { window, buckets, direction })` | `{ from, to, counts, undated }` | arêtes datées d'un nœud (toutes, ou `direction` `'out'` / `'in'`) comptées par tranche égale de la fenêtre (à défaut, de sa première à sa dernière date) ; `undated` : ses arêtes sans date ; exact, sans relire les documents ; 10 000 tranches au plus |

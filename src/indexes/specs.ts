@@ -7,18 +7,79 @@
 
 import type { Doc } from '../engine';
 import { NeuroneDBError } from '../errors';
-import { encodeValue, keysOf, numberAt, parsePath, valuesAt } from './fields';
+import { encodeValue, foldScalar, keysOf, numberAt, parsePath, valuesAt, type Scalar } from './fields';
+import { compileValue, extract, extractKeyed, type Cast, type CompiledValue, type ValuePick } from '../planner/values';
 import { tokenize } from './fulltext/tokenize';
 
+/**
+ * Expression d'un index de champ (planner/values.ts) : repli, choix, conversions ; `keyed` : index par
+ * clé, chaque valeur choisie rangée sous la valeur du champ `keyed` de son objet (`clé ‖ valeur`).
+ */
+export interface IndexExpr {
+  fallback?: string[];
+  pick?: ValuePick;
+  cast?: Cast[];
+  keyed?: string;
+}
+
 export type IndexSpec =
-  | { kind: 'field'; path: string; fold: boolean }
+  | { kind: 'field'; path: string; fold: boolean; expr?: IndexExpr }
   | { kind: 'interval'; name: string; start: string; end?: string }
   | { kind: 'point'; name: string; x: string; y: string }
   | { kind: 'text'; name: string; paths: string[] };
 
-export function specKey(s: IndexSpec): string {
-  return s.kind === 'field' ? `field:${s.path}` : `${s.kind}:${s.name}`;
+/** JSON aux clés triées : la même expression écrite autrement garde la même forme. */
+export function canonical(v: unknown): string {
+  if (v === undefined) return 'null';
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  const o = v as Record<string, unknown>;
+  return `{${Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`).join(',')}}`;
 }
+
+export function specKey(s: IndexSpec): string {
+  if (s.kind !== 'field') return `${s.kind}:${s.name}`;
+  return s.expr === undefined ? `field:${s.path}` : `field:${s.path}#${canonical(s.expr)}`;
+}
+
+/** Séparateur de la clé et de la valeur d'une entrée d'index par clé. */
+export const KEYED_SEP = '\u0001';
+
+/** Entrée `clé ‖ valeur encodée` d'un index par clé (la valeur repliée si l'index l'est). */
+export function keyedValue(key: string, v: Scalar, fold: boolean): string {
+  return key + KEYED_SEP + encodeValue(fold ? foldScalar(v) : v);
+}
+
+const compiledExprs = new WeakMap<object, CompiledValue>();
+
+function compiledOf(spec: Extract<IndexSpec, { kind: 'field' }>): CompiledValue {
+  let c = compiledExprs.get(spec);
+  if (c === undefined) {
+    const e = spec.expr!;
+    compiledExprs.set(spec, (c = compileValue({ path: spec.path, ...(e.fallback ? { fallback: e.fallback } : {}), ...(e.pick ? { pick: e.pick } : {}), ...(e.cast ? { cast: e.cast } : {}) })));
+  }
+  return c;
+}
+
+/**
+ * Valeurs d'un document pour un index de champ, telles que l'index les range et les compare : le
+ * chemin, l'expression, ou les entrées `clé ‖ valeur` d'un index par clé (déjà repliées).
+ */
+export function fieldValues(doc: Doc, spec: Extract<IndexSpec, { kind: 'field' }>): Scalar[] {
+  if (spec.expr === undefined) return valuesAt(doc, parsePath(spec.path));
+  if (spec.expr.keyed !== undefined) return extractKeyed(doc, compiledOf(spec), spec.expr.keyed).map(([k, v]) => keyedValue(k, v, spec.fold));
+  return extract(doc, compiledOf(spec)).values;
+}
+
+/** Clés d'un document dans un index de champ (sans doublon). */
+export function fieldKeys(doc: Doc, spec: Extract<IndexSpec, { kind: 'field' }>): string[] {
+  if (spec.expr === undefined) return keysOf(doc, parsePath(spec.path), spec.fold);
+  const fold = spec.fold && spec.expr.keyed === undefined;
+  return [...new Set(fieldValues(doc, spec).map((v) => encodeValue(fold ? foldScalar(v) : v) + '\u0000' + doc.id))];
+}
+
+/** L'index replie-t-il ses valeurs au moment de la comparaison (un index par clé les range déjà repliées) ? */
+export const foldsAtCompare = (spec: Extract<IndexSpec, { kind: 'field' }>) => spec.fold && spec.expr?.keyed === undefined;
 
 export function sameSpec(a: IndexSpec, b: IndexSpec): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -98,7 +159,7 @@ export class IndexBuilder {
   add(doc: Doc, row: number): void {
     const s = this.spec;
     if (s.kind === 'field') {
-      for (const k of keysOf(doc, this.a, s.fold)) this.keys.push(k);
+      for (const k of fieldKeys(doc, s)) this.keys.push(k);
     } else if (s.kind === 'interval') {
       const start = numberAt(doc, this.a);
       if (start === undefined) return; // sans début : hors de la chronologie

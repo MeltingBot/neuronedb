@@ -4,6 +4,7 @@ import type { Doc, EdgeFields, LiveQuery, TimeWindow, WriteOp } from './engine';
 import type { Condition } from './indexes/fields';
 import type { Rect } from './storage/points';
 import type { QueryExpr } from './planner/query';
+import type { IndexExpr } from './indexes/specs';
 import type { ErrorShape } from './errors';
 
 export interface OpenArgs {
@@ -36,7 +37,7 @@ export type Request =
   | { op: 'deleteMany'; collection: string; ids: string[] }
   | { op: 'flush' }
   | { op: 'compact'; collection: string }
-  | { op: 'ensureIndex'; collection: string; path: string; fold?: boolean }
+  | { op: 'ensureIndex'; collection: string; path: string; fold?: boolean; expr?: IndexExpr }
   | { op: 'find'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
   | { op: 'findIds'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
   | { op: 'count'; collection: string; where: Record<string, Condition> }

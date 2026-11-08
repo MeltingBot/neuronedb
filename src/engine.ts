@@ -17,12 +17,13 @@ import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
-import { encodeValue, foldCondition, idOfKey, keyHasValue, keysOf, matches, numberAt, parsePath, rangesOf, type Condition, type Scalar } from './indexes/fields';
-import { checkName, IndexBuilder, intervalOf, pointOf, sameSpec, specKey, wordsOf, type IndexSpec } from './indexes/specs';
+import { encodeValue, foldCondition, foldScalar, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, type Condition, type Scalar } from './indexes/fields';
+import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
 import { mergeSegments } from './storage/compact';
-import { compileQuery, matches as matchesQuery, type Compiled, type QueryExpr } from './planner/query';
+import { compileQuery, matches as matchesQuery, type Compiled, type CompiledLeaf, type QueryExpr } from './planner/query';
+import { compileValue } from './planner/values';
 import { BloomFilter } from './storage/bloom';
 import { Dictionary } from './storage/dictionary';
 import { DEFAULT_EDGE_FIELDS, MAX_DATE, UNDATED, unpackAdjacent, type PackedAdjacent } from './shared';
@@ -1649,9 +1650,23 @@ export class Engine {
    * `find`. `fold` : textes rangés et cherchés sans accents ni majuscules (« Émilie » avec « emilie »,
    * avant « Zoé ») ; il se fixe à la déclaration.
    */
-  async ensureIndex(collection: string, path: string, opts: { fold?: boolean } = {}): Promise<void> {
-    parsePath(path);
-    await this.declareIndex(collection, { kind: 'field', path, fold: opts.fold === true });
+  async ensureIndex(collection: string, path: string, opts: { fold?: boolean } & IndexExpr = {}): Promise<void> {
+    if (path !== 'id') parsePath(path);
+    const { fold, fallback, pick, cast, keyed } = opts;
+    const expr: IndexExpr | undefined =
+      fallback === undefined && pick === undefined && cast === undefined && keyed === undefined
+        ? undefined
+        : { ...(fallback ? { fallback } : {}), ...(pick ? { pick } : {}), ...(cast ? { cast: Array.isArray(cast) ? cast : [cast] } : {}), ...(keyed !== undefined ? { keyed } : {}) };
+    if (expr === undefined) parsePath(path);
+    else {
+      // Validée comme une condition (même compilation que les requêtes)
+      compileValue({ path, ...expr });
+      if (expr.keyed !== undefined) {
+        parsePath(expr.keyed);
+        if (expr.pick === undefined || expr.pick.field !== undefined) throw new NeuroneDBError('INVALID', 'ensureIndex : keyed avec un pick sans field');
+      }
+    }
+    await this.declareIndex(collection, { kind: 'field', path, fold: fold === true, ...(expr ? { expr } : {}) });
   }
 
   /**
@@ -1941,35 +1956,78 @@ export class Engine {
       return { ids: new Set(values.filter((v): v is string => typeof v === 'string')), exact: false };
     }
     if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte'].includes(leaf.op)) return null;
-    // Une expression (repli, choix, conversions) ne sert pas d'un index de champ
-    if (!q.expr.plain) return null;
     // Une longue liste `in` coûte une recherche dans l'index par valeur : au-delà de PLAN_IN_MAX valeurs,
     // relire les documents (ou passer par une autre condition) revient moins cher
     if (leaf.op === 'in' && (leaf.value as Scalar[]).length > PLAN_IN_MAX) return null;
-    const spec = c.meta.indexes.find((x) => x.kind === 'field' && x.path === leaf.path);
-    if (spec === undefined || spec.kind !== 'field') return null;
-    // Index replié : il sert à toute comparaison (candidats à revérifier sauf pliage 'all', le sien) ;
-    // index exact : seulement à une comparaison sans pliage
-    if (!spec.fold && leaf.fold !== undefined) return null;
-    const exact = spec.fold ? leaf.fold === 'all' : leaf.fold === undefined;
-    const raw = leaf.value!;
-    // Un texte replié n'a pas la même place qu'un texte exact dans l'ordre : un intervalle de textes
-    // sur un index replié ne sert pas
-    if (spec.fold && ['gt', 'gte', 'lt', 'lte'].includes(leaf.op) && typeof raw === 'string') return null;
-    const cond: Condition = leaf.op === 'eq' ? (raw as Scalar) : leaf.op === 'in' ? { in: raw as Scalar[] } : { [leaf.op]: raw as Scalar };
-    const ids = new Set<string>();
+    const found = this.indexFor(c, q);
+    if (found === null) return null;
     const ranged = !(leaf.op === 'eq' || leaf.op === 'in');
+    const ids = new Set<string>();
     for (let after: string | null = null; ; ) {
-      // Intervalle de nombres : les ids par les clés de l'index, sans relire les documents
-      const page: { ids: string[]; next: string | null } = !ranged
-        ? await this.findIds(collection, { where: { [leaf.path]: cond }, limit: 100_000, after })
-        : typeof raw === 'number'
-          ? await this.findKeys(collection, { where: { [leaf.path]: cond }, after }, 100_000, true, 'query', true).then((r) => ({ ids: r.docs as unknown as string[], next: r.next }))
-          : await this.find(collection, { where: { [leaf.path]: cond }, limit: 10_000, after }).then((r) => ({ ids: r.docs.map((d) => d.id), next: r.next }));
-      for (const id of page.ids) ids.add(id);
-      if ((after = page.next) === null) break;
+      // Égalité, in, intervalle de nombres : les ids par les clés de l'index, sans relire les documents ;
+      // intervalle de textes : les documents, revérifiés
+      const byKeys = !ranged || found.numbers;
+      const r = await this.findKeysBySpec(collection, c, found.spec, found.cond, after, byKeys ? 100_000 : 10_000, byKeys, 'query', ranged && found.numbers);
+      for (const d of r.docs) ids.add(byKeys ? (d as unknown as string) : d.id);
+      if ((after = r.next) === null) break;
     }
-    return { ids, exact };
+    return { ids, exact: found.exact };
+  }
+
+  /**
+   * L'index de champ qui sert une condition, et la condition dans ses termes : un index sur le même
+   * chemin (condition sur un chemin simple), sur la même expression, ou par clé (condition qui choisit
+   * l'objet de clé K : ses entrées `K ‖ valeur`). Pliage : un index replié sert toute comparaison
+   * (`exact` seulement pour le pliage 'all', le sien) ; un index exact, une comparaison sans pliage.
+   * null : aucun index ne sert.
+   */
+  private indexFor(c: Collection, q: CompiledLeaf): { spec: Extract<IndexSpec, { kind: 'field' }>; cond: Condition; exact: boolean; numbers: boolean } | null {
+    const { leaf } = q;
+    const raw = leaf.value!;
+    const ranged = !(leaf.op === 'eq' || leaf.op === 'in');
+    const casts = leaf.cast === undefined ? undefined : Array.isArray(leaf.cast) ? leaf.cast : [leaf.cast];
+    const fields = c.meta.indexes.filter((x): x is Extract<IndexSpec, { kind: 'field' }> => x.kind === 'field' && x.path === leaf.path);
+    const foldOk = (spec: { fold: boolean }) => spec.fold || leaf.fold === undefined;
+    const exactOf = (spec: { fold: boolean }) => (spec.fold ? leaf.fold === 'all' : leaf.fold === undefined);
+    const plainCond = (): Condition => (leaf.op === 'eq' ? (raw as Scalar) : leaf.op === 'in' ? { in: raw as Scalar[] } : { [leaf.op]: raw as Scalar });
+    // Un texte replié n'a pas la même place qu'un texte exact dans l'ordre : pas d'intervalle de textes replié
+    const textRangeOnFold = (spec: { fold: boolean }) => spec.fold && ranged && typeof raw === 'string';
+    if (q.expr.plain) {
+      const spec = fields.find((x) => x.expr === undefined);
+      if (spec === undefined || !foldOk(spec) || textRangeOnFold(spec)) return null;
+      return { spec, cond: plainCond(), exact: exactOf(spec), numbers: typeof raw === 'number' };
+    }
+    // Même expression
+    const shape = canonical({ fallback: leaf.fallback, pick: leaf.pick, cast: casts });
+    const same = fields.find((x) => x.expr !== undefined && x.expr.keyed === undefined && canonical({ fallback: x.expr.fallback, pick: x.expr.pick, cast: x.expr.cast }) === shape);
+    if (same !== undefined) {
+      if (!foldOk(same) || textRangeOnFold(same)) return null;
+      return { spec: same, cond: plainCond(), exact: exactOf(same), numbers: typeof raw === 'number' };
+    }
+    // Par clé : le choix de l'objet de clé K, le reste de l'expression identique à celle de l'index
+    const pick = leaf.pick;
+    if (pick === undefined || pick.field === undefined || pick.equals === undefined || pick.first === true) return null;
+    const { field: keyField, equals: _k, ...rest } = pick;
+    void _k;
+    const restShape = canonical({ fallback: leaf.fallback, pick: rest, cast: casts });
+    const keyed = fields.find((x) => x.expr?.keyed === keyField && canonical({ fallback: x.expr.fallback, pick: x.expr.pick, cast: x.expr.cast }) === restShape);
+    if (keyed === undefined || !foldOk(keyed)) return null;
+    const k = q.expr.pick!.equals!;
+    const entry = (v: Scalar) => keyedValue(k, v, keyed.fold);
+    if (leaf.op === 'eq') return { spec: keyed, cond: entry(raw as Scalar), exact: exactOf(keyed), numbers: false };
+    if (leaf.op === 'in') return { spec: keyed, cond: { in: (raw as Scalar[]).map(entry) }, exact: exactOf(keyed), numbers: false };
+    // Intervalle de nombres, dans la plage des nombres de la clé K
+    if (typeof raw !== 'number') return null;
+    const lo = k + KEYED_SEP + '2';
+    const hi = k + KEYED_SEP + '3';
+    const cond: Record<string, string> = {};
+    if (leaf.op === 'gt') cond.gt = entry(raw);
+    else if (leaf.op === 'gte') cond.gte = entry(raw);
+    else cond.gte = lo;
+    if (leaf.op === 'lt') cond.lt = entry(raw);
+    else if (leaf.op === 'lte') cond.lte = entry(raw);
+    else cond.lt = hi;
+    return { spec: keyed, cond: cond as Condition, exact: exactOf(keyed), numbers: true };
   }
 
   /**
@@ -2033,7 +2091,7 @@ export class Engine {
     if (fields.length !== 1) throw new NeuroneDBError('INVALID', 'count : une condition sur un seul champ');
     const path = fields[0]!;
     const parts = parsePath(path);
-    const spec = this.spec(c, 'field', (s) => s.path === path, `count sur ${path} (ensureIndex d'abord)`);
+    const spec = this.spec(c, 'field', (s) => s.path === path && s.expr === undefined, `count sur ${path} (ensureIndex d'abord)`);
     const cond = q.where[path]!;
     const ranges = rangesOf(spec.fold ? foldCondition(cond) : cond);
     if (ranges.some((r) => r.exact === null)) throw new NeuroneDBError('INVALID', 'count : égalité ou { in } seulement');
@@ -2055,7 +2113,7 @@ export class Engine {
         }
       }
     }
-    for (const doc of c.docs.values()) for (const k of keysOf(doc, parts, spec.fold)) if (k >= lo && k < hi && keyHasValue(k, exact!)) n++;
+    for (const doc of c.docs.values()) for (const k of fieldKeys(doc, spec)) if (k >= lo && k < hi && keyHasValue(k, exact!)) n++;
     return n;
   }
 
@@ -2074,11 +2132,27 @@ export class Engine {
     const fields = Object.keys(q.where);
     if (fields.length !== 1) throw new NeuroneDBError('INVALID', `${what} : une condition sur un seul champ`);
     const path = fields[0]!;
-    const parts = parsePath(path);
-    const spec = this.spec(c, 'field', (s) => s.path === path, `${what} sur ${path} (ensureIndex d'abord)`);
-    const cond = q.where[path]!;
-    const ranges = rangesOf(spec.fold ? foldCondition(cond) : cond);
+    parsePath(path);
+    const spec = this.spec(c, 'field', (s) => s.path === path && s.expr === undefined, `${what} sur ${path} (ensureIndex d'abord)`);
+    return this.findKeysBySpec(collection, c, spec, q.where[path]!, q.after ?? null, limit, ids, what, numberRange);
+  }
+
+  /** Plages d'une condition dans un index de champ (simple, sur expression, ou par clé), dans l'ordre des clés. */
+  private async findKeysBySpec(
+    collection: string,
+    c: Collection,
+    spec: Extract<IndexSpec, { kind: 'field' }>,
+    cond: Condition,
+    afterKey: string | null,
+    limit: number,
+    ids: boolean,
+    what: string,
+    numberRange = false,
+  ): Promise<{ docs: Doc[]; next: string | null; ranges: number }> {
+    const fold = foldsAtCompare(spec);
+    const ranges = rangesOf(fold ? foldCondition(cond) : cond);
     if (ids && !numberRange && ranges.some((r) => r.exact === null)) throw new NeuroneDBError('INVALID', `${what} : égalité ou { in } seulement`);
+    const q = { after: afterKey };
     const after = q.after ?? null;
     if (after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'Curseur invalide');
     // Plusieurs plages (in) : le curseur désigne la sienne ; les précédentes sont finies, les suivantes
@@ -2092,13 +2166,13 @@ export class Engine {
     const out: Doc[] = [];
     const seen = new Set<string>(); // un document de plusieurs plages (tableau) une fois par page
     const key = specKey(spec);
-    const accept = (d: Doc) => matches(d, parts, cond, spec.fold);
+    const accept = (d: Doc) => matchValues(fieldValues(d, spec), cond, fold);
     for (let i = first; i < ranges.length; i++) {
       const { lo, hi, exact } = ranges[i]!;
       if (lo >= hi) continue;
       const resume = i === first ? after : null;
       const keep = exact === null ? undefined : (k: string) => keyHasValue(k, exact);
-      const r = await this.scanRange(collection, c, key, (d) => keysOf(d, parts, spec.fold), () => lo, hi, resume, limit - out.length, accept, undefined, { keep, ids });
+      const r = await this.scanRange(collection, c, key, (d) => fieldKeys(d, spec), () => lo, hi, resume, limit - out.length, accept, undefined, { keep, ids });
       for (const d of r.docs) {
         const id = ids ? (d as unknown as string) : d.id;
         if (ranges.length > 1 && seen.has(id)) continue;
@@ -2387,7 +2461,7 @@ export class Engine {
     switch (q.op) {
       case 'find': {
         const [path] = Object.keys(q.where);
-        const spec = c.meta.indexes.find((x) => x.kind === 'field' && x.path === path);
+        const spec = c.meta.indexes.find((x) => x.kind === 'field' && x.path === path && x.expr === undefined);
         if (path === undefined || spec === undefined || spec.kind !== 'field') return true;
         const parts = parsePath(path);
         enters = (d) => matches(d, parts, q.where[path]!, spec.fold);

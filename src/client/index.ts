@@ -4,6 +4,7 @@
 import type { CollectionInfo, Contact, Doc, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
 import type { Condition } from '../indexes/fields';
 import type { QueryExpr } from '../planner/query';
+import type { IndexExpr } from '../indexes/specs';
 import type { Rect } from '../storage/points';
 import { isBaseName, unpackAdjacent, type PackedAdjacent } from '../shared';
 import { fromShape, NeuroneDBError } from '../errors';
@@ -374,8 +375,9 @@ export class NeuroneDB {
    * `fold` : textes rangés et cherchés sans accents ni majuscules (« Émilie » avec « emilie », avant
    * « Zoé ») ; se fixe à la déclaration.
    */
-  ensureIndex(collection: string, path: string, opts: { fold?: boolean } = {}): Promise<void> {
-    return this.call({ op: 'ensureIndex', collection, path, fold: opts.fold });
+  ensureIndex(collection: string, path: string, opts: { fold?: boolean } & IndexExpr = {}): Promise<void> {
+    const { fold, ...expr } = opts;
+    return this.call({ op: 'ensureIndex', collection, path, fold, ...(Object.keys(expr).length > 0 ? { expr } : {}) });
   }
 
   /**
