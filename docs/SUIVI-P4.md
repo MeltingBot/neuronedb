@@ -353,6 +353,16 @@ L'onglet des données importées et la promotion restent en place en attendant, 
   - [x] `NEAR` par l'index géographique (format 7), exact : 377 → 34 ms (ZN en mémoire ~110 ms).
   - [x] `WITHIN` : condition sur l'id exacte sans relire les documents : 161 → 57 ms à 1 saut, 258 →
     123 ms à 2 sauts.
+  - **Place sur le disque** (banc des requêtes, ids de 36 caractères, 100 000 éléments et 150 000 liens,
+    2026-11-08) : base du dossier 348 Mo ; lignes seules ~150 Mo ; index des lignes ~154 Mo, dont
+    `dossierId` 20,8 (inutile dans une base par dossier), libellé 14,4, étiquettes 10,3, confiance 5,0,
+    date en instant 4,7 et en jour 4,7, création 15,7, propriétés par clé en texte 14,6, en nombre 16,2,
+    en date 16,2 et en jour 16,2, trigrammes du libellé 10,4, mots 4,1, points 0,2 ; le reste (index
+    plein texte, extrémités des liens, groupes, autres tables) ~45 Mo. Chaque clé d'un index de champ
+    porte l'id complet du document.
+  - [ ] Réduire la place : sans index `dossierId` dans une base par dossier ; égalité de date traduite en
+    intervalle sur l'instant (sans les deux index « jour ») ; puis, à mesurer, compression des blocs
+    avant chiffrement (format) ou listes de positions à la place des ids dans les clés.
   - [x] Lecture d'une plage d'index bornée à sa fin (dichotomie) : une plage étroite décodait jusqu'à
     100 000 clés par segment. Requêtes par un index, à 100 000 éléments : libellé 91 → 6 ms,
     `from.label` 107 → 6 ms, `ville` 18 → 5 ms, `naissance <` 90 → 13 ms, `in_group` 24 → 3 ms. Clés du
