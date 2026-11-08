@@ -350,7 +350,9 @@ L'onglet des données importées et la promotion restent en place en attendant, 
   - [x] Le panneau ne demande au moteur que ce que ses index servent (`indexOnly`) : le reste (champ
     sans index, `NEAR`, `ENDS` d'un caractère…) est répondu par ZN en mémoire, au cas par cas.
   - [x] `LIKE` par le vocabulaire (index de mots, format 6) : 1 350 → 128 ms (ZN en mémoire : 271 ms).
-  - [ ] `NEAR` par l'index de points (377 à 564 ms par relecture, ~80 ms en mémoire).
+  - [x] `NEAR` par l'index géographique (format 7), exact : 377 → 34 ms (ZN en mémoire ~110 ms).
+  - [x] `WITHIN` : condition sur l'id exacte sans relire les documents : 161 → 57 ms à 1 saut, 258 →
+    123 ms à 2 sauts.
   - [x] Lecture d'une plage d'index bornée à sa fin (dichotomie) : une plage étroite décodait jusqu'à
     100 000 clés par segment. Requêtes par un index, à 100 000 éléments : libellé 91 → 6 ms,
     `from.label` 107 → 6 ms, `ville` 18 → 5 ms, `naissance <` 90 → 13 ms, `in_group` 24 → 3 ms. Clés du
