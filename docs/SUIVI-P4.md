@@ -430,6 +430,15 @@ les vues pilotées par requête servent les trois.
     membres seuls (le code mort des fantômes de la chronologie sera retiré) ; relais : le tampon gardé
     pour tous les retardataires (curseur de reprise), puis le découpage de l'envoi initial.
   - [x] Moteur : intervalles sur expression (repli, conversions, un par objet d'une liste), format 8.
+  - [x] ZN : ordre canonique (création, id) dans le store, tri au chargement et vérification en une
+    passe à chaque synchronisation (copie, `utils/canonicalOrder.ts`).
+  - [x] ZN : `link.date` dans la chronologie (un instant ; la période l'emporte quand les deux existent) ;
+    en onglet, membres seuls (code des fantômes retiré de la chronologie, la carte les lit encore,
+    toujours vides) ; extrémités et commentaires lus par table au lieu d'une passe par lien.
+  - [x] ZN : index d'intervalles déclarés (`INTERVAL_INDEXES`) : événements (`each`), période des
+    éléments et des liens à défaut leur date. Une période sans fin y est un instant : la chronologie
+    la dessine jusqu'à maintenant, donc elle élargira sa fenêtre et revérifiera. Les dates de création
+    passent par l'index de champ `createdAt`. Coût d'écriture et place : non mesurés.
   - Relevé en passant : la chronologie ignore `link.date` (seul `dateRange` d'un lien y figure) ; ses
     fantômes d'onglet (`tabStore.ghostIds`) ne sont jamais remplis : en onglet, elle ne montre que les
     membres, quand le canevas montre aussi les fantômes.

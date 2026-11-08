@@ -7,7 +7,7 @@ l'application.
 
 > Statut : **0.0.0, en développement, non diffusé.** Le moteur est écrit et testé (Node, Chromium,
 > Firefox) ; son intégration dans ZeroNeurone, son premier consommateur,
-> est en cours. Le format de stockage est versionné (format 7) et migrable.
+> est en cours. Le format de stockage est versionné (format 8) et migrable.
 
 ## Ce qu'il fait
 
