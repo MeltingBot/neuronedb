@@ -49,16 +49,19 @@ Conception :
   dépôts avec le dossier en premier argument ; plugins : anciennes signatures appliquées au dossier
   ouvert. Fait pour les éléments et les liens (ZN `c9623f1`, e2e Dexie 117/117, NeuroneDB 115 + 1 délai
   dépassé sous charge, 3/3 seul) ; les autres tables suivent la même forme.
-- [ ] Une base par dossier, ouverte quand le dossier sert, fermée ensuite ; deux noms en alternance pour
-  le rechiffrement.
+- [x] Une base par dossier, ouverte quand le dossier sert, fermée ensuite ; deux noms en alternance pour
+  le rechiffrement (ZN `7b3619b`).
   - [x] (a) Gestionnaire des bases (`neuronedbPool`), testé sous Node : contrat, ids identiques dans deux
     dossiers, comptage des utilisateurs, 50 ouvertures de suite, rechiffrement, purge (ZN `cd31d26`).
-  - [ ] (b) Branché dans ZN : marqueur sur la fiche du dossier, bascules dossier par dossier, attente de
-    la clé quand la session est verrouillée.
-  - [ ] (c) Dossier ouvert : base maintenue ouverte ; comptes de l'accueil sur la fiche du dossier.
-  - [ ] (d) e2e : deux onglets sur deux dossiers, le même dossier deux fois (refus clair), Chromium et
-    Firefox.
-- [ ] Le même dossier dans un second onglet : refus clair (`BUSY`), mode collaboratif de ZN.
+  - [x] (b) Branché dans ZN : marqueur dans une table à part, `storageBases` (schéma Dexie v16, **à
+    coordonner avec la numérotation du ZN de production**), bascules dossier par dossier, attente de la clé
+    quand la session est verrouillée (ZN `7b3619b`).
+  - [x] (c) Dossier ouvert : base maintenue ouverte ; comptes de l'accueil gardés à la fermeture de la
+    base, effacés dès qu'elle rouvre (ZN `7b3619b`).
+  - [x] (d) e2e : deux onglets sur deux dossiers, le même dossier deux fois (refus clair), bascules et
+    chiffrement, sous Chromium et Firefox (ZN `7b3619b`).
+- [x] Le même dossier dans un second onglet : refus clair à l'ouverture (`BUSY`, message de NeuroneDB).
+- [ ] Un message propre à ZN pour ce refus, et le passage en mode collaboratif.
 
 Tables d'un dossier, vers sa base NeuroneDB (nombre de fichiers de ZN qui y accèdent directement) :
 - [ ] `elements`, `links` : derrière l'interface ; à passer dans la base du dossier.
@@ -81,18 +84,21 @@ Données communes, et tables qui restent dans Dexie :
   savedQueries part dans la base du dossier ; les 3 autres demandent une migration de la base commune.
 
 Opérations :
-- [ ] Suppression d'un dossier : suppression de sa base (effacement réel, immédiat).
+- [x] Suppression d'un dossier : suppression de sa base (effacement réel, immédiat) ; un dossier pas
+  encore passé dans NeuroneDB est effacé de Dexie (ZN `7b3619b`).
 - [ ] Écritures sur plusieurs tables d'un dossier atomiques (`writeMany`) : import, restauration.
-- [ ] Dossier fermé (import, export depuis l'accueil, sauvegarde de tous les dossiers) : sa base ouverte
-  le temps de l'opération.
-- [ ] Contrôle de purge étendu.
-- [ ] Bascules Dexie ↔ NeuroneDB et rechiffrement, dossier par dossier.
+- [ ] Dossier fermé (import, export depuis l'accueil, sauvegarde de tous les dossiers) : chaque opération
+  ouvre et ferme la base (correct, testé) ; reste à garder la base ouverte le temps d'un import entier
+  (`storage().using`).
+- [x] Contrôle de purge étendu : les tables du dossier comptées par l'interface, quel que soit le moteur.
+- [x] Bascules Dexie ↔ NeuroneDB et rechiffrement, dossier par dossier (ZN `7b3619b`).
 - [ ] **API des plugins** : les dépôts gardent leurs anciennes signatures pour les plugins (API et
   mode workspace), appliquées au dossier ouvert. Reste `api.db`, qui donne la base Dexie brute. Décision à prendre (compatibilité ou API
   neutre). Vérifier si les écritures d'un plugin par les repositories contournent le Y.Doc.
 - [ ] Passage d'une installation existante (Dexie → NeuroneDB) à l'ouverture de ZN v3, retour arrière
   possible.
-- [ ] Suite e2e entièrement verte sous Dexie et sous NeuroneDB ; test de deux onglets sur deux dossiers.
+- [x] Suite e2e verte sous Dexie et sous NeuroneDB, sauf `canvas-link-multiplicity` (intermittent, aussi
+  sous Dexie) ; test de deux onglets sur deux dossiers (ZN `7b3619b`).
 - [ ] Mesures dans le navigateur : ouverture d'un dossier, accueil, suppression.
 
 ## Palier 2 : gros volumes
