@@ -113,7 +113,9 @@ describe('subscribe', () => {
       ]);
       if (round % 3 === 2) {
         await db.refresh();
-        for (const [k, q] of queries.entries()) expect(last.get(k), `${q.op} au tour ${round}`).toEqual(await direct(q));
+        // inBox ne garantit aucun ordre (une vue mise à jour sans être rejouée garde le sien) : comparaison par id.
+        const norm = (q: LiveQuery, r: unknown) => (q.op === 'inBox' ? { ...(r as object), docs: [...(r as { docs: { id: string }[] }).docs].sort((x, y) => (x.id < y.id ? -1 : 1)) } : r);
+        for (const [k, q] of queries.entries()) expect(norm(q, last.get(k)), `${q.op} au tour ${round}`).toEqual(norm(q, await direct(q)));
       }
     }
     db.close();
@@ -147,8 +149,11 @@ describe('subscribe', () => {
         }
       }
     }
-    // Une vue au plus est quittée et une rejointe par déplacement (souvent la même) : au lieu de 18 par déplacement.
-    expect(db.reevaluations - before).toBeLessThanOrEqual(2 * moves);
+    // Les vues inBox ne sont jamais rejouées : mises à jour à partir de leur dernier résultat (une ou deux par
+    // déplacement) ; la recherche et le find, sans rapport, ne sont pas touchés.
+    expect(db.reevaluations - before).toBe(0);
+    expect(db.patches).toBeGreaterThan(0);
+    expect(db.patches).toBeLessThanOrEqual(2 * moves);
     db.close();
   });
 

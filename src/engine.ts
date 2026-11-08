@@ -123,6 +123,24 @@ export type LiveQuery =
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
   | { op: 'path'; collection: string; from: string; to: string; maxDepth?: number; window?: TimeWindow };
 
+/** Changements d'une collection depuis la dernière réévaluation des abonnements. */
+interface Change {
+  /** État final de chaque id touché : sa dernière version, ou null (supprimé). */
+  final: Map<string, Doc | null>;
+  /** Tout peut avoir changé (chargement en masse). */
+  all: boolean;
+}
+
+/** Un abonnement : requête, dernier résultat envoyé, son empreinte et ses ids, rappel. */
+interface Sub {
+  q: LiveQuery;
+  result: unknown;
+  last: string;
+  ids: Set<string> | null;
+  next: string | null;
+  cb: (u: LiveUpdate) => void;
+}
+
 /** Ce que reçoit un abonné : le nouveau résultat, ou l'erreur de sa réévaluation. */
 export type LiveUpdate = { result: unknown } | { error: unknown };
 
@@ -372,14 +390,15 @@ export class Engine {
   private stampValue = 0;
   private loading = new Set<string>();
   private closed = false;
-  /** Abonnements : requête, empreinte du dernier résultat envoyé et ses ids (null : inconnus), rappel. */
-  private readonly subs = new Map<number, { q: LiveQuery; last: string; ids: Set<string> | null; next: string | null; cb: (u: LiveUpdate) => void }>();
+  /** Abonnements : requête, dernier résultat envoyé (et son empreinte, ses ids : null si inconnus), rappel. */
+  private readonly subs = new Map<number, Sub>();
   private nextSub = 1;
   /**
-   * Changements depuis la dernière réévaluation des abonnements, par collection : ids touchés, nouvelles
-   * versions écrites ; `all` : tout peut avoir changé (chargement en masse).
+   * Changements depuis la dernière réévaluation des abonnements, par collection : état final de chaque
+   * id touché (sa dernière version, ou null s'il est supprimé) ; `all` : tout peut avoir changé
+   * (chargement en masse).
    */
-  private readonly dirty = new Map<string, { ids: Set<string>; docs: Doc[]; all: boolean }>();
+  private readonly dirty = new Map<string, Change>();
   /** Fichiers des segments d'un chargement en masse écrits mais pas encore publiés : épargnés par la purge. */
   private readonly unpublished = new Set<string>();
 
@@ -754,7 +773,10 @@ export class Engine {
       this.mirrorMasks(p.c, p.masks);
       for (const id of p.drops) p.c.dropDoc(id);
       for (const d of p.docs) p.c.putDoc(d);
-      if (p.drops.length > 0 || p.docs.length > 0 || p.masks.length > 0) this.touch(p.name, [...p.drops, ...p.masks.map((m) => m.id), ...p.docs.map((d) => d.id)], p.docs);
+      if (p.drops.length > 0 || p.docs.length > 0 || p.masks.length > 0) {
+        // État final : supprimé, sauf s'il est réécrit dans le lot (sa nouvelle version).
+        this.touch(p.name, [...[...p.drops, ...p.masks.map((m) => m.id)].map((id) => [id, null] as const), ...p.docs.map((d) => [d.id, d] as const)]);
+      }
     }
     try {
       await this.flushIfFull();
@@ -1721,7 +1743,7 @@ export class Engine {
     this.check();
     const result = await this.run(q);
     const id = this.nextSub++;
-    this.subs.set(id, { q, last: JSON.stringify(result), ...Engine.resultIds(result), cb });
+    this.subs.set(id, { q, result, last: JSON.stringify(result), ...Engine.resultIds(result), cb });
     return { id, result };
   }
 
@@ -1734,16 +1756,13 @@ export class Engine {
     return this.subs.size;
   }
 
-  /** Note un changement (`ids` absent : tout peut avoir changé) pour la prochaine réévaluation. */
-  private touch(collection: string, ids?: readonly string[], docs: readonly Doc[] = []): void {
+  /** Note des changements (état final par id ; absent : tout peut avoir changé) pour la prochaine réévaluation. */
+  private touch(collection: string, changes?: readonly (readonly [string, Doc | null])[]): void {
     if (this.subs.size === 0) return;
     let ch = this.dirty.get(collection);
-    if (ch === undefined) this.dirty.set(collection, (ch = { ids: new Set(), docs: [], all: false }));
-    if (ids === undefined) ch.all = true;
-    else {
-      for (const id of ids) ch.ids.add(id);
-      ch.docs.push(...docs);
-    }
+    if (ch === undefined) this.dirty.set(collection, (ch = { final: new Map(), all: false }));
+    if (changes === undefined) ch.all = true;
+    else for (const [id, d] of changes) ch.final.set(id, d); // le dernier lot l'emporte
   }
 
   /** Ids d'un résultat de liste (`docs`), et sa page suivante ; null : résultat sans liste. */
@@ -1758,20 +1777,20 @@ export class Engine {
    * touché (il peut en sortir), ou une nouvelle version satisfait la requête (elle peut y entrer).
    * Conservateur : un vrai de trop ne coûte qu'une réévaluation, les résultats étant comparés.
    */
-  private mayAffect(s: { q: LiveQuery; ids: Set<string> | null; next: string | null }, ch: { ids: Set<string>; docs: Doc[]; all: boolean }): boolean {
+  private mayAffect(s: { q: LiveQuery; ids: Set<string> | null; next: string | null }, ch: Change): boolean {
     const q = s.q;
     if (ch.all) return true;
     switch (q.op) {
       case 'get':
-        return ch.ids.has(q.id);
+        return ch.final.has(q.id);
       case 'getMany':
-        return q.ids.some((id) => ch.ids.has(id));
+        return q.ids.some((id) => ch.final.has(id));
       case 'neighbors':
       case 'path':
         return true;
     }
     if (s.ids === null) return true;
-    for (const id of ch.ids) if (s.ids.has(id)) return true;
+    for (const id of ch.final.keys()) if (s.ids.has(id)) return true;
     const c = this.colls.get(q.collection);
     if (c === undefined) return true;
     let enters: ((d: Doc) => boolean) | null = null;
@@ -1790,13 +1809,9 @@ export class Engine {
         break;
       }
       case 'inBox': {
-        const spec = c.meta.indexes.find((x) => x.kind === 'point' && x.name === q.name);
-        if (spec === undefined || spec.kind !== 'point') return true;
-        const r = q.rect;
-        enters = (d) => {
-          const p = pointOf(d, spec);
-          return p !== null && p.x >= r.minX && p.x <= r.maxX && p.y >= r.minY && p.y <= r.maxY;
-        };
+        const inside = this.insideBox(q);
+        if (inside === null) return true;
+        enters = inside;
         break;
       }
       case 'inWindow': {
@@ -1823,11 +1838,43 @@ export class Engine {
         break;
       }
     }
-    return enters === null || ch.docs.some(enters);
+    if (enters === null) return true;
+    for (const d of ch.final.values()) if (d !== null && enters(d)) return true;
+    return false;
   }
 
-  /** Nombre de réévaluations d'abonnements faites (mesure du coût des abonnements). */
+  /** Prédicat « le point du document est dans le rectangle » d'une requête inBox (null : index inconnu). */
+  private insideBox(q: Extract<LiveQuery, { op: 'inBox' }>): ((d: Doc) => boolean) | null {
+    const spec = this.colls.get(q.collection)?.meta.indexes.find((x) => x.kind === 'point' && x.name === q.name);
+    if (spec === undefined || spec.kind !== 'point') return null;
+    const r = q.rect;
+    return (d) => {
+      const p = pointOf(d, spec);
+      return p !== null && p.x >= r.minX && p.x <= r.maxX && p.y >= r.minY && p.y <= r.maxY;
+    };
+  }
+
+  /**
+   * Nouveau résultat d'une vue inBox non tronquée, sans la rejouer : l'ancien, moins les ids touchés,
+   * plus leurs nouvelles versions dans le rectangle (inBox ne garantit aucun ordre). Null quand il faut
+   * la rejouer : résultat tronqué, limite dépassée, index inconnu, tout a pu changer.
+   */
+  private patchBox(s: Sub, ch: Change): { docs: Doc[]; truncated: boolean } | null {
+    if (s.q.op !== 'inBox' || ch.all) return null;
+    const last = s.result as { docs?: Doc[]; truncated?: boolean } | null;
+    if (last === null || typeof last !== 'object' || !Array.isArray(last.docs) || last.truncated !== false) return null;
+    const inside = this.insideBox(s.q);
+    if (inside === null) return null;
+    const docs = last.docs.filter((d) => !ch.final.has(d.id));
+    for (const d of ch.final.values()) if (d !== null && inside(d)) docs.push(structuredClone(d));
+    const limit = s.q.limit ?? 1000;
+    return docs.length > limit ? null : { docs, truncated: false };
+  }
+
+  /** Nombre de réévaluations d'abonnements faites (rejeux complets ; mesure du coût des abonnements). */
   reevaluations = 0;
+  /** Nombre de vues inBox mises à jour sans être rejouées. */
+  patches = 0;
 
   /** Vrai si des écritures attendent la réévaluation des abonnements. */
   get stale(): boolean {
@@ -1835,7 +1882,7 @@ export class Engine {
   }
 
   /** Ce qui reste à réévaluer (tests). */
-  private takeDirty(): Map<string, { ids: Set<string>; docs: Doc[]; all: boolean }> {
+  private takeDirty(): Map<string, Change> {
     const d = new Map(this.dirty);
     this.dirty.clear();
     return d;
@@ -1855,15 +1902,21 @@ export class Engine {
       let update: LiveUpdate | null;
       try {
         if (!this.mayAffect(s, ch)) continue;
-        this.reevaluations++;
-        const result = await this.run(s.q);
+        let result: unknown = this.patchBox(s, ch);
+        if (result !== null) this.patches++;
+        else {
+          this.reevaluations++;
+          result = await this.run(s.q);
+        }
         const fp = JSON.stringify(result);
         update = fp === s.last ? null : { result };
         s.last = fp;
+        s.result = result;
         Object.assign(s, Engine.resultIds(result));
       } catch (error) {
         update = { error };
         s.last = '';
+        s.result = null; // pas de mise à jour à partir d'un résultat périmé : la prochaine fois, rejouée
       }
       if (update !== null) s.cb(update);
     }
