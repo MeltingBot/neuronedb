@@ -57,6 +57,14 @@ export const MIGRATIONS: readonly Migration[] = [
     describe: 'index de mots : sorte d’index nouvelle, rien à convertir',
     run: async (body) => body,
   },
+  {
+    // Le format 7 ajoute l'index géographique (`kind: 'geo'`, un index de points à plusieurs points par
+    // document, `multi`) qu'un moteur du format 6 prendrait pour un autre index. Une base au format 6
+    // n'en a aucun.
+    from: 6,
+    describe: 'index géographique : sorte d’index nouvelle, rien à convertir',
+    run: async (body) => body,
+  },
 ];
 
 /** Étapes de `found` à `current`, ou null s'il en manque une. */

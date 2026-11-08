@@ -8,7 +8,7 @@
 import type { Doc } from '../engine';
 import { NeuroneDBError } from '../errors';
 import { encodeValue, foldScalar, foldText, keysOf, numberAt, parsePath, valuesAt, type Fold, type Scalar } from './fields';
-import { compileValue, extract, extractKeyed, type Cast, type CompiledValue, type ValuePick } from '../planner/values';
+import { compileValue, extract, extractKeyed, pointsOf, type Cast, type CompiledValue, type ValuePick } from '../planner/values';
 import { tokenize } from './fulltext/tokenize';
 import { gramsOf } from './ngrams';
 
@@ -31,7 +31,9 @@ export type IndexSpec =
   /** Morceaux de mots (trigrammes) des valeurs texte d'un chemin ou d'une expression (sans `keyed`). */
   | { kind: 'ngram'; path: string; fold: Fold; expr?: IndexExpr }
   /** Mots (sans accents ni majuscules, découpés comme le texte approché) des valeurs texte d'un chemin ou d'une expression. */
-  | { kind: 'words'; path: string; expr?: IndexExpr };
+  | { kind: 'words'; path: string; expr?: IndexExpr }
+  /** Points { lat, lng } d'un chemin ou d'une expression (repli, choix), tous : ceux que lit `near`. */
+  | { kind: 'geo'; path: string; expr?: IndexExpr };
 
 /** JSON aux clés triées : la même expression écrite autrement garde la même forme. */
 export function canonical(v: unknown): string {
@@ -43,7 +45,7 @@ export function canonical(v: unknown): string {
 }
 
 export function specKey(s: IndexSpec): string {
-  if (s.kind === 'ngram' || s.kind === 'words') return s.expr === undefined ? `${s.kind}:${s.path}` : `${s.kind}:${s.path}#${canonical(s.expr)}`;
+  if (s.kind === 'ngram' || s.kind === 'words' || s.kind === 'geo') return s.expr === undefined ? `${s.kind}:${s.path}` : `${s.kind}:${s.path}#${canonical(s.expr)}`;
   if (s.kind !== 'field') return `${s.kind}:${s.name}`;
   return s.expr === undefined ? `field:${s.path}` : `field:${s.path}#${canonical(s.expr)}`;
 }
@@ -58,10 +60,10 @@ export function keyedValue(key: string, v: Scalar, fold: Fold): string {
 
 const compiledExprs = new WeakMap<object, CompiledValue>();
 
-function compiledOf(spec: Extract<IndexSpec, { kind: 'field' | 'ngram' | 'words' }>): CompiledValue {
+function compiledOf(spec: Extract<IndexSpec, { kind: 'field' | 'ngram' | 'words' | 'geo' }>): CompiledValue {
   let c = compiledExprs.get(spec);
   if (c === undefined) {
-    const e = spec.expr!;
+    const e = spec.expr ?? {};
     compiledExprs.set(spec, (c = compileValue({ path: spec.path, ...(e.fallback ? { fallback: e.fallback } : {}), ...(e.pick ? { pick: e.pick } : {}), ...(e.cast ? { cast: e.cast } : {}) })));
   }
   return c;
@@ -91,6 +93,11 @@ export function wordsOfDoc(doc: Doc, spec: Extract<IndexSpec, { kind: 'words' }>
   const out = new Set<string>();
   for (const v of values) if (typeof v === 'string') for (const w of foldText(v).split(/[^\p{L}\p{N}]+/u)) if (w !== '') out.add(w);
   return out;
+}
+
+/** Points d'un document pour un index géographique : ceux que lit `near` sur la même expression. */
+export function geoPointsOf(doc: Doc, spec: Extract<IndexSpec, { kind: 'geo' }>): { lat: number; lng: number }[] {
+  return pointsOf(doc, compiledOf(spec));
 }
 
 /** Clés d'un document dans un index de champ (sans doublon). */
@@ -170,7 +177,7 @@ export class IndexBuilder {
   private readonly texts: string[][] = [];
 
   constructor(readonly spec: IndexSpec) {
-    if (spec.kind === 'field' || spec.kind === 'ngram' || spec.kind === 'words') (this.a = parsePath(spec.path)), (this.b = null);
+    if (spec.kind === 'field' || spec.kind === 'ngram' || spec.kind === 'words' || spec.kind === 'geo') (this.a = parsePath(spec.path)), (this.b = null);
     else if (spec.kind === 'interval') (this.a = parsePath(spec.start)), (this.b = spec.end === undefined ? null : parsePath(spec.end));
     else if (spec.kind === 'point') (this.a = parsePath(spec.x)), (this.b = parsePath(spec.y));
     else {
@@ -189,6 +196,13 @@ export class IndexBuilder {
         const rows = this.grams.get(g);
         if (rows === undefined) this.grams.set(g, [row]);
         else rows.push(row);
+      }
+    } else if (s.kind === 'geo') {
+      // Tous les points du document : x la longitude, y la latitude
+      for (const p of geoPointsOf(doc, s)) {
+        this.xs.push(p.lng);
+        this.ys.push(p.lat);
+        this.rows.push(row);
       }
     } else if (s.kind === 'interval') {
       const start = numberAt(doc, this.a);

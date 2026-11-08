@@ -82,6 +82,7 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   | `ensureIndex(c, chemin, { fold?, pick: { take, fold? }, cast?, keyed: champ })` | index **par clé** d'une liste d'objets (`[{ key, value }]`) : chaque valeur rangée sous la clé de son objet ; sert `query` avec `pick: { field: champ, equals: K, … }` (égalité, `in` ; bornes sur les nombres) |
   | `ensureNgramIndex(c, chemin, { fold?, fallback?, pick?, cast? })` | `query` sur la même expression : `contains` (au moins 3 caractères), `starts` et `ends` (au moins 2), `regex` (sans le drapeau `i` : par les littéraux que le motif impose), `fuzzy` (index `fold: true` seulement : au moins les trigrammes que les fautes admises laissent) ; candidats revérifiés |
   | `ensureWordIndex(c, chemin, { fallback?, pick?, cast? })` | avec un index de morceaux de mots `fold: true` de la même expression, `fuzzy` par le vocabulaire (mots sans accents ni majuscules, gardés en mémoire par segment) : chaque mot de la requête comparé aux mots du vocabulaire (début, fautes admises), plus les valeurs qui contiennent la requête entière |
+  | `ensureGeoIndex(c, chemin, { fallback?, pick? })` | `near` sur la même expression, exactement (sans relire les documents) : tous les points `{ lat, lng }` de chaque document (un point, une liste, les objets choisis) ; blocs que le cercle peut toucher (pôles, antiméridien), puis la distance de `near` |
   | `ensurePointIndex(c, nom, { x, y })` | `inBox` (canevas, carte en coordonnées brutes) |
   | `ensureIntervalIndex(c, nom, { start, end? })` | `inWindow` (chevauchement) |
   | `ensureTextIndex(c, nom, [chemins])` | `search` |
@@ -89,8 +90,8 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   Déclarer un index sur des données existantes le construit pour tout ce qui est déjà écrit.
   Un index et sa version repliée (`fold`) ne coexistent pas sur la même expression : on choisit à la
   déclaration (un index replié sert aussi les comparaisons exactes, en revérifiant les candidats). Pour
-  changer le pliage : `dropIndex(c, chemin, { fallback?, pick?, cast?, keyed?, kind? })` (`kind: 'ngram'`
-  ou `'words'` pour un index de morceaux de mots ou de mots ; déclaration et fichiers retirés ; faux s'il n'existait pas), puis
+  changer le pliage : `dropIndex(c, chemin, { fallback?, pick?, cast?, keyed?, kind? })` (`kind: 'ngram'`,
+  `'words'` ou `'geo'` pour un index de morceaux de mots, de mots ou géographique ; déclaration et fichiers retirés ; faux s'il n'existait pas), puis
   la déclaration à nouveau.
 
 ## 6. Écrire
@@ -218,8 +219,8 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
 - `NeuroneDB.copy(nom, copie)` : copie brute d'une base **fermée**, quel que soit son format ; la copie
   s'ouvre avec la même clé. Elle prend autant de place que la base (espace vérifié avant, sinon
   `QUOTA`) ; une copie qui échoue ne laisse rien.
-- Format courant : **6**. Le format 4 a ajouté les index sur expression, par clé et le pliage `'case'`,
-  le format 5 l'index de morceaux de mots, le format 6 l'index de mots. Les étapes depuis le format 3 ne
+- Format courant : **7**. Le format 4 a ajouté les index sur expression, par clé et le pliage `'case'`,
+  le format 5 l'index de morceaux de mots, le format 6 l'index de mots, le format 7 l'index géographique. Les étapes depuis le format 3 ne
   convertissent rien (une base
   plus ancienne n'a aucun de ces index) : seule la version change, et un moteur plus ancien refuse
   ensuite la base.

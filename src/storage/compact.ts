@@ -391,7 +391,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   );
   // Index de points et de morceaux de mots : reconstruits sur les documents fusionnés (leurs valeurs ne
   // sont pas des champs d'arête), en mémoire comme à l'écriture d'un segment.
-  const points = opts.indexes.filter((x) => x.kind === 'point' || x.kind === 'ngram' || x.kind === 'words').map((x) => new IndexBuilder(x));
+  const points = opts.indexes.filter((x) => x.kind === 'point' || x.kind === 'ngram' || x.kind === 'words' || x.kind === 'geo').map((x) => new IndexBuilder(x));
   let docs = 0;
   for (;;) {
     await fillAll(cur);
@@ -449,10 +449,12 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   const indexes: Record<string, SegmentIndexFiles> = {};
   for (const b of points) {
     indexes[specKey(b.spec)] =
-      b.spec.kind === 'ngram' || b.spec.kind === 'words' ? await writeNgramIndex(ws.dir, ws.ring, ws.blockBytes, b.grams) : await writePointIndex(ws.dir, ws.ring, ws.blockBytes, b.xs, b.ys, b.rows);
+      b.spec.kind === 'ngram' || b.spec.kind === 'words'
+        ? await writeNgramIndex(ws.dir, ws.ring, ws.blockBytes, b.grams)
+        : await writePointIndex(ws.dir, ws.ring, ws.blockBytes, b.xs, b.ys, b.rows, b.spec.kind === 'geo');
   }
   for (const spec of opts.indexes) {
-    if (spec.kind === 'point' || spec.kind === 'ngram' || spec.kind === 'words') continue;
+    if (spec.kind === 'point' || spec.kind === 'ngram' || spec.kind === 'words' || spec.kind === 'geo') continue;
     const key = specKey(spec);
     const out = await StringStream.open(ws);
     let maxSpan = 0;

@@ -391,6 +391,14 @@ export class NeuroneDB {
   }
 
   /**
+   * Index géographique des points { lat, lng } d'un chemin ou d'une expression (repli, choix) : tous les
+   * points de chaque document ; sert `query` pour `near` sur la même expression, exactement.
+   */
+  ensureGeoIndex(collection: string, path: string, expr: { fallback?: string[]; pick?: IndexExpr['pick'] } = {}): Promise<void> {
+    return this.call({ op: 'ensureGeoIndex', collection, path, ...(Object.keys(expr).length > 0 ? { expr } : {}) });
+  }
+
+  /**
    * Index de mots (sans accents ni majuscules) des valeurs texte d'un chemin ou d'une expression : avec un
    * index de morceaux de mots `fold: true` de la même expression, sert `query` pour `fuzzy`.
    */
@@ -402,7 +410,7 @@ export class NeuroneDB {
    * Retire l'index de champ de ce chemin et de cette expression (quel que soit son pliage) et ses
    * fichiers ; faux s'il n'existait pas. Pour changer le pliage d'un index : le retirer, le redéclarer.
    */
-  dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' } = {}): Promise<boolean> {
+  dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' } = {}): Promise<boolean> {
     const { kind, ...expr } = opts;
     return this.call({ op: 'dropIndex', collection, path, ...(kind ? { kind } : {}), ...(Object.keys(expr).length > 0 ? { expr } : {}) });
   }

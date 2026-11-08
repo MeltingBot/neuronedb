@@ -375,7 +375,7 @@ Limites assumées du moteur à la fin de la P1, relevées par une revue critique
 
 | Limite | État | Traitée en |
 |---|---|---|
-| Migration de format : mécanisme en place (décision 14) ; format 4 (index sur expression, par clé, pliage `'case'`), format 5 (index de morceaux de mots), format 6 (index de mots), étapes sans conversion ; formats 1 et 2 (prototypes) refusés | accord explicite de l'hôte, copie brute avant migration | à chaque changement de format : une étape, une base figée |
+| Migration de format : mécanisme en place (décision 14) ; format 4 (index sur expression, par clé, pliage `'case'`), format 5 (index de morceaux de mots), format 6 (index de mots), format 7 (index géographique), étapes sans conversion ; formats 1 et 2 (prototypes) refusés | accord explicite de l'hôte, copie brute avant migration | à chaque changement de format : une étape, une base figée |
 | `find` : une condition sur un seul champ, sur un index déclaré (sinon `INVALID`, décision 9) ; aucun index automatique, aucune jointure | les autres conditions se filtrent chez l'hôte | P2 (planificateur, intersections) |
 | `ensureIndex` sur une collection déjà remplie : l'index de chaque segment est construit en mémoire, et le Worker ne répond à rien d'autre pendant ce temps | ZN déclare ses index sur des collections vides | P2 (suites triées puis fusion, mémoire bornée comme la compaction) |
 | `count` parcourt les clés comptées : 145 ms pour 900 000 documents, 16 ms pour 100 000 (Node, base en mémoire, avec clé, cache 64 Mio ; 350 à 400 ms avant le comptage direct, sans tri) ; non mesuré dans le navigateur | l'hôte garde ses comptes entre deux écritures (ZN le fait) | P2, si besoin (comptes par valeur tenus au vidage) |

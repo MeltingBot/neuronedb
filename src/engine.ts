@@ -24,8 +24,9 @@ import { PointIndex, writePointIndex, type Rect } from './storage/points';
 import { NgramIndex, writeNgramIndex } from './storage/ngrams';
 import { fuzzyGroups, gramsNeeded, regexGrams, type GramGroup } from './indexes/ngrams';
 import { mergeSegments } from './storage/compact';
-import { allowedTypos, boundedDistance, compileQuery, matches as matchesQuery, words, type Compiled, type CompiledLeaf, type QueryExpr } from './planner/query';
-import { compileValue } from './planner/values';
+import { allowedTypos, boundedDistance, compileQuery, haversineKm, matches as matchesQuery, words, type Compiled, type CompiledLeaf, type QueryExpr } from './planner/query';
+import { compileValue, type ValuePick } from './planner/values';
+import { nearCover } from './indexes/spatial/geo';
 import { BloomFilter } from './storage/bloom';
 import { Dictionary } from './storage/dictionary';
 import { DEFAULT_EDGE_FIELDS, MAX_DATE, UNDATED, unpackAdjacent, type PackedAdjacent } from './shared';
@@ -1623,8 +1624,8 @@ export class Engine {
     const out: Record<string, SegmentIndexFiles> = {};
     for (const b of builders) {
       const key = specKey(b.spec);
-      if (b.spec.kind === 'point') {
-        out[key] = await writePointIndex(this.dir, this.manifest.ring, this.body.blockBytes, b.xs, b.ys, b.rows.map(positionOf));
+      if (b.spec.kind === 'point' || b.spec.kind === 'geo') {
+        out[key] = await writePointIndex(this.dir, this.manifest.ring, this.body.blockBytes, b.xs, b.ys, b.rows.map(positionOf), b.spec.kind === 'geo');
       } else if (b.spec.kind === 'ngram' || b.spec.kind === 'words') {
         const lists = new Map<string, number[]>();
         for (const [g, rows] of b.grams) lists.set(g, rows.map(positionOf));
@@ -1743,15 +1744,34 @@ export class Engine {
   }
 
   /**
+   * Index géographique des points { lat, lng } d'un chemin ou d'une expression (repli, choix ; pas de
+   * conversion) : tous les points de chaque document (un point, une liste, les objets choisis), ceux que
+   * lit `near`. Sert `query` pour `near` sur la même expression, exactement (la distance est jugée sur
+   * les coordonnées de l'index, sans relire les documents).
+   */
+  async ensureGeoIndex(collection: string, path: string, opts: { fallback?: string[]; pick?: ValuePick } = {}): Promise<void> {
+    parsePath(path);
+    const c = this.existing(collection);
+    const o = opts as IndexExpr & { fold?: unknown };
+    if (o.keyed !== undefined || o.cast !== undefined || o.fold !== undefined) throw new NeuroneDBError('INVALID', 'ensureGeoIndex : ni keyed, ni cast, ni fold');
+    const fallback = opts.fallback !== undefined && opts.fallback.length > 0 ? opts.fallback : undefined;
+    const edgeFields = c.edges === null ? [] : [c.edges.from, c.edges.to, ...(c.edges.at !== undefined ? [c.edges.at] : [])];
+    if ([path, ...(fallback ?? [])].some((p) => edgeFields.includes(p))) throw new NeuroneDBError('INVALID', "ensureGeoIndex : pas sur un champ d'arête");
+    const expr: IndexExpr | undefined = fallback === undefined && opts.pick === undefined ? undefined : { ...(fallback ? { fallback } : {}), ...(opts.pick ? { pick: opts.pick } : {}) };
+    if (expr !== undefined) compileValue({ path, ...expr });
+    await this.declareIndex(collection, { kind: 'geo', path, ...(expr ? { expr } : {}) });
+  }
+
+  /**
    * Retire l'index de champ (ou de morceaux de mots, `kind: 'ngram'`) de ce chemin et de cette
    * expression, quel que soit son pliage : sa déclaration, puis ses fichiers. Sans effet s'il n'existe
    * pas. Pour changer le pliage d'un index : le retirer, puis le déclarer à nouveau.
    */
-  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' } = {}): Promise<boolean> {
+  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' } = {}): Promise<boolean> {
     const c = this.existing(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     const { fallback, pick, cast, keyed } = opts;
-    if (opts.kind !== undefined && opts.kind !== 'field' && opts.kind !== 'ngram' && opts.kind !== 'words') throw new NeuroneDBError('INVALID', "dropIndex : kind 'field', 'ngram' ou 'words'");
+    if (opts.kind !== undefined && !['field', 'ngram', 'words', 'geo'].includes(opts.kind)) throw new NeuroneDBError('INVALID', "dropIndex : kind 'field', 'ngram', 'words' ou 'geo'");
     const probe = {
       kind: opts.kind ?? 'field',
       path,
@@ -2113,6 +2133,7 @@ export class Engine {
       return { ids: await this.existingIds(c, [...new Set(values.filter((v): v is string => typeof v === 'string'))]), exact: true };
     }
     if (leaf.op === 'contains' || leaf.op === 'starts' || leaf.op === 'ends' || leaf.op === 'regex' || leaf.op === 'fuzzy') return this.planNgram(c, q);
+    if (leaf.op === 'near') return this.planNear(c, q);
     if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte'].includes(leaf.op)) return null;
     // Une longue liste `in` coûte une recherche dans l'index par valeur : au-delà de PLAN_IN_MAX valeurs,
     // relire les documents (ou passer par une autre condition) revient moins cher
@@ -2222,6 +2243,39 @@ export class Engine {
       rest = next;
     }
     return out;
+  }
+
+  /**
+   * Réponse exacte d'une condition `near` par un index géographique de la même expression (repli, choix ;
+   * une conversion n'y change rien) : dans chaque segment, les blocs que le cercle peut toucher, puis
+   * chaque point jugé par la distance de `near` sur ses coordonnées (les mêmes doubles), versions masquées
+   * écartées ; plus les documents du delta qui satisfont la condition. null : pas d'index, ou centre hors
+   * des bornes.
+   */
+  private async planNear(c: Collection, q: CompiledLeaf): Promise<{ ids: Set<string>; exact: boolean } | null> {
+    const { leaf } = q;
+    const fallback = leaf.fallback !== undefined && leaf.fallback.length > 0 ? leaf.fallback : undefined;
+    const shape = canonical({ fallback, pick: leaf.pick });
+    const spec = c.meta.indexes.find(
+      (x): x is Extract<IndexSpec, { kind: 'geo' }> => x.kind === 'geo' && x.path === leaf.path && canonical({ fallback: x.expr?.fallback, pick: x.expr?.pick }) === shape,
+    );
+    if (spec === undefined) return null;
+    const [lat0, lng0, km] = q.value as number[];
+    const touch = nearCover(lat0!, lng0!, km!);
+    if (touch === null) return null;
+    const key = specKey(spec);
+    const ids = new Set<string>();
+    for (const seg of c.segments) {
+      const idx = seg.indexes.get(key);
+      if (!(idx instanceof PointIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
+      // Les arguments dans l'ordre de `near` (centre, puis point) : la même distance, au bit près
+      const rows = await idx.visit(touch, (x, y) => haversineKm(lat0!, lng0!, y, x) <= km!);
+      if (rows.size === 0) continue;
+      const masks = c.masks.get(seg.meta.id);
+      for (const id of await seg.idsAtPositions([...rows].sort((a, b) => a - b))) if (masks === undefined || !masks.has(id)) ids.add(id);
+    }
+    for (const doc of c.docs.values()) if (matchesQuery(doc, q)) ids.add(doc.id);
+    return { ids, exact: true };
   }
 
   /** Ids des documents vivants : ceux des segments (versions masquées écartées) et du delta, sans relire les corps. */

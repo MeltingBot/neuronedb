@@ -74,6 +74,7 @@ await db.ensureIndex('fiches', 'date', { fallback: ['periode.debut'], cast: ['in
 await db.dropIndex('fiches', 'nom');                  // retire un index de champ (pour changer son pliage)
 await db.ensureNgramIndex('fiches', 'nom', { fold: true }); // trigrammes : query contains / starts / ends / regex / fuzzy (fold: true) par l'index
 await db.ensureWordIndex('fiches', 'nom');           // mots : fuzzy par le vocabulaire (avec les trigrammes fold: true)
+await db.ensureGeoIndex('fiches', 'geo', { fallback: ['zone.centre'] }); // points : near exact par l'index
 await db.find('fiches', { where: { pays: 'FR' }, limit, after });   // ou { pays: { in: ['FR', 'BE'] } }, { date: { gte, lt } } ; rend { docs, next }
 await db.findIds('fiches', { where: { pays: 'FR' }, limit, after }); // ids seuls, sans relire les documents (égalité ou in) ; { ids, next }
 await db.count('fiches', { where: { pays: { in: ['FR', 'BE'] } } }); // nombre, sans relire les documents (égalité ou in)

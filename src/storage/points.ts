@@ -18,6 +18,8 @@ export interface PointFiles {
   bounds: string;
   count: number;
   blockSize: number;
+  /** Plusieurs points par document possibles (index géographique) : plus de points que de documents. */
+  multi?: true;
 }
 
 /** Rectangle de recherche, bornes comprises. */
@@ -43,7 +45,15 @@ async function whole(dir: Dir, ring: KeyRing | null, blockBytes: number, data: U
 }
 
 /** Écrit l'index des points (x[i], y[i]) des documents aux positions `positions[i]`. */
-export async function writePointIndex(dir: Dir, ring: KeyRing | null, blockBytes: number, xs: ArrayLike<number>, ys: ArrayLike<number>, positions: ArrayLike<number>): Promise<PointFiles> {
+export async function writePointIndex(
+  dir: Dir,
+  ring: KeyRing | null,
+  blockBytes: number,
+  xs: ArrayLike<number>,
+  ys: ArrayLike<number>,
+  positions: ArrayLike<number>,
+  multi = false,
+): Promise<PointFiles> {
   const n = xs.length;
   const x = Float64Array.from(xs);
   const y = Float64Array.from(ys);
@@ -63,6 +73,7 @@ export async function writePointIndex(dir: Dir, ring: KeyRing | null, blockBytes
     bounds: await whole(dir, ring, blockBytes, bytesOf(idx.bounds)),
     count: n,
     blockSize: idx.blockSize,
+    ...(multi ? { multi: true as const } : {}),
   };
 }
 
@@ -90,7 +101,8 @@ export class PointIndex {
         paged.push(cache.add(f, await fileCipher(ring, name), name));
       }
       const [pts, pos, b] = paged as [PagedFile, PagedFile, PagedFile];
-      if (!Number.isSafeInteger(files.count) || files.count < 0 || files.count > docs || !Number.isSafeInteger(files.blockSize) || files.blockSize < 1) {
+      const most = files.multi === true ? 2 ** 31 - 1 : docs;
+      if (!Number.isSafeInteger(files.count) || files.count < 0 || files.count > most || !Number.isSafeInteger(files.blockSize) || files.blockSize < 1) {
         throw new NeuroneDBError('CORRUPT', 'Index de points incohérent avec le manifeste');
       }
       const blocks = Math.ceil(files.count / files.blockSize);
@@ -102,6 +114,39 @@ export class PointIndex {
       for (const h of handles) h.close();
       throw err;
     }
+  }
+
+  /**
+   * Positions (sans doublon) des documents dont un point est gardé : les blocs dont le rectangle passe
+   * `touch` (minY, maxY, minX, maxX), puis chaque point par `keep(x, y)`.
+   */
+  async visit(touch: (minY: number, maxY: number, minX: number, maxX: number) => boolean, keep: (x: number, y: number) => boolean): Promise<Set<number>> {
+    const blocks = this.bounds.length / 4;
+    const runs: [number, number][] = [];
+    for (let b = 0; b < blocks; b++) {
+      const o = 4 * b;
+      if (!touch(this.bounds[o]!, this.bounds[o + 1]!, this.bounds[o + 2]!, this.bounds[o + 3]!)) continue;
+      const last = runs[runs.length - 1];
+      if (last !== undefined && last[1] === b) last[1] = b + 1;
+      else runs.push([b, b + 1]);
+    }
+    const out = new Set<number>();
+    for (const [b0, b1] of runs) {
+      const k0 = b0 * this.blockSize;
+      const k1 = Math.min(this.count, b1 * this.blockSize);
+      const pts = new Float64Array(2 * (k1 - k0));
+      const pos = new Uint32Array(k1 - k0);
+      await this.cache.read([
+        { file: this.pts, from: 16 * k0, to: 16 * k1, out: bytesOf(pts), outAt: 0 },
+        { file: this.pos, from: 4 * k0, to: 4 * k1, out: bytesOf(pos), outAt: 0 },
+      ]);
+      for (let k = 0; k < k1 - k0; k++) {
+        if (pos[k]! >= this.docs) throw new NeuroneDBError('CORRUPT', 'Position de point hors du segment');
+        if (keep(pts[2 * k]!, pts[2 * k + 1]!)) out.add(pos[k]!);
+      }
+      pts.fill(0);
+    }
+    return out;
   }
 
   /** Positions des documents dont le point est dans le rectangle (bornes comprises), au plus `limit`. */

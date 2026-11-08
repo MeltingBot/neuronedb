@@ -23,7 +23,7 @@
 // Ce module est pur ; `extract` est utilisé par les conditions et par les index sur expression.
 
 import { NeuroneDBError } from '../errors';
-import { foldText, parsePath, type Scalar } from '../indexes/fields';
+import { foldText, parsePath, valueAt, type Scalar } from '../indexes/fields';
 import type { Doc } from '../engine';
 
 export type Cast = 'text' | 'number' | 'instant' | 'civil' | 'day';
@@ -297,4 +297,26 @@ export function present(values: Scalar[], list: boolean, mode: 'present' | 'trut
 export function folded(v: Scalar, fold: 'case' | 'all' | undefined): Scalar {
   if (typeof v !== 'string' || fold === undefined) return v;
   return fold === 'all' ? foldText(v) : v.toLowerCase();
+}
+
+/**
+ * Points { lat, lng } d'une expression : au premier chemin qui en a (`fallback`), un point ou une liste
+ * de points ; avec un choix (`pick`), les objets choisis. Lue par `near` et par l'index géographique (les
+ * mêmes points, aux mêmes doubles).
+ */
+export function pointsOf(doc: Doc, e: CompiledValue): { lat: number; lng: number }[] {
+  const sources: unknown[][] = e.pick !== null ? [rawItems(doc, e)] : e.paths.map((parts) => {
+    const raw = valueAt(doc, parts) as unknown;
+    return Array.isArray(raw) ? raw : [raw];
+  });
+  for (const items of sources) {
+    const out: { lat: number; lng: number }[] = [];
+    for (const p of items) {
+      if (p === null || typeof p !== 'object') continue;
+      const { lat, lng } = p as { lat?: unknown; lng?: unknown };
+      if (typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng)) out.push({ lat, lng });
+    }
+    if (out.length > 0) return out;
+  }
+  return [];
 }

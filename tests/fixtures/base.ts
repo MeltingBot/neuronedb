@@ -2,7 +2,7 @@
 // segments, masques (retouches et suppressions vidées) et un journal non vide. Sert à figer une base
 // par format (tests/fixtures/format-<n>/, écrites par make-fixture.ts) et à vérifier qu'elle se relit.
 // Depuis le format 4 : index sur expression, index par clé et pliage sans les majuscules ; depuis le 5 :
-// index de morceaux de mots ; depuis le 6 : index de mots (`since`).
+// index de morceaux de mots ; depuis le 6 : index de mots ; depuis le 7 : index géographique (`since`).
 
 import { createRng, randInt } from '../../generator/rng';
 import { DEFAULT_EDGE_FIELDS, Engine, type Doc, type EngineOptions } from '../../src/engine';
@@ -41,6 +41,8 @@ export async function buildBase(dir: Dir, key: Uint8Array | null, opts: EngineOp
   // Format 6
   await db.ensureNgramIndex('fiches', 'notes', { fold: true });
   await db.ensureWordIndex('fiches', 'notes');
+  // Format 7
+  await db.ensureGeoIndex('fiches', 'geo', { fallback: ['zone.centre'] });
   const fiche = (i: number): Doc => ({
     id: `f${String(i).padStart(3, '0')}`,
     nom: ['Émilie Dupont', 'Zoé Durand', 'Société Marseille', 'Ötzi'][randInt(rng, 4)]!,
@@ -48,6 +50,13 @@ export async function buildBase(dir: Dir, key: Uint8Array | null, opts: EngineOp
     pos: { x: randInt(rng, 400) - 200, y: randInt(rng, 400) - 200 },
     ...(i % 7 === 0 ? {} : { debut: T0 + DAY * randInt(rng, 60), fin: T0 + DAY * (60 + randInt(rng, 60)) }),
     tags: ['a', 'b', 'c'].slice(0, 1 + randInt(rng, 3)),
+    // Un point, une zone (son centre par le repli) ou une liste de points ; calculés depuis i (la suite
+    // aléatoire n'est pas décalée)
+    ...(i % 3 === 0
+      ? { geo: { lat: 45 + (i % 10) / 100, lng: 4 + (i % 7) / 100 } }
+      : i % 3 === 1
+        ? { zone: { centre: { lat: 45 + (i % 9) / 100, lng: 4.05 } } }
+        : { geo: [{ lat: 0, lng: 179.99 }, { lat: 45.02, lng: 4 + (i % 5) / 100 }] }),
     props: [
       { k: ['Ville', 'ville', 'VILLE'][randInt(rng, 3)]!, v: ['Marseille', 'marseille', 'Évry', 'evry'][randInt(rng, 4)]! },
       { k: 'Score', v: [randInt(rng, 20), String(randInt(rng, 20))][randInt(rng, 2)]! },
@@ -92,10 +101,18 @@ export async function queryAll(db: Engine, format = FORMAT_VERSION): Promise<Rec
           queryFuzzyWords: await all({ path: 'notes', op: 'fuzzy', value: 'releve vehicle' }),
           queryFuzzyShort: await all({ path: 'notes', op: 'fuzzy', value: 'rel 1' }),
         };
+  const since7 =
+    format < 7
+      ? {}
+      : {
+          queryNear: await all({ path: 'geo', fallback: ['zone.centre'], op: 'near', value: [45.03, 4.03, 3] }),
+          queryNearAntimeridian: await all({ path: 'geo', fallback: ['zone.centre'], op: 'near', value: [0, -179.99, 5] }),
+        };
   return {
     ...since4,
     ...since5,
     ...since6,
+    ...since7,
     get: await db.getMany('liens', ['e000', 'e001', 'e005', 'e009', 'e119', 'e-1938', 'e-2128', 'absent']),
     getFiches: await db.getMany('fiches', ['f000', 'f003', 'f004', 'f079', 'sans-corps-utile']),
     find: ids((await db.find('liens', { where: { type: 'sms' } })).docs),

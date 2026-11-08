@@ -110,6 +110,8 @@ async function handle(req: Request): Promise<unknown> {
       return need().compact(req.collection);
     case 'ensureIndex':
       return need().ensureIndex(req.collection, req.path, { fold: req.fold, ...req.expr });
+    case 'ensureGeoIndex':
+      return need().ensureGeoIndex(req.collection, req.path, (req.expr ?? {}) as never);
     case 'ensureWordIndex':
       return need().ensureWordIndex(req.collection, req.path, req.expr ?? {});
     case 'ensureNgramIndex':
