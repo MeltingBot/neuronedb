@@ -439,6 +439,12 @@ les vues pilotées par requête servent les trois.
     éléments et des liens à défaut leur date. Une période sans fin y est un instant : la chronologie
     la dessine jusqu'à maintenant, donc elle élargira sa fenêtre et revérifiera. Les dates de création
     passent par l'index de champ `createdAt`. Coût d'écriture et place : non mesurés.
+  - À trancher (relevé) : ZN n'a pas une seule règle pour un lien qui a `date` **et** `dateRange` :
+    index de champ `date` et export ANX prennent la date d'abord ; matrice, chronologie et index
+    d'intervalles prennent la période d'abord ; le filtre temporel du canevas (`linkInterval`) fusionne
+    les deux. Choix provisoire de la chronologie : la période.
+  - Pour `inWindow` : élargir la fenêtre de la précision la plus grossière (l'année), car une fin
+    « 2021 » couvre toute l'année dans la chronologie et pas dans l'index ; puis revérifier.
   - Relevé en passant : la chronologie ignore `link.date` (seul `dateRange` d'un lien y figure) ; ses
     fantômes d'onglet (`tabStore.ghostIds`) ne sont jamais remplis : en onglet, elle ne montre que les
     membres, quand le canevas montre aussi les fantômes.
