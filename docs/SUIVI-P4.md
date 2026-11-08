@@ -411,10 +411,13 @@ les vues pilotées par requête servent les trois.
   le rapprochement avec la base passent par les ids ; exports en flux.
 - [ ] **6. La masse** dans ses propres collections (c), avec une API d'écriture hors Y.Doc et son
   annulation ; (b) seulement sur demande, après un essai.
-- Décisions attendues : le but (5 M dans le graphe de travail collaboratif, ou en masse à côté d'un graphe
-  de travail plus petit) ; la masse partagée ou non en collaboration ; la politique pour les plugins (qui
-  lisent `elements` / `links` entiers) ; les vocabulaires (valeurs distinctes : collection de compteurs ou
-  primitive du moteur) ; les analyses globales à 5 M (bornées, ou dans un worker qui lit la base).
+- **Décisions de l'utilisateur (2026-11-08)** : les gros volumes vivent **en masse, à côté** (hors Y.Doc,
+  comme les données importées ; le graphe de travail collaboratif reste plus petit) : voie (a) puis (c),
+  pas (b). **Plugins : compatibilité et nouvelle API** (requêtes, lecture par ids, abonnements ; un plugin
+  qui lit `elements` garde un chargement complet à la demande, avec un avertissement).
+- Décisions encore attendues : la masse partagée ou non en collaboration ; les vocabulaires (valeurs
+  distinctes : collection de compteurs ou primitive du moteur) ; les analyses globales à 5 M (bornées, ou
+  dans un worker qui lit la base).
 
 ## Suggestions et doublons
 
