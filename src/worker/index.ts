@@ -132,6 +132,8 @@ async function handle(req: Request): Promise<unknown> {
       return need().ensureIntervalIndex(req.collection, req.name, { start: req.start, ...(req.end === undefined ? {} : { end: req.end }) });
     case 'inBox':
       return need().inBox(req.collection, req.name, req.rect, { limit: req.limit });
+    case 'histogram':
+      return need().histogram(req.collection, req.id, { window: req.window, buckets: req.buckets, direction: req.direction });
     case 'contacts':
       return need().contacts(req.collection, req.id, { window: req.window, limit: req.limit });
     case 'gridCount':

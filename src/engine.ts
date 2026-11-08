@@ -321,21 +321,29 @@ class MaskSet {
   readonly byId = new Map<string, { u: number; v: number; at: number }>();
   /** Nœud → voisin → horodatages des entrées à sauter (un horodatage par entrée, répété s'il le faut). */
   readonly byNode = new Map<number, Map<number, number[]>>();
+  /**
+   * Les mêmes, séparées par sens vu du nœud : `out[0]` les entrées partantes (le nœud est l'origine `u`
+   * du masque), `out[1]` les arrivantes. Pour écarter, entre deux entrées de même voisin et même date,
+   * celle du bon sens (`contacts`, `histogram`).
+   */
+  readonly bySide: [Map<number, Map<number, number[]>>, Map<number, Map<number, number[]>>] = [new Map(), new Map()];
 
-  /** Ajoute un masque ; faux s'il existait déjà. */
+  /** Ajoute un masque ; faux s'il existait déjà. `u` : origine de l'arête masquée, `v` : sa cible. */
   add(id: string, u: number, v: number, at: number): boolean {
     if (this.byId.has(id)) return false;
     this.byId.set(id, { u, v, at });
     if (u >= 0) {
-      this.bump(u, v, at);
-      this.bump(v, u, at);
+      this.bump(this.byNode, u, v, at);
+      this.bump(this.byNode, v, u, at);
+      this.bump(this.bySide[0], u, v, at);
+      this.bump(this.bySide[1], v, u, at);
     }
     return true;
   }
 
-  private bump(node: number, other: number, at: number): void {
-    let m = this.byNode.get(node);
-    if (m === undefined) this.byNode.set(node, (m = new Map()));
+  private bump(map: Map<number, Map<number, number[]>>, node: number, other: number, at: number): void {
+    let m = map.get(node);
+    if (m === undefined) map.set(node, (m = new Map()));
     const ats = m.get(other);
     if (ats === undefined) m.set(other, [at]);
     else ats.push(at);
@@ -365,7 +373,8 @@ class Collection {
   /** Miroir du delta : documents par id. */
   docs = new Map<string, Doc>();
   /** Miroir du delta (arêtes) : pour chaque nœud, les documents qui le touchent (id → voisin, horodatage). */
-  adj = new Map<string, Map<string, { v: string; at: number }>>();
+  /** Arêtes du delta par nœud : document → voisin, date, et `out` si le nœud en est l'origine. */
+  adj = new Map<string, Map<string, { v: string; at: number; out: boolean }>>();
   /** Masques encore dans le delta (pas encore portés par un segment). */
   deltaMasks: SegmentMask[] = [];
 
@@ -397,8 +406,9 @@ class Collection {
     this.docs.set(doc.id, doc);
     if (this.edges !== null) {
       const e = edgeOf(doc, this.edges);
-      this.link(e.from, doc.id, e.to, e.at);
-      this.link(e.to, doc.id, e.from, e.at);
+      this.link(e.from, doc.id, e.to, e.at, true);
+      // Une boucle : une seule entrée, partante
+      if (e.to !== e.from) this.link(e.to, doc.id, e.from, e.at, false);
     }
   }
 
@@ -415,11 +425,30 @@ class Collection {
     }
   }
 
-  private link(node: string, id: string, v: string, at: number): void {
+  private link(node: string, id: string, v: string, at: number, out: boolean): void {
     let m = this.adj.get(node);
     if (m === undefined) this.adj.set(node, (m = new Map()));
-    m.set(id, { v, at });
+    m.set(id, { v, at, out });
   }
+}
+
+/** Sens d'une arête vu d'un nœud : 'out' s'il en est l'origine (`from`), 'in' s'il en est la cible. */
+export type Direction = 'out' | 'in' | 'both';
+
+/** Arêtes d'un sens entre deux nœuds : nombre, première et dernière date (null si aucune n'est datée). */
+export interface ContactSide {
+  count: number;
+  first: number | null;
+  last: number | null;
+}
+
+/** Un correspondant d'un nœud (`contacts`) : les deux sens réunis, puis chacun. */
+export interface Contact extends ContactSide {
+  id: string;
+  /** Arêtes partant du nœud demandé (il en est l'origine `from`). */
+  out: ContactSide;
+  /** Arêtes arrivant au nœud demandé. */
+  in: ContactSide;
 }
 
 export class Engine {
@@ -1146,81 +1175,126 @@ export class Engine {
   }
 
   /**
-   * Correspondants de `id` dans la fenêtre, avec pour chacun le nombre d'arêtes qui les relient (dans
-   * les deux sens) et la première et la dernière date (null si elles sont toutes sans date) : le
-   * résumé des appels d'un numéro, sans relire les documents. Triés par nombre décroissant, puis par id ;
-   * au plus `limit` (1 000 par défaut, 100 000 au plus), `total` : nombre de correspondants. Exact
-   * (segments, versions masquées écartées, delta).
+   * Arêtes de `id` dans la fenêtre, segment par segment puis le delta, versions masquées écartées :
+   * `visit(voisin, date)` une fois par arête (une boucle (id, id) une seule fois). Coût : les arêtes du
+   * nœud, lues dans le CSR sans relire les documents.
    */
-  async contacts(collection: string, id: string, opts: { window?: TimeWindow; limit?: number } = {}): Promise<{ contacts: { id: string; count: number; first: number | null; last: number | null }[]; total: number }> {
-    const c = this.edgeCollection(collection);
-    if (typeof id !== 'string') throw new NeuroneDBError('INVALID', 'contacts : id attendu');
-    const w = opts.window ?? ALL_TIME;
-    checkWindow(w);
-    const limit = Engine.limitOf(opts.limit, 1000, 100_000, 'contacts');
-    const all = new Map<string, { count: number; first: number; last: number }>();
-    const add = (v: string, at: number) => {
-      let s = all.get(v);
-      if (s === undefined) all.set(v, (s = { count: 0, first: Infinity, last: -Infinity }));
-      s.count++;
-      if (at !== UNDATED) {
-        if (at < s.first) s.first = at;
-        if (at > s.last) s.last = at;
-      }
-    };
+  private async eachEdgeOf(c: Collection, id: string, w: TimeWindow, visit: (v: string, at: number, out: boolean) => void): Promise<void> {
     for (const seg of c.segments) {
       if (seg.meta.edges === 0) continue;
       const [u] = await seg.lookup([id]);
       if (u === undefined || u < 0) continue;
       const r = await seg.ranges([u]);
-      const skipOf = c.masks.get(seg.meta.id)?.byNode.get(u);
-      const used = new Map<number, number[]>();
-      const per = new Map<number, { count: number; first: number; last: number }>();
+      const bits = await seg.outEntries();
+      const first = seg.offsets[u]!;
+      const masks = c.masks.get(seg.meta.id);
+      // Entrées masquées de u, par sens : une version retouchée ou supprimée est sautée de son côté
+      const skipBy = [masks?.bySide[0].get(u), masks?.bySide[1].get(u)];
+      const used = [new Map<number, number[]>(), new Map<number, number[]>()];
+      const vs: number[] = [];
+      const ts: number[] = [];
+      const outs: boolean[] = [];
       for (let x = r.starts[0]!; x < r.starts[1]!; x++) {
         const t = r.t[x]!;
         if (t < w[0] || t > w[1]) continue;
         const v = r.nbr[x]!;
+        const k = first + (x - r.starts[0]!);
+        const out = (bits[k >>> 3]! & (1 << (k & 7))) !== 0;
+        const side = out ? 0 : 1;
+        const skipOf = skipBy[side];
         if (skipOf !== undefined) {
-          const ats = used.get(v) ?? skipOf.get(v);
+          const ats = used[side]!.get(v) ?? skipOf.get(v);
           if (ats !== undefined) {
             const p = ats.indexOf(t);
             if (p >= 0) {
               const rest = ats.slice();
               rest.splice(p, 1);
-              used.set(v, rest);
+              used[side]!.set(v, rest);
               continue;
             }
           }
         }
-        let s = per.get(v);
-        if (s === undefined) per.set(v, (s = { count: 0, first: Infinity, last: -Infinity }));
-        s.count++;
-        if (t !== UNDATED) {
-          if (t < s.first) s.first = t;
-          if (t > s.last) s.last = t;
-        }
+        // Le CSR range une boucle (u, u) deux fois dans la liste de u : seule l'entrée partante compte
+        if (v === u && !out) continue;
+        vs.push(v);
+        ts.push(t);
+        outs.push(out);
       }
       r.nbr.fill(0);
       r.t.fill(0);
-      // Le CSR symétrique range une boucle (u, u) deux fois dans la liste de u : une seule arête
-      const loop = per.get(u);
-      if (loop !== undefined) loop.count /= 2;
-      const vs = [...per.keys()];
       const names = await seg.names(Uint32Array.from(vs));
-      vs.forEach((v, k) => {
-        const s = per.get(v)!;
-        let m = all.get(names[k]!);
-        if (m === undefined) all.set(names[k]!, (m = { count: 0, first: Infinity, last: -Infinity }));
-        m.count += s.count;
-        m.first = Math.min(m.first, s.first);
-        m.last = Math.max(m.last, s.last);
-      });
+      for (let k = 0; k < vs.length; k++) visit(names[k]!, ts[k]!, outs[k]!);
     }
     const mine = c.adj.get(id);
-    if (mine !== undefined) for (const { v, at } of mine.values()) if (at >= w[0] && at <= w[1]) add(v, at);
-    const list = [...all].map(([v, s]) => ({ id: v, count: s.count, first: Number.isFinite(s.first) ? s.first : null, last: Number.isFinite(s.last) ? s.last : null }));
+    if (mine !== undefined) for (const { v, at, out } of mine.values()) if (at >= w[0] && at <= w[1]) visit(v, at, out);
+  }
+
+  /**
+   * Correspondants de `id` dans la fenêtre, avec pour chacun le nombre d'arêtes qui les relient, dont
+   * `out` partant de `id` (il en est l'origine `from`) et `in` y arrivant, et la première et la dernière
+   * date (null si elles sont toutes sans date) : le résumé des appels d'un numéro, émis et reçus, sans
+   * relire les documents. Une boucle (id, id) compte une fois, partante. Triés par nombre décroissant, puis par id ;
+   * au plus `limit` (1 000 par défaut, 100 000 au plus), `total` : nombre de correspondants. Exact
+   * (segments, versions masquées écartées, delta).
+   */
+  async contacts(collection: string, id: string, opts: { window?: TimeWindow; limit?: number } = {}): Promise<{ contacts: Contact[]; total: number }> {
+    const c = this.edgeCollection(collection);
+    if (typeof id !== 'string') throw new NeuroneDBError('INVALID', 'contacts : id attendu');
+    const w = opts.window ?? ALL_TIME;
+    checkWindow(w);
+    const limit = Engine.limitOf(opts.limit, 1000, 100_000, 'contacts');
+    type Acc = { count: number; first: number; last: number };
+    const acc = (): Acc => ({ count: 0, first: Infinity, last: -Infinity });
+    const bump = (a: Acc, at: number) => {
+      a.count++;
+      if (at !== UNDATED) {
+        if (at < a.first) a.first = at;
+        if (at > a.last) a.last = at;
+      }
+    };
+    const side = (a: Acc): ContactSide => ({ count: a.count, first: Number.isFinite(a.first) ? a.first : null, last: Number.isFinite(a.last) ? a.last : null });
+    const all = new Map<string, { both: Acc; out: Acc; in: Acc }>();
+    await this.eachEdgeOf(c, id, w, (v, at, out) => {
+      let s = all.get(v);
+      if (s === undefined) all.set(v, (s = { both: acc(), out: acc(), in: acc() }));
+      bump(s.both, at);
+      bump(out ? s.out : s.in, at);
+    });
+    const list: Contact[] = [...all].map(([v, s]) => ({ id: v, ...side(s.both), out: side(s.out), in: side(s.in) }));
     list.sort((a, b) => b.count - a.count || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return { contacts: list.slice(0, limit), total: list.length };
+  }
+
+  /**
+   * Arêtes datées de `id` comptées par tranche de temps (toutes, ou `direction` : 'out' celles qui en
+   * partent, 'in' celles qui y arrivent) : `buckets` tranches égales de [from, to]
+   * (la dernière fermée), où [from, to] est la fenêtre donnée, ou à défaut la première et la dernière
+   * date du nœud ; `undated` : ses arêtes sans date (hors fenêtre donnée). Exact, sans relire les
+   * documents. `buckets` : de 1 à 10 000.
+   */
+  async histogram(collection: string, id: string, opts: { window?: TimeWindow; buckets: number; direction?: Direction }): Promise<{ from: number; to: number; counts: Uint32Array; undated: number }> {
+    const c = this.edgeCollection(collection);
+    if (typeof id !== 'string') throw new NeuroneDBError('INVALID', 'histogram : id attendu');
+    const buckets = opts?.buckets;
+    if (!Number.isInteger(buckets) || buckets < 1 || buckets > 10_000) throw new NeuroneDBError('INVALID', 'histogram : buckets entier de 1 à 10 000');
+    if (opts.window !== undefined) checkWindow(opts.window);
+    const direction = opts.direction ?? 'both';
+    if (direction !== 'out' && direction !== 'in' && direction !== 'both') throw new NeuroneDBError('INVALID', "histogram : direction 'out', 'in' ou 'both'");
+    const times: number[] = [];
+    let undated = 0;
+    await this.eachEdgeOf(c, id, opts.window ?? ALL_TIME, (_, at, out) => {
+      if (direction !== 'both' && out !== (direction === 'out')) return;
+      if (at === UNDATED) undated++;
+      else times.push(at);
+    });
+    let from = opts.window?.[0] ?? Infinity;
+    let to = opts.window?.[1] ?? -Infinity;
+    if (opts.window === undefined) for (const t of times) (from = Math.min(from, t), (to = Math.max(to, t)));
+    const counts = new Uint32Array(buckets);
+    if (times.length === 0) return { from: Number.isFinite(from) ? from : 0, to: Number.isFinite(to) ? to : 0, counts, undated };
+    const span = to - from;
+    for (const t of times) counts[span > 0 ? Math.min(buckets - 1, Math.floor(((t - from) / span) * buckets)) : 0]!++;
+    return { from, to, counts, undated: opts.window === undefined ? undated : 0 };
   }
 
   /** Nœuds atteints depuis `id` en au plus `depth` sauts dans la fenêtre (sans `id`), par ordre de découverte. */

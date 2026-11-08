@@ -4,7 +4,7 @@
 export { NeuroneDB, BulkLoad, type OpenOptions } from './client/index';
 export { NeuroneDBError, WrongKeyError, type ErrorCode, type FormatInfo } from './errors';
 export { DEFAULT_EDGE_FIELDS, UNDATED } from './shared';
-export type { CollectionInfo, CollectionStats, Doc, EdgeFields, EdgeInput, EngineStats, Json, LiveQuery, TimeWindow, WriteOp } from './engine';
+export type { CollectionInfo, CollectionStats, Contact, ContactSide, Direction, Doc, EdgeFields, EdgeInput, EngineStats, Json, LiveQuery, TimeWindow, WriteOp } from './engine';
 export type { IndexSpec } from './indexes/specs';
 export type { Condition, Scalar } from './indexes/fields';
 export type { Rect } from './storage/points';

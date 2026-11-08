@@ -8,31 +8,59 @@ import { DEFAULT_EDGE_FIELDS, Engine, type Doc } from '../../src/engine';
 import { MemoryDir } from '../../src/storage/fs';
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 17 + 3) & 0xff);
-type Contact = { id: string; count: number; first: number | null; last: number | null };
+type Side = { count: number; first: number | null; last: number | null };
+type Contact = Side & { id: string; out: Side; in: Side };
 
 function brute(model: Map<string, Doc>, id: string, w: [number, number] | null): Contact[] {
-  const per = new Map<string, { count: number; first: number; last: number }>();
+  type Acc = { count: number; first: number; last: number };
+  const acc = (): Acc => ({ count: 0, first: Infinity, last: -Infinity });
+  const side = (a: Acc): Side => ({ count: a.count, first: Number.isFinite(a.first) ? a.first : null, last: Number.isFinite(a.last) ? a.last : null });
+  const per = new Map<string, { both: Acc; out: Acc; in: Acc }>();
   for (const d of model.values()) {
     const from = d.from as string;
     const to = d.to as string;
     if (from !== id && to !== id) continue;
     const at = d.at as number | undefined;
     if (w !== null && (at === undefined || at < w[0] || at > w[1])) continue;
-    const add = (v: string) => {
-      let s = per.get(v);
-      if (s === undefined) per.set(v, (s = { count: 0, first: Infinity, last: -Infinity }));
-      s.count++;
+    // Une boucle (from = to = id) : une seule arête, partante
+    const out = from === id;
+    const v = out ? to : from;
+    let s = per.get(v);
+    if (s === undefined) per.set(v, (s = { both: acc(), out: acc(), in: acc() }));
+    for (const a of [s.both, out ? s.out : s.in]) {
+      a.count++;
       if (at !== undefined) {
-        s.first = Math.min(s.first, at);
-        s.last = Math.max(s.last, at);
+        a.first = Math.min(a.first, at);
+        a.last = Math.max(a.last, at);
       }
-    };
-    if (from === id) add(to);
-    else add(from); // une boucle (from = to = id) est une seule arête
+    }
   }
   return [...per]
-    .map(([v, s]) => ({ id: v, count: s.count, first: Number.isFinite(s.first) ? s.first : null, last: Number.isFinite(s.last) ? s.last : null }))
+    .map(([v, s]) => ({ id: v, ...side(s.both), out: side(s.out), in: side(s.in) }))
     .sort((a, b) => b.count - a.count || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+function bruteHistogram(model: Map<string, Doc>, id: string, w: [number, number] | null, buckets: number, direction: 'out' | 'in' | 'both' = 'both') {
+  const times: number[] = [];
+  let undated = 0;
+  for (const d of model.values()) {
+    if (d.from !== id && d.to !== id) continue;
+    const out = d.from === id;
+    if (direction !== 'both' && out !== (direction === 'out')) continue;
+    const at = d.at as number | undefined;
+    if (at === undefined) {
+      if (w === null) undated++;
+      continue;
+    }
+    if (w !== null && (at < w[0] || at > w[1])) continue;
+    times.push(at);
+  }
+  const from = w !== null ? w[0] : times.length ? Math.min(...times) : 0;
+  const to = w !== null ? w[1] : times.length ? Math.max(...times) : 0;
+  const counts = new Uint32Array(buckets);
+  const span = to - from;
+  for (const t of times) counts[span > 0 ? Math.min(buckets - 1, Math.floor(((t - from) / span) * buckets)) : 0]!++;
+  return { from, to, counts, undated };
 }
 
 describe('contacts', () => {
@@ -60,6 +88,12 @@ describe('contacts', () => {
             const want = brute(model, node, w);
             expect(got.total).toBe(want.length);
             expect(got.contacts).toEqual(want);
+            for (const buckets of [1, 7]) {
+              for (const direction of ['both', 'out', 'in'] as const) {
+                const h = await db.histogram('calls', node, { buckets, direction, ...(w === null ? {} : { window: w }) });
+                expect(h).toEqual(bruteHistogram(model, node, w, buckets, direction));
+              }
+            }
           }
         }
       }
@@ -75,10 +109,17 @@ describe('contacts', () => {
     const r = await db.contacts('calls', 'a', { limit: 3 });
     expect(r.total).toBe(10);
     expect(r.contacts.map((c) => c.count)).toEqual([3, 3, 3]);
-    expect(r.contacts[0]).toEqual({ id: 'b0', count: 3, first: 0, last: 20 });
+    const none = { count: 0, first: null, last: null };
+    expect(r.contacts[0]).toEqual({ id: 'b0', count: 3, first: 0, last: 20, out: { count: 3, first: 0, last: 20 }, in: none });
+    expect((await db.contacts('calls', 'b0')).contacts).toEqual([{ id: 'a', count: 3, first: 0, last: 20, out: none, in: { count: 3, first: 0, last: 20 } }]);
+    await expect(db.histogram('calls', 'a', { buckets: 2, direction: 'up' as never })).rejects.toMatchObject({ code: 'INVALID' });
     await db.ensureCollection('docs');
     await expect(db.contacts('docs', 'a')).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.contacts('calls', 'a', { limit: 0 })).rejects.toMatchObject({ code: 'INVALID' });
+    expect(await db.histogram('calls', 'a', { buckets: 3 })).toEqual({ from: 0, to: 29, counts: Uint32Array.from([10, 10, 10]), undated: 0 });
+    expect(await db.histogram('calls', 'absent', { buckets: 2 })).toEqual({ from: 0, to: 0, counts: new Uint32Array(2), undated: 0 });
+    await expect(db.histogram('calls', 'a', { buckets: 0 })).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(db.histogram('calls', 'a', { buckets: 10_001 })).rejects.toMatchObject({ code: 'INVALID' });
     db.close();
   });
 });

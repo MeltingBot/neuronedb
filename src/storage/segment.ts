@@ -845,6 +845,27 @@ export class Segment {
     return checkBelow(await this.u32At(this.paged.docPos, from, to), 2 * this.meta.edges, 'Position du CSR hors du segment');
   }
 
+  private outBits: Uint8Array | null = null;
+
+  /**
+   * Sens des entrées du CSR : bit k à 1 si l'entrée k part de son nœud (le nœud est l'origine `from` de
+   * l'arête), à 0 si elle y arrive. Le CSR range chaque arête des deux côtés sans son sens ; `docPos`
+   * donne pour chaque document l'entrée de son origine : le sens s'en déduit, sans rien changer au
+   * format. Lu une fois à la première demande (`docPos` par tranches), puis résident : 1 bit par entrée
+   * (1,25 Mo pour 5 M d'arêtes). Une boucle (u, u) : sa première entrée part, la seconde arrive.
+   */
+  async outEntries(): Promise<Uint8Array> {
+    if (this.outBits !== null) return this.outBits;
+    const bits = new Uint8Array(Math.ceil((2 * this.meta.edges) / 8));
+    const STEP = 1 << 20;
+    for (let from = 0; from < this.meta.docs; from += STEP) {
+      const pos = await this.docPosAt(from, Math.min(this.meta.docs, from + STEP));
+      for (const p of pos) bits[p >>> 3]! |= 1 << (p & 7);
+    }
+    this.outBits = bits;
+    return bits;
+  }
+
   /** Ids des documents dans [from, to) de l'ordre des ids (lecture séquentielle, pour un index ou un vidage). */
   async idsAt(from: number, to: number): Promise<string[]> {
     if (to <= from) return [];
