@@ -1941,6 +1941,8 @@ export class Engine {
       return { ids: new Set(values.filter((v): v is string => typeof v === 'string')), exact: false };
     }
     if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte'].includes(leaf.op)) return null;
+    // Une expression (repli, choix, conversions) ne sert pas d'un index de champ
+    if (!q.expr.plain) return null;
     // Une longue liste `in` coûte une recherche dans l'index par valeur : au-delà de PLAN_IN_MAX valeurs,
     // relire les documents (ou passer par une autre condition) revient moins cher
     if (leaf.op === 'in' && (leaf.value as Scalar[]).length > PLAN_IN_MAX) return null;

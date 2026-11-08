@@ -27,17 +27,22 @@
 import type { Doc } from '../engine';
 import { NeuroneDBError } from '../errors';
 import { foldText, parsePath, valueAt, valuesAt, type Scalar } from '../indexes/fields';
+import { compileValue, extract, present, rawItems, type CompiledValue, type ValueSpec } from './values';
 
 export type QueryOp = 'eq' | 'neq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' | 'exists' | 'contains' | 'starts' | 'ends' | 'regex' | 'fuzzy' | 'near';
 export type QueryFold = 'case' | 'all';
 
-export interface QueryLeaf {
-  path: string;
+export interface QueryLeaf extends ValueSpec {
   op: QueryOp;
   value?: Scalar | Scalar[];
   fold?: QueryFold;
   /** Drapeaux de `regex` (ceux de JavaScript : i, m, s, u). */
   flags?: string;
+  /**
+   * `exists` : 'present' (une valeur ni nulle ni vide), 'truthyList' (de plus, dans une liste, une valeur
+   * vraie) ; sans ce champ, une valeur non nulle.
+   */
+  exists?: 'present' | 'truthyList';
 }
 
 export type QueryExpr = { and: QueryExpr[] } | { or: QueryExpr[] } | { not: QueryExpr } | QueryLeaf;
@@ -57,6 +62,8 @@ export interface CompiledLeaf {
   kind: 'leaf';
   leaf: QueryLeaf;
   parts: string[];
+  /** Expression de valeur (repli, choix, conversions) ; `plain` : un simple chemin. */
+  expr: CompiledValue;
   /** Valeur (ou liste) repliée selon `fold`. */
   value: Scalar | Scalar[] | undefined;
   re: RegExp | null;
@@ -97,7 +104,9 @@ export function compileQuery(expr: unknown): Compiled {
     const parts = leaf.path === 'id' ? ['id'] : parsePath(leaf.path);
     const maxIn = leaf.path === 'id' ? MAX_ID_IN : MAX_IN;
     if (leaf.fold !== undefined && leaf.fold !== 'case' && leaf.fold !== 'all') throw new NeuroneDBError('INVALID', "query : fold 'case' ou 'all'");
-    for (const k of keys) if (!['path', 'op', 'value', 'fold', 'flags'].includes(k)) throw new NeuroneDBError('INVALID', `query : champ inconnu ${k}`);
+    for (const k of keys) if (!['path', 'op', 'value', 'fold', 'flags', 'fallback', 'pick', 'cast', 'exists'].includes(k)) throw new NeuroneDBError('INVALID', `query : champ inconnu ${k}`);
+    const expr = compileValue(leaf);
+    if (leaf.exists !== undefined && (leaf.op !== 'exists' || !['present', 'truthyList'].includes(leaf.exists))) throw new NeuroneDBError('INVALID', "query : exists 'present' ou 'truthyList', avec op exists");
     let value: Scalar | Scalar[] | undefined;
     let re: RegExp | null = null;
     if (leaf.op === 'near') {
@@ -130,7 +139,7 @@ export function compileQuery(expr: unknown): Compiled {
     }
     if (leaf.op !== 'regex' && leaf.flags !== undefined) throw new NeuroneDBError('INVALID', 'query : flags seulement pour regex');
     const set = leaf.op === 'in' ? new Set((value as Scalar[]).map(setKey)) : null;
-    return { kind: 'leaf', leaf, parts, value, re, set };
+    return { kind: 'leaf', leaf, parts, expr, value, re, set };
   };
   return walk(expr, 0);
 }
@@ -188,16 +197,25 @@ export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: numb
   return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-/** Points { lat, lng } au chemin (un point ou une liste de points). */
-function pointsAt(doc: Doc, parts: readonly string[]): { lat: number; lng: number }[] {
-  const raw = valueAt(doc, parts) as unknown;
-  const out: { lat: number; lng: number }[] = [];
-  for (const p of Array.isArray(raw) ? raw : [raw]) {
-    if (p === null || typeof p !== 'object') continue;
-    const { lat, lng } = p as { lat?: unknown; lng?: unknown };
-    if (typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng)) out.push({ lat, lng });
+/**
+ * Points { lat, lng } d'une expression : au premier chemin qui en a (`fallback`), un point ou une liste
+ * de points ; avec un choix (`pick`), les objets choisis.
+ */
+function pointsAt(doc: Doc, e: CompiledValue): { lat: number; lng: number }[] {
+  const sources: unknown[][] = e.pick !== null ? [rawItems(doc, e)] : e.paths.map((parts) => {
+    const raw = valueAt(doc, parts) as unknown;
+    return Array.isArray(raw) ? raw : [raw];
+  });
+  for (const items of sources) {
+    const out: { lat: number; lng: number }[] = [];
+    for (const p of items) {
+      if (p === null || typeof p !== 'object') continue;
+      const { lat, lng } = p as { lat?: unknown; lng?: unknown };
+      if (typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng)) out.push({ lat, lng });
+    }
+    if (out.length > 0) return out;
   }
-  return out;
+  return [];
 }
 
 function sameType(a: Scalar, b: Scalar): boolean {
@@ -207,9 +225,13 @@ function sameType(a: Scalar, b: Scalar): boolean {
 function matchLeaf(doc: Doc, c: CompiledLeaf): boolean {
   if (c.leaf.op === 'near') {
     const [lat, lng, km] = c.value as number[];
-    return pointsAt(doc, c.parts).some((p) => haversineKm(lat!, lng!, p.lat, p.lng) <= km!);
+    return pointsAt(doc, c.expr).some((p) => haversineKm(lat!, lng!, p.lat, p.lng) <= km!);
   }
-  const values = valuesAt(doc, c.parts);
+  if (c.leaf.op === 'exists' && c.leaf.exists !== undefined) {
+    const { values, list } = extract(doc, c.expr);
+    return present(values, list, c.leaf.exists);
+  }
+  const values = c.expr.plain ? valuesAt(doc, c.parts) : extract(doc, c.expr).values;
   const fold = c.leaf.fold;
   const v = c.value;
   switch (c.leaf.op) {
