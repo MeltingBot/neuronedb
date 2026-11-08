@@ -60,7 +60,12 @@ export interface CompiledLeaf {
   /** Valeur (ou liste) repliée selon `fold`. */
   value: Scalar | Scalar[] | undefined;
   re: RegExp | null;
+  /** Liste de `in` en ensemble (clé : type et valeur) : appartenance en temps constant, même pour 10^6 ids. */
+  set: Set<string> | null;
 }
+
+/** Clé d'une valeur dans l'ensemble d'un `in` : son type et sa valeur (1 et '1' restent distincts). */
+const setKey = (v: Scalar) => (v === null ? 'z' : typeof v === 'boolean' ? (v ? 'bt' : 'bf') : typeof v === 'number' ? `n${v}` : `s${v}`);
 
 export type Compiled = { kind: 'and'; children: Compiled[] } | { kind: 'or'; children: Compiled[] } | { kind: 'not'; child: Compiled } | CompiledLeaf;
 
@@ -124,7 +129,8 @@ export function compileQuery(expr: unknown): Compiled {
       }
     }
     if (leaf.op !== 'regex' && leaf.flags !== undefined) throw new NeuroneDBError('INVALID', 'query : flags seulement pour regex');
-    return { kind: 'leaf', leaf, parts, value, re };
+    const set = leaf.op === 'in' ? new Set((value as Scalar[]).map(setKey)) : null;
+    return { kind: 'leaf', leaf, parts, value, re, set };
   };
   return walk(expr, 0);
 }
@@ -214,7 +220,7 @@ function matchLeaf(doc: Doc, c: CompiledLeaf): boolean {
     case 'neq':
       return !values.some((x) => sameType(x, v as Scalar) && normalize(x, fold) === v);
     case 'in':
-      return values.some((x) => (v as Scalar[]).some((y) => sameType(x, y) && normalize(x, fold) === y));
+      return values.some((x) => c.set!.has(setKey(normalize(x, fold))));
     case 'gt':
     case 'gte':
     case 'lt':

@@ -433,6 +433,13 @@ class Collection {
   }
 }
 
+/**
+ * Valeurs au plus d'une condition `in` que le planificateur cherche dans un index de champ (une recherche
+ * par valeur) ; au-delà, la condition est vérifiée sur les documents. Mesure (10 000 documents, une liste
+ * de quelques milliers d'ids d'extrémités) : 12 s par l'index, moins d'une demi-seconde en relisant.
+ */
+const PLAN_IN_MAX = 1000;
+
 /** Sens d'une arête vu d'un nœud : 'out' s'il en est l'origine (`from`), 'in' s'il en est la cible. */
 export type Direction = 'out' | 'in' | 'both';
 
@@ -1934,6 +1941,9 @@ export class Engine {
       return { ids: new Set(values.filter((v): v is string => typeof v === 'string')), exact: false };
     }
     if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte'].includes(leaf.op)) return null;
+    // Une longue liste `in` coûte une recherche dans l'index par valeur : au-delà de PLAN_IN_MAX valeurs,
+    // relire les documents (ou passer par une autre condition) revient moins cher
+    if (leaf.op === 'in' && (leaf.value as Scalar[]).length > PLAN_IN_MAX) return null;
     const spec = c.meta.indexes.find((x) => x.kind === 'field' && x.path === leaf.path);
     if (spec === undefined || spec.kind !== 'field') return null;
     // Index replié : il sert à toute comparaison (candidats à revérifier sauf pliage 'all', le sien) ;
@@ -1948,9 +1958,12 @@ export class Engine {
     const ids = new Set<string>();
     const ranged = !(leaf.op === 'eq' || leaf.op === 'in');
     for (let after: string | null = null; ; ) {
-      const page: { ids: string[]; next: string | null } = ranged
-        ? await this.find(collection, { where: { [leaf.path]: cond }, limit: 10_000, after }).then((r) => ({ ids: r.docs.map((d) => d.id), next: r.next }))
-        : await this.findIds(collection, { where: { [leaf.path]: cond }, limit: 100_000, after });
+      // Intervalle de nombres : les ids par les clés de l'index, sans relire les documents
+      const page: { ids: string[]; next: string | null } = !ranged
+        ? await this.findIds(collection, { where: { [leaf.path]: cond }, limit: 100_000, after })
+        : typeof raw === 'number'
+          ? await this.findKeys(collection, { where: { [leaf.path]: cond }, after }, 100_000, true, 'query', true).then((r) => ({ ids: r.docs as unknown as string[], next: r.next }))
+          : await this.find(collection, { where: { [leaf.path]: cond }, limit: 10_000, after }).then((r) => ({ ids: r.docs.map((d) => d.id), next: r.next }));
       for (const id of page.ids) ids.add(id);
       if ((after = page.next) === null) break;
     }
@@ -2051,6 +2064,8 @@ export class Engine {
     limit: number,
     ids: boolean,
     what: string,
+    /** Ids d'un intervalle de nombres (planificateur de query) : les clés d'index sont exactes, sans relecture. */
+    numberRange = false,
   ): Promise<{ docs: Doc[]; next: string | null; ranges: number }> {
     const c = this.existing(collection);
     if (typeof q !== 'object' || q === null || typeof q.where !== 'object' || q.where === null) throw new NeuroneDBError('INVALID', `${what} : { where } attendu`);
@@ -2061,7 +2076,7 @@ export class Engine {
     const spec = this.spec(c, 'field', (s) => s.path === path, `${what} sur ${path} (ensureIndex d'abord)`);
     const cond = q.where[path]!;
     const ranges = rangesOf(spec.fold ? foldCondition(cond) : cond);
-    if (ids && ranges.some((r) => r.exact === null)) throw new NeuroneDBError('INVALID', `${what} : égalité ou { in } seulement`);
+    if (ids && !numberRange && ranges.some((r) => r.exact === null)) throw new NeuroneDBError('INVALID', `${what} : égalité ou { in } seulement`);
     const after = q.after ?? null;
     if (after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'Curseur invalide');
     // Plusieurs plages (in) : le curseur désigne la sienne ; les précédentes sont finies, les suivantes
