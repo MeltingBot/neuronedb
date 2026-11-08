@@ -58,8 +58,8 @@ Conception :
   le rechiffrement (ZN `7b3619b`).
   - [x] (a) Gestionnaire des bases (`neuronedbPool`), testé sous Node : contrat, ids identiques dans deux
     dossiers, comptage des utilisateurs, 50 ouvertures de suite, rechiffrement, purge (ZN `cd31d26`).
-  - [x] (b) Branché dans ZN : marqueur dans une table à part, `storageBases` (schéma Dexie v16, **à
-    coordonner avec la numérotation du ZN de production**), bascules dossier par dossier, attente de la clé
+  - [x] (b) Branché dans ZN : marqueur dans une table à part, `storageBases` (aujourd'hui dans la base
+    `zeroneurone-storage`, schéma principal inchangé), bascules dossier par dossier, attente de la clé
     quand la session est verrouillée (ZN `7b3619b`).
   - [x] (c) Dossier ouvert : base maintenue ouverte ; comptes de l'accueil gardés à la fermeture de la
     base, effacés dès qu'elle rouvre (ZN `7b3619b`).
@@ -108,10 +108,14 @@ Opérations :
 - [x] Écritures d'un plugin par les dépôts : elles n'écrivaient que la copie (perdues à l'ouverture d'un
   dossier qui avait déjà un Y.Doc). Reportées dans le Y.Doc, champs changés seulement, tout de suite si le
   dossier est ouvert, sinon à son ouverture (`pendingRows`) (ZN `f7df036`).
-- [ ] **Bloquant avant tout report en production.** Passage d'une installation existante (Dexie →
-  NeuroneDB) à l'ouverture de ZN v3 : accord de l'utilisateur, sauvegarde proposée avant, avertissement
-  (l'ancienne version de ZN ne lira plus les dossiers passés), sans retour. Aujourd'hui, dans la copie :
-  automatique, et le premier affichage de l'accueil fait passer tous les dossiers.
+- [x] Passage d'une installation existante (Dexie → NeuroneDB) **sur accord** : fenêtre à l'accueil (11
+  langues), sauvegarde complète proposée, passage définitif annoncé, « Plus tard » ne change rien ; avant
+  l'accord, les dossiers d'avant restent servis par Dexie ; un passage accepté puis interrompu reprend
+  (ZN `e1dfef7`).
+- [x] Base principale laissée en **schéma v15** : `storageBases` et `pendingRows` vivent dans une base à
+  part (`zeroneurone-storage`), si bien qu'un ZN antérieur ouvre encore la base (ZN `e1dfef7`).
+- [ ] Vérifier ce qu'un ZN antérieur montre d'un dossier passé (contenu du Y.Doc, copie vide) : la fenêtre
+  dit « pourraient apparaître incomplets », sans plus de précision.
 - [x] Suite e2e verte sous Dexie et sous NeuroneDB, sauf `canvas-link-multiplicity` (intermittent, aussi
   sous Dexie) ; test de deux onglets sur deux dossiers (ZN `7b3619b`).
 - [ ] Mesures dans le navigateur : ouverture d'un dossier, accueil, suppression.
