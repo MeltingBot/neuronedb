@@ -425,6 +425,11 @@ les vues pilotées par requête servent les trois.
   fin ouverte, puis revérification ; propriétés de date par l'index par clé ; mode création par
   `createdAt`. Primitives qui manqueraient : fin ouverte, parcours des clés seules, min et max, comptes
   par tranche, rang.
+  - **Décisions de l'utilisateur (2026-11-09)** : ordre canonique (date de création, id) pour les liens
+    et les éléments ; la chronologie affiche aussi `link.date` (un instant) ; en onglet, elle garde les
+    membres seuls (le code mort des fantômes de la chronologie sera retiré) ; relais : le tampon gardé
+    pour tous les retardataires (curseur de reprise), puis le découpage de l'envoi initial.
+  - [x] Moteur : intervalles sur expression (repli, conversions, un par objet d'une liste), format 8.
   - Relevé en passant : la chronologie ignore `link.date` (seul `dateRange` d'un lien y figure) ; ses
     fantômes d'onglet (`tabStore.ghostIds`) ne sont jamais remplis : en onglet, elle ne montre que les
     membres, quand le canevas montre aussi les fantômes.
