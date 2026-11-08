@@ -2104,6 +2104,59 @@ export class Engine {
   }
 
   /**
+   * Ids des arêtes dont les deux extrémités sont parmi ces nœuds (une boucle sur l'un d'eux comprise),
+   * dans la fenêtre, triés : le sous-graphe induit par un ensemble de nœuds. Exact (segments, versions
+   * masquées écartées, delta). Coût : les arêtes des nœuds, lues dans le CSR, puis une lecture des
+   * positions des arêtes (`docPos`, 4 octets par arête) de chaque segment où l'une d'elles est ; aucun
+   * document relu.
+   */
+  async edgesAmong(collection: string, ids: readonly string[], opts: { window?: TimeWindow } = {}): Promise<string[]> {
+    const c = this.edgeCollection(collection);
+    if (!Array.isArray(ids) || !ids.every((x) => typeof x === 'string')) throw new NeuroneDBError('INVALID', 'edgesAmong : ids attendus');
+    const w = opts.window ?? ALL_TIME;
+    checkWindow(w);
+    const wanted = [...new Set(ids)];
+    const among = new Set(wanted);
+    const out = new Set<string>();
+    for (const seg of c.segments) {
+      if (seg.meta.edges === 0) continue;
+      const nodes = [...(await seg.lookup(wanted))].filter((u) => u >= 0);
+      if (nodes.length === 0) continue;
+      const inSet = new Set(nodes);
+      const r = await seg.ranges(nodes);
+      const bits = await seg.outEntries();
+      // Entrées partantes (une par arête) vers un nœud de l'ensemble
+      const positions = new Set<number>();
+      nodes.forEach((u, i) => {
+        const first = seg.offsets[u]!;
+        for (let x = r.starts[i]!; x < r.starts[i + 1]!; x++) {
+          const t = r.t[x]!;
+          if (t < w[0] || t > w[1] || !inSet.has(r.nbr[x]!)) continue;
+          const k = first + (x - r.starts[i]!);
+          if ((bits[k >>> 3]! & (1 << (k & 7))) !== 0) positions.add(k);
+        }
+      });
+      r.nbr.fill(0);
+      r.t.fill(0);
+      if (positions.size === 0) continue;
+      // Les arêtes de ces entrées, par la position de leur entrée origine
+      const rows: number[] = [];
+      const STEP = 1 << 18;
+      for (let from = 0; from < seg.meta.docs && rows.length < positions.size; from += STEP) {
+        const pos = await seg.docPosAt(from, Math.min(seg.meta.docs, from + STEP));
+        for (let j = 0; j < pos.length; j++) if (positions.has(pos[j]!)) rows.push(from + j);
+      }
+      const masks = c.masks.get(seg.meta.id);
+      for (const id of await seg.idsAtPositions(rows)) if (masks === undefined || !masks.has(id)) out.add(id);
+    }
+    for (const u of wanted) {
+      const m = c.adj.get(u);
+      if (m !== undefined) for (const [id, e] of m) if (e.out && among.has(e.v) && e.at >= w[0] && e.at <= w[1]) out.add(id);
+    }
+    return [...out].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+
+  /**
    * Nombre de documents dont le champ indexé est égal à une valeur, ou à l'une des valeurs de `in`
    * (chacun compté une fois), sans relire les documents. Parcourt les clés de l'index : son coût
    * croît avec le nombre de documents comptés.

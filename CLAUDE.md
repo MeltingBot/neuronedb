@@ -82,6 +82,7 @@ await db.search('elements', 'texte', 'dupont marseil', { limit, after }); // tou
 await db.adjacent('calls', ids, { window });        // collection d'arêtes : paires (nœud, voisin)
 await db.neighbors('calls', id, { depth, window, limit });
 await db.path('calls', a, b, { maxDepth, window });  // plus court chemin (nœuds, extrémités comprises) ou null
+await db.edgesAmong('calls', ids, { window });      // arêtes entre ces nœuds (sous-graphe induit), ids triés
 await db.scan('fiches', { limit, after });          // parcours complet sans index, ordre des ids ; { docs, next }
 for await (const docs of db.exportCollection('fiches', { batch })) {} // export en flux (lots), cohérent (image figée), pour un ZIP
 await db.collections();                             // [{ name, edges, indexes }] : de quoi recréer les collections

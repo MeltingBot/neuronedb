@@ -136,6 +136,8 @@ async function handle(req: Request): Promise<unknown> {
       return need().query(req.collection, req.expr, { limit: req.limit, after: req.after });
     case 'reach':
       return need().reach(req.collection, req.ids, { depth: req.depth, window: req.window });
+    case 'edgesAmong':
+      return need().edgesAmong(req.collection, req.ids, { window: req.window });
     case 'histogram':
       return need().histogram(req.collection, req.id, { window: req.window, buckets: req.buckets, direction: req.direction });
     case 'contacts':

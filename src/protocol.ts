@@ -58,6 +58,7 @@ export type Request =
   | { op: 'contacts'; collection: string; id: string; window?: TimeWindow; limit?: number }
   | { op: 'query'; collection: string; expr: QueryExpr; limit?: number; after?: string | null }
   | { op: 'reach'; collection: string; ids: string[]; depth?: number; window?: TimeWindow }
+  | { op: 'edgesAmong'; collection: string; ids: string[]; window?: TimeWindow }
   | { op: 'histogram'; collection: string; id: string; window?: TimeWindow; buckets: number; direction?: 'out' | 'in' | 'both' }
   | { op: 'stats' }
   | { op: 'close' };

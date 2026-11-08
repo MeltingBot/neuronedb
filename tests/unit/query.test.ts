@@ -257,3 +257,39 @@ describe('reach', () => {
     db.close();
   });
 });
+
+describe('edgesAmong', () => {
+  it('arêtes entre des nœuds, à travers segments, delta, retouches, suppressions, boucles et fenêtres : égal au calcul direct', async () => {
+    const rng = createRng('query', 'among');
+    const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 50, maxSegments: 3 });
+    await db.ensureCollection('e', { edges: DEFAULT_EDGE_FIELDS });
+    const edges = new Map<string, Doc>();
+    for (let round = 0; round < 8; round++) {
+      const docs = Array.from({ length: 40 }, () => {
+        const from = `n${randInt(rng, 40)}`;
+        const d: Doc = { id: `e${randInt(rng, 150)}`, from, to: randInt(rng, 12) === 0 ? from : `n${randInt(rng, 40)}` };
+        if (randInt(rng, 5) > 0) d.at = randInt(rng, 1000) - 200;
+        return d;
+      });
+      const gone = Array.from({ length: 5 }, () => `e${randInt(rng, 150)}`);
+      await db.putMany('e', docs);
+      await db.deleteMany('e', gone);
+      for (const d of docs) edges.set(d.id, d);
+      for (const id of gone) edges.delete(id);
+      for (let k = 0; k < 10; k++) {
+        const nodes = [...Array.from({ length: 1 + randInt(rng, 25) }, () => `n${randInt(rng, 40)}`), 'absent'];
+        const window = randInt(rng, 3) === 0 ? ([randInt(rng, 400), 400 + randInt(rng, 600)] as [number, number]) : undefined;
+        const set = new Set(nodes);
+        const want = [...edges.values()]
+          .filter((d) => set.has(d.from as string) && set.has(d.to as string))
+          .filter((d) => window === undefined || (typeof d.at === 'number' && d.at >= window[0] && d.at <= window[1]))
+          .map((d) => d.id)
+          .sort();
+        expect(await db.edgesAmong('e', nodes, window ? { window } : {}), `${round}/${k}`).toEqual(want);
+      }
+    }
+    expect(db.stats().collections.e!.segments).toBeGreaterThan(1);
+    await expect(db.edgesAmong('e', [1 as never])).rejects.toMatchObject({ code: 'INVALID' });
+    db.close();
+  });
+});

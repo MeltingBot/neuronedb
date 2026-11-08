@@ -501,6 +501,15 @@ export class NeuroneDB {
   }
 
   /**
+   * Ids des arêtes dont les deux extrémités sont parmi ces nœuds (boucles comprises), dans la fenêtre,
+   * triés : le sous-graphe induit. Exact, sans relire les documents (CSR, puis les positions des
+   * arêtes des segments concernés).
+   */
+  edgesAmong(collection: string, ids: string[], opts: { window?: TimeWindow } = {}): Promise<string[]> {
+    return this.call({ op: 'edgesAmong', collection, ids, window: opts.window });
+  }
+
+  /**
    * Arêtes datées d'un nœud comptées par tranche de temps (toutes, ou `direction` 'out' : celles qui en
    * partent, 'in' : celles qui y arrivent) : `buckets` tranches égales de la fenêtre, ou à
    * défaut de la première à la dernière date du nœud ; `undated` : ses arêtes sans date (sans fenêtre).
