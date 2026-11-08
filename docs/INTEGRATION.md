@@ -5,7 +5,7 @@ décrit que l'API publique (`src/index.ts`) et les règles d'usage ; le pourquoi
 [DESIGN.md](DESIGN.md), les limites assumées dans son §10. L'adaptateur côté ZN vit dans ZN : on ne
 l'écrit pas ici, et NeuroneDB n'importe jamais rien de ZN.
 
-État au 2026-11-08 : format 4 (le premier diffusé), version 0.0.0 du paquet.
+État au 2026-11-08 : format 3 (le premier diffusé), version 0.0.0 du paquet.
 
 ## 1. Rôle
 
@@ -203,7 +203,7 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
 - `NeuroneDB.copy(nom, copie)` : copie brute d'une base **fermée**, quel que soit son format ; la copie
   s'ouvre avec la même clé. Elle prend autant de place que la base (espace vérifié avant, sinon
   `QUOTA`) ; une copie qui échoue ne laisse rien.
-- Aujourd'hui, aucune étape n'existe : le format 4 est le premier diffusé.
+- Aujourd'hui, aucune étape n'existe : le format 3 est le premier diffusé.
 
 ## 11. Stockage
 

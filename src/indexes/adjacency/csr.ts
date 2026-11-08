@@ -2,7 +2,7 @@
 // de voisins triée par horodatage. Les arêtes sont rangées dans les deux sens (graphe non orienté),
 // ce qui donne la même sémantique que l'union appelant → appelé et appelé → appelant.
 //
-// Horodatage d'une entrée : millisecondes en f64 (format 4), entières, sur toute la plage des dates de
+// Horodatage d'une entrée : millisecondes en f64 (format 3), entières, sur toute la plage des dates de
 // JavaScript (avant 1970 comprises), ou `UNDATED` pour une arête sans date : 12 octets par entrée
 // (voisin u32 et horodatage). Le format 3 rangeait des secondes u32 et des millisecondes u16, d'où
 // aucune date avant 1970 ni après 2106 (copie figée pour les bancs : bench/engines/csr.ts).

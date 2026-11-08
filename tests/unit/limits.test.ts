@@ -162,8 +162,8 @@ describe('Limites du format', () => {
     db.close();
   });
 
-  it('formats 1 (offsets u32), 2 (sans CRC en clair) et 3 (dates u32) : refusés, FORMAT, sans migration possible', async () => {
-    for (const old of [1, 2, 3]) {
+  it('formats 1 et 2 (prototypes) : refusés, FORMAT, sans migration possible', async () => {
+    for (const old of [1, 2]) {
       const dir = new MemoryDir();
       (await Engine.open(dir, { formats: { current: old, migrations: [], oldest: 1 } })).close(); // base écrite à ce format
       await expect(Engine.open(dir)).rejects.toMatchObject({ code: 'FORMAT', info: { found: old, current: FORMAT_VERSION, upgradable: false } });
