@@ -23,7 +23,7 @@ import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
 import { mergeSegments } from './storage/compact';
 import { BloomFilter } from './storage/bloom';
-import { Dictionary } from './storage/columns';
+import { Dictionary } from './storage/dictionary';
 import { DEFAULT_EDGE_FIELDS, MAX_DATE, UNDATED, unpackAdjacent, type PackedAdjacent } from './shared';
 
 export { DEFAULT_EDGE_FIELDS, UNDATED, unpackAdjacent, type PackedAdjacent };

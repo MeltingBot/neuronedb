@@ -14,8 +14,8 @@
 
 import type { CallRecord } from '../../generator/types';
 import { coversAll, lowerBound, type TemporalCsr } from './csr';
-import { postingsOf, type InvertedIndex } from '../../src/indexes/fulltext/inverted';
-import { idAt, NONE, numberAt, numberColumnFromBytes, rowOfId, type IdColumn, type NumberCodec, type NumberColumn } from '../../src/storage/columns';
+import { postingsOf, type InvertedIndex } from './inverted';
+import { idAt, NONE, numberAt, numberColumnFromBytes, rowOfId, type IdColumn, type NumberCodec, type NumberColumn } from './columns';
 import { chunked, chunkedRows, PagedStore, type PagedFile, type PagedStats, type Want } from './paged';
 import { benchDir, decoder, FileStore, readMeta, SegmentsEngine, type Meta, type SegmentsOptions } from './segments';
 import type { Box, EngineInfo, Histogram, Kind, PositionRow, Window } from './types';

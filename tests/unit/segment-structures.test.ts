@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
-import { InvertedIndexBuilder, postingsOf } from '../../src/indexes/fulltext/inverted';
+import { InvertedIndexBuilder, postingsOf } from '../../bench/engines/inverted';
 import { buildHilbertIndex, hilbertD, searchBox, type SpatialBox } from '../../src/indexes/spatial/hilbert';
-import { buildGroupedIndex, rowsInWindow } from '../../src/indexes/temporal/grouped';
+import { buildGroupedIndex, rowsInWindow } from '../../bench/engines/grouped';
 import {
   decodeNumbers,
   encodeNumbers,
@@ -14,7 +14,7 @@ import {
   stringAt,
   TimestampBuffer,
   utf8Length,
-} from '../../src/storage/columns';
+} from '../../bench/engines/columns';
 
 describe('encodeNumbers', () => {
   it('choisit le plus petit entier non signé', () => {

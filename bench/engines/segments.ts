@@ -14,9 +14,9 @@
 
 import type { CallRecord, MessageRecord, PositionRecord } from '../../generator/types';
 import { buildSymmetricCsr, coversAll, csrBytes, EdgeBuffer, lowerBound, type TemporalCsr } from './csr';
-import { InvertedIndexBuilder, postingsOf, type InvertedIndex } from '../../src/indexes/fulltext/inverted';
+import { InvertedIndexBuilder, postingsOf, type InvertedIndex } from './inverted';
 import { buildHilbertIndex, DEFAULT_BLOCK, searchBox, type HilbertIndex } from '../../src/indexes/spatial/hilbert';
-import { buildGroupedIndex, rowsInWindow, type GroupedIndex } from '../../src/indexes/temporal/grouped';
+import { buildGroupedIndex, rowsInWindow, type GroupedIndex } from './grouped';
 import {
   bytesPerValue,
   decodeNumbers,
@@ -35,7 +35,7 @@ import {
   type IdColumn,
   type NumberCodec,
   type NumberColumn,
-} from '../../src/storage/columns';
+} from './columns';
 import { blockAad, blockRange, PROTOTYPE_BLOCK_BYTES, openFile, sealedLayout, sealFile, type SealedLayout } from '../../src/crypto/blocks';
 import { aesGcm, DecryptError, xchacha, type BlockCipher } from '../../src/crypto/cipher';
 import { CsrGraph, csrKernel } from './csrGraph';

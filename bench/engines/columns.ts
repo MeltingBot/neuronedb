@@ -1,3 +1,5 @@
+// Colonnes des prototypes de banc (bench/engines) : codecs de nombres, blocs de chaînes, colonnes d'ids.
+// Le moteur de src/ n'en garde que le dictionnaire (src/storage/dictionary.ts).
 // Encodages de colonnes des segments immuables (BIGDATA.md §3) : entiers au plus juste, point fixe
 // vérifié à l'aller-retour, horodatages en secondes + millisecondes, chaînes en bloc UTF-8, et
 // identifiants implicites quand ils suivent un motif préfixe + numéro de ligne.
@@ -291,26 +293,7 @@ export function rowOfId(col: IdColumn, id: string): number {
   return lo < col.sorted.length && stringAt(col.block, col.sorted[lo]!) === id ? col.sorted[lo]! : -1;
 }
 
-/** Dictionnaire de chaînes vers des entiers denses, dans l'ordre d'apparition. */
-export class Dictionary {
-  readonly ids: Map<string, number>;
-  readonly values: string[];
-
-  constructor(values: string[] = []) {
-    this.values = values;
-    this.ids = new Map(values.map((s, i) => [s, i]));
-  }
-
-  intern(s: string): number {
-    let id = this.ids.get(s);
-    if (id === undefined) {
-      id = this.values.length;
-      this.ids.set(s, id);
-      this.values.push(s);
-    }
-    return id;
-  }
-}
+export { Dictionary } from '../../src/storage/dictionary';
 
 /** Valeur absente dans une colonne de codes de dictionnaire. */
 export const NONE = 0xffffffff;

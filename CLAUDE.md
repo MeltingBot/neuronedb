@@ -117,19 +117,18 @@ neuronedb/
 │   ├── index.ts           # API publique (client, thread principal) — seul point d'entrée
 │   ├── client/            # proxy RPC vers le Worker, abonnements
 │   ├── worker/            # point d'entrée du Worker, routage des messages
-│   ├── storage/           # segments en colonnes (codecs), manifeste, cache borné de blocs, migrations de format
+│   ├── storage/           # segments, index triés et de points, manifeste, cache borné de blocs, migrations, copie
 │   ├── delta/             # journal chiffré en ajout seul (le delta), rejoué à l'ouverture, tourné à chaque vidage
 │   ├── crypto/            # AES-256-GCM par blocs (WebCrypto), hiérarchie de clés
 │   ├── indexes/
 │   │   ├── adjacency/     # CSR temporel symétrique, parcours multi-sauts
 │   │   ├── spatial/       # index de Hilbert par blocs (géo et canvas)
-│   │   ├── temporal/      # index (entité, temps) ; intervalles à concevoir
-│   │   ├── fulltext/      # index inversé (tokenisation FTS5 unicode61)
+│   │   ├── fulltext/      # tokenisation (FTS5 unicode61) ; l'index plein texte est un index trié mot‖id
 │   │   └── vector/        # colonnes quantifiées, parcours préfiltré (P3)
 │   ├── planner/           # statistiques exactes des segments et ordre d'exécution
 │   └── types.ts           # types publics
 ├── generator/             # générateur de jeu de données simulé (fadettes, GPS, messages, vérité de terrain)
-├── bench/                 # bancs : Dexie, SQLite, SQLite3MC (A′), prototypes segments, delta
+├── bench/                 # bancs : Dexie, SQLite, SQLite3MC (A′), prototypes segments (et leurs briques : colonnes, CSR v3, index inversé et temporel), delta
 ├── vendor/                # SQLite3MultipleCiphers (build officiel, pour les bancs seulement)
 ├── rust/neuronedb-crypto/  # XChaCha20-Poly1305 en Rust/WASM : module de banc, non utilisé en production
 ├── tests/
