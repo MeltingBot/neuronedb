@@ -105,8 +105,8 @@ Opérations :
 - [x] `api.storage` pour les plugins : lecture des tables de chaque dossier, requêtes (voisinage, chemin,
   recherche) ; documentation des plugins (FR, EN) ; `api.db` déclarée dépréciée pour les tables des
   dossiers (ZN `1faf4ce`).
-- [ ] Vérifier si les écritures d'un plugin par les dépôts contournent le Y.Doc. Décision à prendre (compatibilité ou API
-  neutre). Vérifier si les écritures d'un plugin par les repositories contournent le Y.Doc.
+- [ ] Vérifier si les écritures d'un plugin par les dépôts (`api.repositories`) contournent le Y.Doc : elles
+  n'écrivent que la copie, que la réconciliation à l'ouverture du dossier peut écraser.
 - [ ] **Bloquant avant tout report en production.** Passage d'une installation existante (Dexie →
   NeuroneDB) à l'ouverture de ZN v3 : accord de l'utilisateur, sauvegarde proposée avant, avertissement
   (l'ancienne version de ZN ne lira plus les dossiers passés), sans retour. Aujourd'hui, dans la copie :
