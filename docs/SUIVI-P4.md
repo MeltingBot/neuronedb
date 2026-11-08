@@ -381,6 +381,41 @@ L'onglet des données importées et la promotion restent en place en attendant, 
 - [ ] **Mesures sur un gros dossier**, en particulier des requêtes sans index (`contains`, `regex`, `not`) :
   elles relisent toute la collection (non mesuré).
 
+## Ne plus charger tout le dossier (choix de l'utilisateur, 2026-11-08)
+
+Aujourd'hui, à l'ouverture, ZN rejoue tout le Y.Doc puis copie tous les éléments et liens dans le store
+(`loadDossier`), et en fait d'autres copies complètes (index MiniSearch de la recherche, copie sérialisée
+envoyée au worker des analyses, nœuds React Flow). Environ 50 fichiers et 90 endroits hors du store
+lisent les tableaux entiers, environ 30 dans le store. Mesure de départ (banc de stockage, 50 000
+éléments) : import 11,4 s, accueil 0,67 s, ouverture 3,7 s ; mémoire non mesurée.
+
+Le Y.Doc reste la source de vérité et la collaboration (relais chiffré de bout en bout : un pair doit
+avoir tout le document pour en servir un autre). Trois voies : (a) Y.Doc complet, store et vues pilotés
+par des requêtes (retire les copies, pas le Y.Doc) ; (b) Y.Doc par morceaux (sous-documents : la plus
+lourde, risque de perte en collaboration) ; (c) la masse dans ses propres collections hors Y.Doc,
+comme les données importées, le Y.Doc gardant le travail collaboratif et les retouches. (a) d'abord, car
+les vues pilotées par requête servent les trois.
+
+- [ ] **0. Index manquants** sur les lignes : points du canevas (`position`), points lat/lng pour `inBox`
+  sur la carte, intervalles des dates (`date`, `dateRange`), `parentGroupId` ; `subscribe` et `inWindow`
+  dans le type de ZN. Mesurer leur coût d'écriture et leur place.
+- [ ] **1. Mesures de référence**, sans rien changer : tas après ouverture, temps par phase, mémoire du
+  Y.Doc seul, de l'index de recherche, de la copie du worker ; 10 000, 100 000 et si possible 1 M.
+- [ ] **2. Retirer les copies complètes hors du store** : recherche par le moteur, `flattenMultilineSources`
+  et doublons de libellé par requête, comptes par `count`.
+- [ ] **3. Canevas par la zone visible** (drapeau) : `inBox` + `edgesAmong` + `getMany`, vue d'ensemble par
+  `gridCount` ; comparé aux tableaux complets sur des zones aléatoires (onglets, filtres, temps).
+- [ ] **4. Chronologie, carte, matrice** par `inWindow`, `inBox` / `gridCount`, `query` paginée ; un seul
+  calcul partagé des éléments atténués.
+- [ ] **5. Le store devient une fenêtre** (ce que les vues ouvertes demandent) ; les écritures, l'annulation,
+  le rapprochement avec la base passent par les ids ; exports en flux.
+- [ ] **6. La masse** dans ses propres collections (c), avec une API d'écriture hors Y.Doc et son
+  annulation ; (b) seulement sur demande, après un essai.
+- Décisions attendues : le but (5 M dans le graphe de travail collaboratif, ou en masse à côté d'un graphe
+  de travail plus petit) ; la masse partagée ou non en collaboration ; la politique pour les plugins (qui
+  lisent `elements` / `links` entiers) ; les vocabulaires (valeurs distinctes : collection de compteurs ou
+  primitive du moteur) ; les analyses globales à 5 M (bornées, ou dans un worker qui lit la base).
+
 ## Suggestions et doublons
 
 Calculés aujourd'hui en mémoire sur tout le dossier (fonctions pures de ZN) ; à servir par NeuroneDB,
