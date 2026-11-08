@@ -281,11 +281,12 @@ L'onglet des données importées et la promotion restent en place en attendant, 
   ouverture) ; requêtes du panneau exécutées aussi par NeuroneDB en développement (ou `zn:query:dual`),
   écarts journalisés. e2e : dossier varié par les actions du store, 32 requêtes, aucun écart ; une
   projection faussée en donne 12.
-- [ ] **Avant de retirer le chargement complet** : faire entrer dans le moteur ce que ZN finit encore en
-  mémoire (38 requêtes sur 96 du test de l'évaluateur rendent un sur-ensemble), dans l'ordre :
-  `WITHIN` (par `reach`) ; `from.*`, `to.*` et `in_group` en deux temps (éléments qui répondent, puis
-  liens ou enfants par leurs ids) ; champs d'événements (projetés comme ceux d'un élément) ; `LIKE` et
-  `NEAR` (nouvelles opérations du moteur).
+- [x] **Avant de retirer le chargement complet** : faire entrer dans le moteur ce que ZN finissait en mémoire
+  (38 requêtes sur 96 du test de l'évaluateur rendaient un sur-ensemble ; **aujourd'hui 0**) : `WITHIN`
+  (ancres puis `reach`), `from.*` / `to.*` / `in_group` en deux temps (éléments qui répondent, puis liens ou
+  descendants par leurs ids), champs d'événements (projetés), `LIKE` (opérateur `fuzzy` du moteur), `NEAR`
+  (opérateur `near`), condition sur l'id du document. Reste à ZN : NOT = sur un champ d'événement (« un
+  événement diffère »). e2e : 68 exécutions sur 68 exactes, aucun écart.
 - [ ] Bascule : requêtes du panneau, filtres et recherche servis par NeuroneDB.
 - [ ] **Mesures sur un gros dossier**, en particulier des requêtes sans index (`contains`, `regex`, `not`) :
   elles relisent toute la collection (non mesuré).
