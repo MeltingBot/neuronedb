@@ -149,7 +149,7 @@ export function compileQuery(expr: unknown): Compiled {
 const words = (s: string) => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 /** Fautes admises pour un mot de cette longueur. */
-const allowedTypos = (n: number) => (n <= 3 ? 0 : Math.max(1, Math.floor(n / 5)));
+export const allowedTypos = (n: number) => (n <= 3 ? 0 : Math.max(1, Math.floor(n / 5)));
 
 /** Distance de Levenshtein, abandonnée au-delà de `max`. */
 function boundedDistance(a: string, b: string, max: number): number {

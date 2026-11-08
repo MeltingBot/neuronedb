@@ -113,7 +113,7 @@ async function handle(req: Request): Promise<unknown> {
     case 'ensureNgramIndex':
       return need().ensureNgramIndex(req.collection, req.path, { fold: req.fold, ...req.expr });
     case 'dropIndex':
-      return need().dropIndex(req.collection, req.path, req.expr ?? {});
+      return need().dropIndex(req.collection, req.path, { ...req.expr, ...(req.kind ? { kind: req.kind } : {}) });
     case 'find':
       return need().find(req.collection, { where: req.where, limit: req.limit, after: req.after });
     case 'findIds':

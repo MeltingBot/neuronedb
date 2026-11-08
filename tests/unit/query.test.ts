@@ -115,7 +115,8 @@ describe('query', () => {
       for (const d of docs) model.set(d.id, d);
       for (const id of gone) model.delete(id);
       for (let k = 0; k < 60; k++) {
-        const e = k % 3 === 0 ? indexableExpr(rng, 3) : randomExpr(rng, 3);
+        // Un tiers servi par les index seuls, un sixième leur complément (non d'une réponse exacte)
+        const e = k % 6 === 0 ? indexableExpr(rng, 3) : k % 6 === 3 ? { not: indexableExpr(rng, 2) } : k % 6 === 5 ? { and: [{ not: indexableExpr(rng, 1) }, indexableLeaf(rng)] } : randomExpr(rng, 3);
         const want = [...model.values()].filter((d) => matches(d, compileQuery(e))).map((d) => d.id).sort();
         expect(await all(indexed, e, 1 + randInt(rng, 50))).toEqual(want);
         expect(await all(plain, e, 1000)).toEqual(want);
@@ -146,7 +147,7 @@ describe('query', () => {
         await indexed.putMany('c', [d]);
         model.set(id, d);
       }
-      const e = indexableExpr(rng, 2);
+      const e = k % 2 === 0 ? indexableExpr(rng, 2) : { not: indexableExpr(rng, 2) };
       const want = [...model.values()].filter((d) => matches(d, compileQuery(e))).map((d) => d.id).sort();
       expect(await all(indexed, e, 1 + randInt(rng, 30))).toEqual(want);
     }

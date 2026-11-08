@@ -38,7 +38,7 @@ export type Request =
   | { op: 'flush' }
   | { op: 'compact'; collection: string }
   | { op: 'ensureIndex'; collection: string; path: string; fold?: boolean | 'case'; expr?: IndexExpr }
-  | { op: 'dropIndex'; collection: string; path: string; expr?: IndexExpr }
+  | { op: 'dropIndex'; collection: string; path: string; kind?: 'field' | 'ngram'; expr?: IndexExpr }
   | { op: 'ensureNgramIndex'; collection: string; path: string; fold?: boolean | 'case'; expr?: IndexExpr }
   | { op: 'find'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
   | { op: 'findIds'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }

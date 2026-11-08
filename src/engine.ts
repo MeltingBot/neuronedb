@@ -17,14 +17,14 @@ import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
-import { encodeValue, foldCondition, foldScalar, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, type Condition, type Scalar } from './indexes/fields';
+import { encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, type Condition, type Scalar } from './indexes/fields';
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
 import { NgramIndex, writeNgramIndex } from './storage/ngrams';
-import { gramsNeeded } from './indexes/ngrams';
+import { fuzzyGroups, gramsNeeded, regexGrams, type GramGroup } from './indexes/ngrams';
 import { mergeSegments } from './storage/compact';
-import { compileQuery, matches as matchesQuery, type Compiled, type CompiledLeaf, type QueryExpr } from './planner/query';
+import { allowedTypos, compileQuery, matches as matchesQuery, type Compiled, type CompiledLeaf, type QueryExpr } from './planner/query';
 import { compileValue } from './planner/values';
 import { BloomFilter } from './storage/bloom';
 import { Dictionary } from './storage/dictionary';
@@ -1718,16 +1718,17 @@ export class Engine {
   }
 
   /**
-   * Retire l'index de champ de ce chemin et de cette expression (quel que soit son pliage) : sa
-   * déclaration, puis ses fichiers. Sans effet s'il n'existe pas. Pour changer le pliage d'un index :
-   * le retirer, puis le déclarer à nouveau.
+   * Retire l'index de champ (ou de morceaux de mots, `kind: 'ngram'`) de ce chemin et de cette
+   * expression, quel que soit son pliage : sa déclaration, puis ses fichiers. Sans effet s'il n'existe
+   * pas. Pour changer le pliage d'un index : le retirer, puis le déclarer à nouveau.
    */
-  async dropIndex(collection: string, path: string, opts: IndexExpr = {}): Promise<boolean> {
+  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' } = {}): Promise<boolean> {
     const c = this.existing(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     const { fallback, pick, cast, keyed } = opts;
+    if (opts.kind !== undefined && opts.kind !== 'field' && opts.kind !== 'ngram') throw new NeuroneDBError('INVALID', "dropIndex : kind 'field' ou 'ngram'");
     const probe: IndexSpec = {
-      kind: 'field',
+      kind: opts.kind ?? 'field',
       path,
       fold: false,
       ...(fallback === undefined && pick === undefined && cast === undefined && keyed === undefined
@@ -2066,14 +2067,21 @@ export class Engine {
       for (const p of plans) for (const id of p.ids) ids.add(id);
       return { ids, exact: plans.every((p) => p.exact) };
     }
-    if (q.kind === 'not') return null;
+    if (q.kind === 'not') {
+      // Le complément d'une réponse exacte : tous les ids vivants, sauf elle (sans relire les documents)
+      const p = await this.planQuery(collection, c, q.child);
+      if (p === null || !p.exact) return null;
+      const ids = await this.liveIds(c);
+      for (const id of p.ids) ids.delete(id);
+      return { ids, exact: true };
+    }
     const { leaf } = q;
     // L'id lui-même : les candidats sont les ids donnés (leur existence est vérifiée sur les documents)
     if (leaf.path === 'id' && (leaf.op === 'eq' || leaf.op === 'in') && leaf.fold === undefined) {
       const values = leaf.op === 'eq' ? [leaf.value] : (leaf.value as Scalar[]);
       return { ids: new Set(values.filter((v): v is string => typeof v === 'string')), exact: false };
     }
-    if (leaf.op === 'contains' || leaf.op === 'starts' || leaf.op === 'ends') return this.planNgram(c, q);
+    if (leaf.op === 'contains' || leaf.op === 'starts' || leaf.op === 'ends' || leaf.op === 'regex' || leaf.op === 'fuzzy') return this.planNgram(c, q);
     if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte'].includes(leaf.op)) return null;
     // Une longue liste `in` coûte une recherche dans l'index par valeur : au-delà de PLAN_IN_MAX valeurs,
     // relire les documents (ou passer par une autre condition) revient moins cher
@@ -2093,11 +2101,26 @@ export class Engine {
     return { ids, exact: found.exact };
   }
 
+  /** Ids des documents vivants : ceux des segments (versions masquées écartées) et du delta, sans relire les corps. */
+  private async liveIds(c: Collection): Promise<Set<string>> {
+    const out = new Set<string>();
+    const STEP = 16_384;
+    for (const seg of c.segments) {
+      const masks = c.masks.get(seg.meta.id);
+      for (let a = 0; a < seg.meta.docs; a += STEP) {
+        for (const id of await seg.idsAt(a, Math.min(seg.meta.docs, a + STEP))) if (masks === undefined || !masks.has(id)) out.add(id);
+      }
+    }
+    for (const id of c.docs.keys()) out.add(id);
+    return out;
+  }
+
   /**
-   * Candidats d'une condition `contains`, `starts` ou `ends` par un index de morceaux de mots de la même
-   * expression et d'un pliage qui la sert : dans chaque segment, les documents qui ont tous les
-   * trigrammes du texte (versions masquées écartées), plus ceux du delta qui satisfont la condition.
-   * Toujours à revérifier. null : pas d'index, ou texte trop court.
+   * Candidats d'une condition `contains`, `starts`, `ends`, `regex` ou `fuzzy` par un index de morceaux
+   * de mots de la même expression et d'un pliage qui la sert : dans chaque segment, les documents qui
+   * remplissent l'exigence de la condition sur les trigrammes (versions masquées écartées), plus ceux
+   * du delta qui satisfont la condition. Toujours à revérifier. null : pas d'index, ou aucune exigence
+   * (texte trop court, motif sans littéral sûr, mots trop courts).
    */
   private async planNgram(c: Collection, q: CompiledLeaf): Promise<{ ids: Set<string>; exact: boolean } | null> {
     const { leaf } = q;
@@ -2109,43 +2132,50 @@ export class Engine {
         x.kind === 'ngram' && x.path === leaf.path && canonical({ fallback: x.expr?.fallback, pick: x.expr?.pick, cast: x.expr?.cast }) === shape,
     );
     if (spec === undefined) return null;
-    // Pliage : un index sans accents ni majuscules sert toute condition ; sans les majuscules, une
-    // condition sans pliage ou 'case' ; sans pliage, une condition sans pliage
-    const own = spec.fold === true ? 'all' : spec.fold === 'case' ? 'case' : undefined;
-    if (!(spec.fold === true || leaf.fold === undefined || leaf.fold === own)) return null;
-    const needed = gramsNeeded(leaf.op as 'contains' | 'starts' | 'ends', foldScalar(leaf.value, spec.fold) as string);
-    if (needed === null) return null;
+    let groups: GramGroup[] | null;
+    if (leaf.op === 'fuzzy') {
+      // Le texte approché ignore accents et majuscules : seul un index sans les deux le sert
+      if (spec.fold !== true) return null;
+      groups = fuzzyGroups(foldText(leaf.value), allowedTypos);
+    } else if (leaf.op === 'regex') {
+      // Les littéraux du motif, pliés comme l'index : une valeur qui les contient les contient pliés
+      const g = regexGrams(leaf.value, leaf.flags ?? '');
+      groups = g === null ? null : [{ grams: [...new Set(g.map((x) => foldScalar(x, spec.fold) as string))], min: 0 }];
+      if (groups !== null) groups[0]!.min = groups[0]!.grams.length;
+    } else {
+      // Pliage : un index sans accents ni majuscules sert toute condition ; sans les majuscules, une
+      // condition sans pliage ou 'case' ; sans pliage, une condition sans pliage
+      const own = spec.fold === true ? 'all' : spec.fold === 'case' ? 'case' : undefined;
+      if (!(spec.fold === true || leaf.fold === undefined || leaf.fold === own)) return null;
+      const g = gramsNeeded(leaf.op as 'contains' | 'starts' | 'ends', foldScalar(leaf.value, spec.fold) as string);
+      groups = g === null ? null : [{ grams: g, min: g.length }];
+    }
+    if (groups === null) return null;
     const key = specKey(spec);
     const ids = new Set<string>();
     for (const seg of c.segments) {
       const idx = seg.indexes.get(key);
       if (!(idx instanceof NgramIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
-      // Une liste après l'autre (le cache ne sert qu'une lecture à la fois), intersection depuis la plus courte
-      const lists: Uint32Array[] = [];
-      for (const g of needed) {
-        const l = await idx.positions(g);
-        if (l.length === 0) {
-          lists.length = 0;
-          break;
+      let rows: Set<number> | null = null;
+      for (const group of groups) {
+        // Une liste après l'autre (le cache ne sert qu'une lecture à la fois) ; positions comptées
+        const count = new Map<number, number>();
+        let left = group.grams.length;
+        for (const g of group.grams) {
+          const l = await idx.positions(g);
+          left--;
+          for (const r of l) if (rows === null || rows.has(r)) count.set(r, (count.get(r) ?? 0) + 1);
+          // Plus aucune position ne peut atteindre le minimum
+          if (count.size === 0 && left < group.min) break;
         }
-        lists.push(l);
+        const kept = new Set<number>();
+        for (const [r, n] of count) if (n >= group.min) kept.add(r);
+        rows = kept;
+        if (rows.size === 0) break;
       }
-      if (lists.length === 0) continue;
-      lists.sort((a, b) => a.length - b.length);
-      let rows: number[] = Array.from(lists[0]!);
-      for (const l of lists.slice(1)) {
-        const out: number[] = [];
-        let j = 0;
-        for (const r of rows) {
-          while (j < l.length && l[j]! < r) j++;
-          if (j < l.length && l[j] === r) out.push(r);
-        }
-        rows = out;
-        if (rows.length === 0) break;
-      }
-      if (rows.length === 0) continue;
+      if (rows === null || rows.size === 0) continue;
       const masks = c.masks.get(seg.meta.id);
-      for (const id of await seg.idsAtPositions(rows)) if (masks === undefined || !masks.has(id)) ids.add(id);
+      for (const id of await seg.idsAtPositions([...rows].sort((a, b) => a - b))) if (masks === undefined || !masks.has(id)) ids.add(id);
     }
     for (const doc of c.docs.values()) if (matchesQuery(doc, q)) ids.add(doc.id);
     return { ids, exact: false };

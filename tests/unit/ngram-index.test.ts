@@ -10,7 +10,9 @@ import { DEFAULT_EDGE_FIELDS, Engine, type Doc } from '../../src/engine';
 import { compileQuery, matches, type QueryExpr } from '../../src/planner/query';
 import { MemoryDir } from '../../src/storage/fs';
 import { NgramIndex } from '../../src/storage/ngrams';
-import { gramsNeeded, gramsOf } from '../../src/indexes/ngrams';
+import { fuzzyGroups, gramsNeeded, gramsOf, regexGrams } from '../../src/indexes/ngrams';
+import { allowedTypos, fuzzyText } from '../../src/planner/query';
+import { foldText } from '../../src/indexes/fields';
 
 const WORDS = ['Émilie', 'emilie', 'ÉMILIE', 'Zoé', 'zoe', 'Martin', 'martin', 'Dupont', 'Ötzi', 'ab', 'a', '', '😀x😀', 'naïve', 'NAÏVE', '12', '777'];
 const pick = <T>(rng: Rng, xs: readonly T[]): T => xs[randInt(rng, xs.length)]!;
@@ -26,14 +28,35 @@ function randomDoc(rng: Rng, id: string): Doc {
 
 function randomLeaf(rng: Rng, model: Map<string, Doc>): QueryExpr {
   const fold = pick(rng, [undefined, undefined, 'case', 'all'] as const);
-  const op = pick(rng, ['contains', 'contains', 'starts', 'ends'] as const);
+  const op = pick(rng, ['contains', 'contains', 'starts', 'ends', 'regex', 'fuzzy'] as const);
   // Un morceau d'une valeur présente (long ou court), ou un texte quelconque
   const docs = [...model.values()];
   const source = docs.length > 0 && randInt(rng, 3) > 0 ? String(docs[randInt(rng, docs.length)]!.label ?? pick(rng, WORDS)) : pick(rng, WORDS);
   const cps = Array.from(source);
   const a = randInt(rng, cps.length + 1);
   const b = Math.min(cps.length, a + randInt(rng, 6));
-  const value = op === 'starts' ? cps.slice(0, b - a).join('') : op === 'ends' ? cps.slice(cps.length - (b - a)).join('') : cps.slice(a, b).join('');
+  let value = op === 'starts' ? cps.slice(0, b - a).join('') : op === 'ends' ? cps.slice(cps.length - (b - a)).join('') : cps.slice(a, b).join('');
+  if (op === 'regex') {
+    // Un morceau échappé, entouré de ce qui coupe ou rend facultatif
+    const lit = value.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    const p = pick(rng, [`${lit}`, `^${lit}`, `${lit}$`, `${lit}.*x`, `(a|b)?${lit}`, `${lit}?`, `[a-z]+${lit}\\d*`, `${lit}|zz`, `\\p{L}${lit}`, `${lit}{0,2}`]);
+    const flags = randInt(rng, 4) === 0 ? pick(rng, ['i', 'm', 'u', 'su']) : undefined;
+    let ok = true;
+    try {
+      new RegExp(p, flags);
+    } catch {
+      ok = false; // motif tiré invalide (quantificateur sur rien…) : le morceau seul
+    }
+    return { path: pick(rng, ['label', 'tags']), op, value: ok ? p : lit || 'x', ...(ok && flags ? { flags } : {}) } as QueryExpr;
+  }
+  if (op === 'fuzzy') {
+    // Un morceau avec une faute ou deux
+    const w = Array.from(value);
+    if (w.length > 4 && randInt(rng, 2) === 0) w.splice(randInt(rng, w.length), 1);
+    if (w.length > 4 && randInt(rng, 2) === 0) w[randInt(rng, w.length)] = 'x';
+    value = w.join('') + (randInt(rng, 3) === 0 ? ' ' + pick(rng, WORDS) : '');
+    return { path: pick(rng, ['label', 'tags']), op, value } as QueryExpr;
+  }
   switch (randInt(rng, 4)) {
     case 0:
       return { path: 'tags', op, value, ...(fold ? { fold } : {}) };
@@ -78,6 +101,72 @@ describe('index de morceaux de mots', () => {
     expect(gramsNeeded('starts', 'ab')).toEqual(['\u0002ab']);
     expect(gramsNeeded('ends', '77')).toEqual(['77\u0003']);
     expect(gramsNeeded('starts', 'a')).toBeNull();
+  });
+
+  it('extraction des littéraux d’un motif : un texte que le motif reconnaît contient tous les trigrammes exigés', () => {
+    const rng = createRng('ngram', 'regex');
+    const atoms = ['a', 'b', 'é', '1', '.', '\\d', '\\u0061', '\\x62', '\\.', '[ab]', '[^a]', '(a|b)', '(?:ab)', '(?=a)', '\\b', 'ab', 'ba'];
+    const quants = ['', '', '', '?', '*', '+', '{2}', '{0,1}', '{1,2}', '??', '+?'];
+    let checked = 0;
+    for (let n = 0; n < 80_000; n++) {
+      const parts = Array.from({ length: 1 + randInt(rng, 4) }, () => pick(rng, atoms) + pick(rng, quants));
+      let pattern = (randInt(rng, 3) === 0 ? '^' : '') + parts.join('') + (randInt(rng, 3) === 0 ? '$' : '');
+      if (randInt(rng, 8) === 0) pattern += '|' + pick(rng, atoms);
+      const flags = pick(rng, ['', '', '', 'm', 'u', 's', 'i']);
+      if (flags === 'u') pattern = pattern.replace('[ab]', '\\p{L}');
+      let re: RegExp;
+      try {
+        re = new RegExp(pattern, flags);
+      } catch {
+        continue;
+      }
+      const need = regexGrams(pattern, flags);
+      if (need === null) continue;
+      for (let t = 0; t < 60; t++) {
+        const text = Array.from({ length: randInt(rng, 14) }, () => pick(rng, ['a', 'a', 'b', 'b', 'a', 'b', 'é', '1', '.', '\n'])).join('');
+        if (!re.test(text)) continue;
+        const have = gramsOf(text);
+        for (const g of need) expect(have.has(g), `${pattern} /${flags} sur ${JSON.stringify(text)} : ${JSON.stringify(g)}`).toBe(true);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(3000);
+    expect(regexGrams('abc|d')).toBeNull();
+    expect(regexGrams('abc', 'i')).toBeNull();
+    expect(regexGrams('^Ana .*9$')).toEqual(['\u0002An', 'Ana', 'na ']);
+    expect(regexGrams('\\u0061bc')).toBeNull();
+    expect(regexGrams('\\p{Script=Latin}', 'u')).toBeNull();
+  });
+
+  it('seuil du texte approché : un texte que la requête reconnaît atteint le minimum de chaque mot', () => {
+    const rng = createRng('ngram', 'fuzzy');
+    const letters = ['a', 'b', 'c', 'd', 'e', 'é', 'o'];
+    const word = () => Array.from({ length: 2 + randInt(rng, 9) }, () => pick(rng, letters)).join('');
+    let checked = 0;
+    for (let n = 0; n < 20_000; n++) {
+      const words = Array.from({ length: 1 + randInt(rng, 3) }, word);
+      const text = words.join(pick(rng, [' ', '-', ', ']));
+      // Requête : des mots du texte (ou leur début), avec des fautes (retrait, ajout, remplacement)
+      const query = Array.from({ length: 1 + randInt(rng, 2) }, () => {
+        const w = Array.from(pick(rng, words));
+        const cut = randInt(rng, 3) === 0 ? w.slice(0, Math.max(1, w.length - randInt(rng, 3))) : w;
+        for (let e = randInt(rng, 3); e > 0 && cut.length > 0; e--) {
+          const at = randInt(rng, cut.length);
+          const k = randInt(rng, 3);
+          if (k === 0) cut.splice(at, 1);
+          else if (k === 1) cut.splice(at, 0, pick(rng, letters));
+          else cut[at] = pick(rng, letters);
+        }
+        return cut.join('');
+      }).join(' ');
+      if (!fuzzyText(text, query)) continue;
+      const groups = fuzzyGroups(foldText(query), allowedTypos);
+      if (groups === null) continue;
+      const have = gramsOf(foldText(text));
+      for (const g of groups) expect(g.grams.filter((x) => have.has(x)).length, `${JSON.stringify(text)} ~ ${JSON.stringify(query)}`).toBeGreaterThanOrEqual(g.min);
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(2000);
   });
 
   it('avec ou sans index, page par page, à travers vidages, compactions et réouverture : les ids de l’évaluation directe', async () => {
@@ -146,6 +235,27 @@ describe('index de morceaux de mots', () => {
       expect((await db.query('c', e)).ids.sort(), JSON.stringify(e)).toEqual(want);
       expect(spy.mock.calls.length > 0, JSON.stringify(e)).toBe(viaIndex);
     }
+    db.close();
+  });
+
+  it('le texte approché par un index sans accents ni majuscules ; dropIndex change le pliage', async () => {
+    const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 10 });
+    await db.ensureCollection('c');
+    await db.ensureNgramIndex('c', 'label', { fold: 'case' });
+    await db.putMany('c', [{ id: 'a', label: 'Anna Martin 4242' }, { id: 'b', label: 'Ana Martín' }, { id: 'c', label: 'Zoé Dupont' }]);
+    await db.flush();
+    const spy = vi.spyOn(NgramIndex.prototype, 'positions');
+    const e: QueryExpr = { path: 'label', op: 'fuzzy', value: 'anna martn 4242' };
+    expect((await db.query('c', e)).ids).toEqual(['a']);
+    expect(spy.mock.calls.length).toBe(0); // pliage 'case' : ne sert pas le texte approché
+    expect(await db.dropIndex('c', 'label', { kind: 'ngram' })).toBe(true);
+    await db.ensureNgramIndex('c', 'label', { fold: true });
+    spy.mockClear();
+    expect((await db.query('c', e)).ids).toEqual(['a']);
+    expect((await db.query('c', { path: 'label', op: 'fuzzy', value: 'martin' })).ids).toEqual(['a', 'b']);
+    expect(spy.mock.calls.length).toBeGreaterThan(0);
+    expect(await db.dropIndex('c', 'label', { kind: 'ngram' })).toBe(true);
+    expect(db.collections().find((x) => x.name === 'c')!.indexes).toEqual([]);
     db.close();
   });
 
