@@ -327,9 +327,12 @@ L'onglet des données importées et la promotion restent en place en attendant, 
     100 000 clés par segment. Requêtes par un index, à 100 000 éléments : libellé 91 → 6 ms,
     `from.label` 107 → 6 ms, `ville` 18 → 5 ms, `naissance <` 90 → 13 ms, `in_group` 24 → 3 ms. Clés du
     delta gardées triées par index de champ entre deux écritures.
-  - [ ] `WITHIN` : 0,63 s à 1 saut, 2,1 s à 2 sauts quand la liste des liens est découpée en `in` de
-    1 000 ; non découpée (relecture des liens), 0,55 et 0,63 s : gardé ainsi. À faire : les liens entre
-    un ensemble de nœuds, dans le moteur (par l'adjacence, sans relire les liens).
+  - [x] `WITHIN` côté liens par `edgesAmong` (moteur : les arêtes entre un ensemble de nœuds, par le CSR
+    et `docPos`, sans relire les documents) : 0,55 → 0,21 s à 1 saut, 0,63 → 0,29 s à 2 sauts (des `in`
+    de 1 000 ids donnaient 0,63 et 2,1 s). Une propriété `country` de valeur Date garde le texte que ZN
+    compare (`asText`).
+  - **Le panneau répond encore par l'évaluateur de ZN en mémoire** : NeuroneDB tourne à côté pour
+    comparer (développement, ou `zn:query:dual`). Les gains mesurés ne se voient qu'après la bascule.
 - [ ] Ce socle sert **la recherche, les filtres et les analyses** aussi (demande de l'utilisateur), pas
   seulement le panneau des requêtes.
 - [ ] Bascule : requêtes du panneau, filtres, recherche et analyses servis par NeuroneDB.
