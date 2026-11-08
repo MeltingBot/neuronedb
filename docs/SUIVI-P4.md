@@ -360,9 +360,11 @@ L'onglet des données importées et la promotion restent en place en attendant, 
     en date 16,2 et en jour 16,2, trigrammes du libellé 10,4, mots 4,1, points 0,2 ; le reste (index
     plein texte, extrémités des liens, groupes, autres tables) ~45 Mo. Chaque clé d'un index de champ
     porte l'id complet du document.
-  - [ ] Réduire la place : sans index `dossierId` dans une base par dossier ; égalité de date traduite en
-    intervalle sur l'instant (sans les deux index « jour ») ; puis, à mesurer, compression des blocs
-    avant chiffrement (format) ou listes de positions à la place des ids dans les clés.
+  - [x] Réduire la place, gains simples (choix de l'utilisateur) : sans index `dossierId` dans une base
+    par dossier (les ids par `id exists`), égalité de date en `between` sur l'instant (sans les deux index
+    « jour »), retirés à l'ouverture des bases existantes : 348 → 306 Mo.
+  - [ ] À mesurer avant de proposer : compression des blocs avant chiffrement (format), ou positions à la
+    place des ids dans les clés des index de champ.
   - [x] Lecture d'une plage d'index bornée à sa fin (dichotomie) : une plage étroite décodait jusqu'à
     100 000 clés par segment. Requêtes par un index, à 100 000 éléments : libellé 91 → 6 ms,
     `from.label` 107 → 6 ms, `ville` 18 → 5 ms, `naissance <` 90 → 13 ms, `in_group` 24 → 3 ms. Clés du
