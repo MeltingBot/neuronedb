@@ -244,7 +244,9 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
 - **La base ne répond pas pendant une compaction complète** (`compact`, `commit` d'un chargement en
   plusieurs lots) : le Worker traite les requêtes une à une. La compaction automatique ne réécrit que
   les petits segments, et ceux dont la moitié des lignes est supprimée (une grosse suppression dans un
-  gros segment le réécrit donc pendant l'écriture qui la valide). Une compaction complète de 5 M d'appels a pris 14 s (mesure d'avant le
+  gros segment le réécrit donc pendant l'écriture qui la valide). C'est vrai aussi à l'**ouverture** : une base
+  laissée par une version d'avant avec un gros segment à moitié supprimé est réécrite dans `open()`,
+  qui peut alors durer plusieurs secondes (durée non mesurée). Une compaction complète de 5 M d'appels a pris 14 s (mesure d'avant le
   durcissement, à refaire au prochain jalon des bancs).
 - `stats()` rend l'état du cache, la mémoire résidente, les collections et la taille du journal.
 

@@ -425,6 +425,9 @@ les vues pilotées par requête servent les trois.
   fin ouverte, puis revérification ; propriétés de date par l'index par clé ; mode création par
   `createdAt`. Primitives qui manqueraient : fin ouverte, parcours des clés seules, min et max, comptes
   par tranche, rang.
+  - Relevé : l'index de points du canevas (`position.x/y`) donne des coordonnées **relatives** pour les
+    enfants d'un groupe (chaînées dans les groupes imbriqués). Tout `inBox` sur les éléments doit écarter
+    les enfants et les retrouver par leurs groupes (index `isGroup` et `parentGroupId`).
   - **Décisions de l'utilisateur (2026-11-09)** : ordre canonique (date de création, id) pour les liens
     et les éléments ; la chronologie affiche aussi `link.date` (un instant) ; en onglet, elle garde les
     membres seuls (le code mort des fantômes de la chronologie sera retiré) ; relais : le tampon gardé
