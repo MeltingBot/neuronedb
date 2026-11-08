@@ -42,12 +42,14 @@ interface Store {
   remove(ids: string[]): Promise<void>;
   get(id: string): Promise<Doc | null>;
   close(): Promise<void>;
+  /** NeuroneDB seulement : la base, pour la phase des abonnements. */
+  db?: NeuroneDB;
 }
 
 async function openNeurone(key: Uint8Array | undefined): Promise<Store> {
   const db = await NeuroneDB.open({ name: 'ops', key });
   await db.ensureCollection('el');
-  return { put: (d) => db.putMany('el', d), remove: (ids) => db.deleteMany('el', ids), get: (id) => db.get('el', id), close: () => db.close() };
+  return { put: (d) => db.putMany('el', d), remove: (ids) => db.deleteMany('el', ids), get: (id) => db.get('el', id), close: () => db.close(), db };
 }
 
 class OpsDexie extends Dexie {
@@ -165,6 +167,36 @@ async function run(): Promise<unknown> {
   }
   result.flushPhase = { batch: 1000, calls: ms.length, p50: round(pct(ms, 0.5)), max: round(Math.max(...ms)) };
   log(`lots de 1 000 jusqu'à ${next} documents : p50 ${round(pct(ms, 0.5))} ms, max ${round(Math.max(...ms))} ms`);
+  // Abonnements (NeuroneDB) : 200 déplacements d'un élément, sans puis avec 16 vues inBox en mosaïque sur
+  // le canevas. Mesure : écriture puis lecture d'un id (la lecture attend la réévaluation des vues).
+  if (store.db !== undefined) {
+    const db = store.db;
+    await db.ensurePointIndex('el', 'canevas', { x: 'position.x', y: 'position.y' });
+    const move = async () => {
+      const t1 = performance.now();
+      await store.put([element(rng, ids[randInt(rng, ids.length)]!)]);
+      await store.get(ids[0]!);
+      return performance.now() - t1;
+    };
+    const phase = async () => {
+      const xs: number[] = [];
+      for (let m = 0; m < 200; m++) xs.push(await move());
+      return { p50: round(pct(xs, 0.5)), p95: round(pct(xs, 0.95)), max: round(Math.max(...xs)) };
+    };
+    const without = await phase();
+    let notes = 0;
+    const stops: (() => Promise<void>)[] = [];
+    for (let i = 0; i < 4; i++) {
+      for (let j = 0; j < 4; j++) {
+        const rect = { minX: -2000 + 1000 * i, minY: -2000 + 1000 * j, maxX: -2000 + 1000 * i + 999, maxY: -2000 + 1000 * j + 999 };
+        stops.push(await db.subscribe({ op: 'inBox', collection: 'el', name: 'canevas', rect, limit: 100_000 }, () => notes++));
+      }
+    }
+    const subscribed = await phase();
+    for (const s of stops) await s();
+    result.subscribe = { docs: next, views: 16, moves: 200, without, subscribed, notifications: notes - 16 };
+    log(`déplacements, sans abonnement : p50 ${without.p50} ms ; avec 16 vues : p50 ${subscribed.p50} ms, p95 ${subscribed.p95} ms (${notes - 16} notifications)`);
+  }
   await store.close();
   const est = await navigator.storage.estimate();
   result.storageBytes = est.usage ?? null;

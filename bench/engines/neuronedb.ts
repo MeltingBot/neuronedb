@@ -78,8 +78,10 @@ export class NeuroneDBEngine implements GraphEngine {
   }
 
   /** Ferme puis rouvre la base : caches du moteur vides (mesure à froid). */
-  async reopen(): Promise<void> {
+  async reopen(onStep?: (s: string) => void): Promise<void> {
+    onStep?.('fermeture');
     await this.close();
+    onStep?.('ouverture');
     this.db = await this.connect();
   }
 

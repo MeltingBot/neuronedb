@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util';
 import { chromium, firefox, type BrowserType, type Page } from 'playwright';
 import { createServer } from 'vite';
 
-const { values } = parseArgs({ options: { browsers: { type: 'string', default: 'chromium,firefox' }, kills: { type: 'string', default: '3' }, 'memory-out': { type: 'string' } } });
+const { values } = parseArgs({ options: { browsers: { type: 'string', default: 'chromium,firefox' }, kills: { type: 'string', default: '3' }, 'memory-out': { type: 'string' }, 'memory-edges': { type: 'string', default: '100000' }, 'memory-fiches': { type: 'string', default: '30000' } } });
 const memory: Record<string, unknown> = {};
 const root = resolve(import.meta.dirname, '../..');
 const BROWSERS: Record<string, BrowserType> = { chromium, firefox };
@@ -102,8 +102,8 @@ try {
       for (const cache of [16, 64]) {
         const mctx = await mbrowser.newContext();
         const mp = await mctx.newPage();
-        await mp.goto(url(`memory.html?cache=${cache}`));
-        await mp.waitForFunction(() => (window as unknown as { __result?: unknown }).__result !== undefined, null, { timeout: 300_000, polling: 500 });
+        await mp.goto(url(`memory.html?cache=${cache}&edges=${values['memory-edges']}&fiches=${values['memory-fiches']}`));
+        await mp.waitForFunction(() => (window as unknown as { __result?: unknown }).__result !== undefined, null, { timeout: 1_800_000, polling: 1000 });
         runs[cache] = (await mp.evaluate(() => (window as unknown as { __result: M }).__result))!;
         await mctx.close();
         if (!runs[cache]!.ok || !runs[cache]!.available) break;
