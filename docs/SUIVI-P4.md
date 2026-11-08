@@ -440,6 +440,10 @@ les vues pilotées par requête servent les trois.
   - [x] **Liste des valeurs ramenée à sa taille** après le chargement (sans changer le format) : Y.Doc
     seul 148 → 102 Mo (−31 %), dossier ouvert 240 → 195 Mo, à 10 000 éléments.
   - [ ] Ne plus écrire `position` ni `_meta` à chaque déplacement (2 traces au lieu de 4).
+  - Déjà vrai aujourd'hui : étiquettes, propriétés, événements et apparence sont chacun **un bloc** ;
+    deux ajouts simultanés d'étiquettes au même élément, un seul reste (la dernière écriture gagne).
+    Regrouper plus de champs étendrait cette perte ; à l'inverse, des étiquettes rangées pour fusionner
+    (et des écritures ciblées : `addTags`, `setProperties`) la supprimeraient.
   - [ ] Changer de forme (décision de l'utilisateur) : champs souvent modifiés à part et le reste en un
     bloc (−64 % estimé, ~−76 % en chaîne), ou une valeur par élément (−75 à −90 %) ; l'édition simultanée
     de deux champs d'un bloc devient « la dernière gagne » ; migration par dossier (`yFormat` dans le
