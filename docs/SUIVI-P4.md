@@ -405,6 +405,29 @@ les vues pilotées par requête servent les trois.
   et doublons de libellé par requête, comptes par `count`.
 - [ ] **3. Canevas par la zone visible** (drapeau) : `inBox` + `edgesAmong` + `getMany`, vue d'ensemble par
   `gridCount` ; comparé aux tableaux complets sur des zones aléatoires (onglets, filtres, temps).
+  Conception (2026-11-09) : aujourd'hui le canevas donne à React Flow **tous** les nœuds qui passent les
+  filtres (React Flow ne monte que ceux dont le rectangle touche la vue) ; dépendent de tout le dossier :
+  degrés (taille par nombre de liens, qui déplace aussi le coin du nœud), fantômes d'onglet, position des
+  groupes parents (enfants en coordonnées relatives), extrémités lointaines des liens, classement
+  temporel par les liens incidents, liste des dates du navigateur temporel, compteurs, mini-carte,
+  `fitView`, guides d'alignement ; l'**ordre** des liens compte (faisceaux, plafond de 800, courbure des
+  parallèles) et vient du Y.Map. Plan : (0) ordre canonique (createdAt, id) sur le chemin actuel ;
+  (1) fonction pure `canvasDisplay(tranche, lignes, état, vue)` et collecte en mémoire, identiques à
+  aujourd'hui ; (2) collecte par le moteur, en ids (inBox élargi, groupes et enfants, liens incidents,
+  fantômes par `adjacent`), test différentiel sur vues aléatoires ; (3) branchement derrière
+  `zn:view:engine`, repli sur la mémoire si `inBox` est tronqué ; déplacement de la vue comme MassLayer
+  (après 120 ms d'arrêt, zone servie élargie, réponse dépassée jetée). Index à ajouter : `isGroup`,
+  `visual.customWidth/Height`. Primitives qui manqueraient : degrés d'un ensemble d'ids, emprise d'un
+  index de points.
+- [ ] **Chronologie par la période** : squelette compact de tous les items (rangs, total, bornes,
+  densité, histogramme en heure locale) et lignes complètes pour les seuls items visibles, par
+  `inWindow` (événements, `dateRange` des liens) avec une fenêtre élargie (précision des dates) et une
+  fin ouverte, puis revérification ; propriétés de date par l'index par clé ; mode création par
+  `createdAt`. Primitives qui manqueraient : fin ouverte, parcours des clés seules, min et max, comptes
+  par tranche, rang.
+  - Relevé en passant : la chronologie ignore `link.date` (seul `dateRange` d'un lien y figure) ; ses
+    fantômes d'onglet (`tabStore.ghostIds`) ne sont jamais remplis : en onglet, elle ne montre que les
+    membres, quand le canevas montre aussi les fantômes.
 - [ ] **4. Chronologie, carte, matrice** par `inWindow`, `inBox` / `gridCount`, `query` paginée ; un seul
   calcul partagé des éléments atténués.
 - [ ] **5. Le store devient une fenêtre** (ce que les vues ouvertes demandent) ; les écritures, l'annulation,
