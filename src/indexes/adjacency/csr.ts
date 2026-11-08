@@ -52,9 +52,9 @@ export class EdgeBuffer {
   }
 }
 
-/** Décalage qui rend positif tout entier sûr : clé triable sur 54 bits, découpée en deux mots. */
-const SHIFT = 2 ** 53;
 const WORD = 2 ** 32;
+/** Mot haut d'un entier sûr (≥ −2^21), décalé pour être positif : clé triable sur 54 bits, en deux mots. */
+const HIGH_SHIFT = 2 ** 21;
 
 /** Ordre des arêtes par horodatage croissant, par tri radix stable (LSD, 4 passes de 16 bits) ; identité si déjà trié. */
 export function chronologicalOrder(e: EdgeBuffer): Uint32Array {
@@ -67,10 +67,13 @@ export function chronologicalOrder(e: EdgeBuffer): Uint32Array {
   const lo = new Uint32Array(m);
   const hi = new Uint32Array(m);
   for (let i = 0; i < m; i++) {
-    const k = e.t[i]! + SHIFT; // entier dans [0, 2^54), exact en f64
-    const h = Math.floor(k / WORD);
-    hi[i] = h;
-    lo[i] = k - h * WORD;
+    // Découpé sans dépasser 2^53 : t + 2^53 ne serait pas exact (au-delà de 2^53, une f64 ne représente
+    // que les entiers pairs, et deux dates voisines prendraient la même clé). h·2^32 et t − h·2^32 sont
+    // exacts pour |t| < 2^53 ; t − h·2^32 est dans [0, 2^32).
+    const t = e.t[i]!;
+    const h = Math.floor(t / WORD);
+    hi[i] = h + HIGH_SHIFT;
+    lo[i] = t - h * WORD;
   }
   let tmp = new Uint32Array(m);
   const count = new Uint32Array(0x10001);
