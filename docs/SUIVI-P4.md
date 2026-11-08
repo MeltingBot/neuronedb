@@ -9,7 +9,9 @@ Lieux :
   jamais modifié ; la copie suit ses versions (`git fetch prod`).
 
 Décisions prises :
-- une seule base NeuroneDB pour tous les dossiers ;
+- **une base NeuroneDB par dossier** (2026-11-08, revient sur le choix d'une seule base : un second onglet
+  ZN aurait été bloqué quel que soit le dossier ouvert). Les données communes à tous les dossiers restent
+  dans une petite base IndexedDB, qui accepte plusieurs onglets ;
 - Y.js reste la référence des données éditées et de la collaboration ;
 - le format courant s'appelle format 3 (DESIGN, décision 16) ;
 - ordre de travail : palier 1, puis palier 2 (gros volumes), puis le moteur de requêtes, puis les analyses
@@ -33,41 +35,54 @@ Décisions prises :
 - [x] **Comptes de l'accueil** gardés entre deux écritures.
 - [x] **Schémas** : `docs/modele-donnees.svg` (NeuroneDB) ; `docs/flux-donnees-zn.svg` dans la copie de ZN.
 
-## Palier 1 : plus de Dexie (sauf la clé)
+## Palier 1 : les données des dossiers dans NeuroneDB
 
-But : toutes les tables de ZN dans la base NeuroneDB, chiffrées, index compris. Y.js reste la référence
-des données éditées ; l'usage de ZN ne change pas.
+But : chaque dossier a sa base NeuroneDB, chiffrée index compris. Les données communes restent dans une
+petite base IndexedDB (Dexie), qui accepte plusieurs onglets. Y.js reste la référence des données
+éditées ; l'usage de ZN ne change pas.
 
-Tables à porter (nombre de fichiers de ZN qui y accèdent directement) :
+Conception :
+- [x] Interface renommée `StorageAdapter` (ZN, commit `a23c0df`).
+- [ ] Registre unique des tables : nom, index, clé, base du dossier ou base commune. Toutes les
+  opérations globales s'en servent (bascules, rechiffrement, purge, contrôle de purge, tests).
+- [ ] Accès par dossier : chaque lecture ou écriture désigne son dossier (les 15 lectures par id seul
+  sont à revoir une par une).
+- [ ] Une base par dossier, ouverte quand le dossier sert, fermée ensuite ; deux noms en alternance pour
+  le rechiffrement.
+- [ ] Le même dossier dans un second onglet : refus clair (`BUSY`), mode collaboratif de ZN.
 
-- [ ] Interface de stockage étendue aux autres tables. Les dépôts passent par elle, comme pour les
-  éléments et les liens.
-- [ ] `dossiers` (25 fichiers)
+Tables d'un dossier, vers sa base NeuroneDB (nombre de fichiers de ZN qui y accèdent directement) :
+- [ ] `elements`, `links` : déjà derrière l'interface ; à passer dans la base du dossier.
 - [ ] `views` (8)
 - [ ] `reports` (7)
 - [ ] `canvasTabs` (6)
 - [ ] `savedQueries` (6)
 - [ ] `comments` (6) : zone d'import, migrée vers le Y.Doc
-- [ ] `assets` (5) : métadonnées des médias ; les fichiers restent dans OPFS
-- [ ] `pluginData` (4)
-- [ ] `tagSets` (3)
-- [ ] `jsonMappings` (2)
-- [ ] `customIcons` (2)
-- [ ] `_encryptionMeta` **reste hors de NeuroneDB**, dans une petite base IndexedDB : la DEK enveloppée
-  qu'elle contient sert à ouvrir NeuroneDB.
-- [ ] Écritures sur plusieurs tables atomiques (`writeMany`) : suppression d'un dossier, restauration
-  d'une sauvegarde, import.
-- [ ] Contrôle de purge étendu à toutes les tables.
-- [ ] Bascules et rechiffrement étendus à toutes les tables.
-- [ ] Les 4 tables aujourd'hui en clair (tagSets, savedQueries, customIcons, jsonMappings) chiffrées
-  dans NeuroneDB.
-- [ ] **API des plugins** : `api.db` donne aujourd'hui la base Dexie brute. Décision à prendre : période
-  de compatibilité, ou API neutre seule. Vérifier aussi si les écritures d'un plugin par les
-  repositories contournent le Y.Doc.
-- [ ] **Passage d'une installation existante** (Dexie → NeuroneDB) à l'ouverture de ZN v3, et retour
-  arrière possible.
-- [ ] Suite e2e entièrement verte sous Dexie et sous NeuroneDB.
-- [ ] Mesures dans le navigateur : ouverture, accueil, comptes, suppression d'un dossier.
+- [ ] `assets` (5) : métadonnées des médias ; les fichiers restent dans OPFS. **Avant** : mesurer une
+  ligne de plusieurs Mo dans le journal (mémoire, réouverture), et décider de l'API des plugins
+  (OneNeurone écrit dans `api.db.assets`).
+- [ ] `pluginData` (4), pour les clés propres à un dossier.
+
+Données communes, dans la base IndexedDB :
+- [ ] `dossiers` (25 fichiers), avec les comptes d'éléments et de liens pour l'accueil, tenus à jour à
+  chaque écriture et vérifiés à l'ouverture du dossier.
+- [ ] `tagSets`, `customIcons`, `jsonMappings`, `pluginData` globales, `_encryptionMeta`.
+- [ ] Chiffrer les 4 tables aujourd'hui en clair (tagSets, savedQueries, customIcons, jsonMappings) :
+  savedQueries part dans la base du dossier ; les 3 autres demandent une migration de la base commune.
+
+Opérations :
+- [ ] Suppression d'un dossier : suppression de sa base (effacement réel, immédiat).
+- [ ] Écritures sur plusieurs tables d'un dossier atomiques (`writeMany`) : import, restauration.
+- [ ] Dossier fermé (import, export depuis l'accueil, sauvegarde de tous les dossiers) : sa base ouverte
+  le temps de l'opération.
+- [ ] Contrôle de purge étendu.
+- [ ] Bascules Dexie ↔ NeuroneDB et rechiffrement, dossier par dossier.
+- [ ] **API des plugins** : `api.db` donne la base Dexie brute. Décision à prendre (compatibilité ou API
+  neutre). Vérifier si les écritures d'un plugin par les repositories contournent le Y.Doc.
+- [ ] Passage d'une installation existante (Dexie → NeuroneDB) à l'ouverture de ZN v3, retour arrière
+  possible.
+- [ ] Suite e2e entièrement verte sous Dexie et sous NeuroneDB ; test de deux onglets sur deux dossiers.
+- [ ] Mesures dans le navigateur : ouverture d'un dossier, accueil, suppression.
 
 ## Palier 2 : gros volumes
 
