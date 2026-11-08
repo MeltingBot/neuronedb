@@ -18,7 +18,7 @@ import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, type Condition, type Scalar } from './indexes/fields';
-import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec } from './indexes/specs';
+import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
 import { NgramIndex, writeNgramIndex } from './storage/ngrams';
@@ -1830,11 +1830,19 @@ export class Engine {
    * `inWindow`. Un document sans début numérique n'y est pas ; sans fin (ou fin antérieure), c'est un
    * instant. Sur une collection d'arêtes, `start` peut être le champ `at` déclaré.
    */
-  async ensureIntervalIndex(collection: string, name: string, fields: { start: string; end?: string }): Promise<void> {
+  async ensureIntervalIndex(collection: string, name: string, fields: { start: string; end?: string } & IntervalExpr): Promise<void> {
     checkName(name);
     parsePath(fields?.start);
     if (fields.end !== undefined) parsePath(fields.end);
-    await this.declareIndex(collection, { kind: 'interval', name, start: fields.start, ...(fields.end === undefined ? {} : { end: fields.end }) });
+    const { fallback, cast, each } = fields;
+    if (each !== undefined) parsePath(each);
+    const expr: IntervalExpr | undefined =
+      (fallback === undefined || fallback.length === 0) && cast === undefined && each === undefined
+        ? undefined
+        : { ...(fallback && fallback.length > 0 ? { fallback } : {}), ...(cast ? { cast: Array.isArray(cast) ? cast : [cast] } : {}), ...(each !== undefined ? { each } : {}) };
+    // Validée comme une expression de valeur (mêmes conversions que les requêtes)
+    if (expr !== undefined) compileValue({ path: fields.start, ...(expr.fallback ? { fallback: expr.fallback } : {}), ...(expr.cast ? { cast: expr.cast } : {}) });
+    await this.declareIndex(collection, { kind: 'interval', name, start: fields.start, ...(fields.end === undefined ? {} : { end: fields.end }), ...(expr ? { expr } : {}) });
   }
 
   /**
@@ -2664,11 +2672,7 @@ export class Engine {
       const span = (seg.meta.indexes?.[key] as IndexFiles | undefined)?.maxSpan ?? 0;
       return encodeValue(t0 - span);
     };
-    const startParts = parsePath(spec.start);
-    const deltaKeys = (d: Doc) => {
-      const s = numberAt(d, startParts);
-      return s === undefined ? [] : [encodeValue(s) + '\u0000' + d.id];
-    };
+    const deltaKeys = (d: Doc) => [...new Set(intervalsOf(d, spec).map((iv) => iv.start))].map((s) => encodeValue(s) + '\u0000' + d.id);
     // Intervalles longs gardés à part : revérifiés directement, quelle que soit leur date de début.
     const longKeys = (seg: Segment) =>
       ((seg.meta.indexes?.[key] as IndexFiles | undefined)?.long ?? []).filter(([, s, e]) => s <= t1 && e >= t0).map(([id, s]) => encodeValue(s) + '\u0000' + id);
@@ -2681,10 +2685,7 @@ export class Engine {
       hi,
       q.after,
       limit,
-      (d) => {
-        const iv = intervalOf(d, spec);
-        return iv !== null && iv.start <= t1 && iv.end >= t0;
-      },
+      (d) => intervalsOf(d, spec).some((iv) => iv.start <= t1 && iv.end >= t0),
       longKeys,
     );
   }
@@ -2940,10 +2941,7 @@ export class Engine {
       case 'inWindow': {
         const spec = c.meta.indexes.find((x) => x.kind === 'interval' && x.name === q.name);
         if (spec === undefined || spec.kind !== 'interval') return true;
-        enters = (d) => {
-          const iv = intervalOf(d, spec);
-          return iv !== null && iv.start <= q.window[1] && iv.end >= q.window[0];
-        };
+        enters = (d) => intervalsOf(d, spec).some((iv) => iv.start <= q.window[1] && iv.end >= q.window[0]);
         break;
       }
       case 'search': {

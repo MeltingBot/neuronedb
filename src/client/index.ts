@@ -4,7 +4,7 @@
 import type { CollectionInfo, Contact, Doc, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
 import type { Condition } from '../indexes/fields';
 import type { QueryExpr } from '../planner/query';
-import type { IndexExpr } from '../indexes/specs';
+import type { IndexExpr, IntervalExpr } from '../indexes/specs';
 import type { Rect } from '../storage/points';
 import { isBaseName, unpackAdjacent, type PackedAdjacent } from '../shared';
 import { fromShape, NeuroneDBError } from '../errors';
@@ -491,8 +491,9 @@ export class NeuroneDB {
    * Index d'intervalles `name` (début, et fin facultative, en nombres : des ms), requis par `inWindow`.
    * Un document sans début n'y est pas (comme dans une timeline) ; sans fin, c'est un instant.
    */
-  ensureIntervalIndex(collection: string, name: string, fields: { start: string; end?: string }): Promise<void> {
-    return this.call({ op: 'ensureIntervalIndex', collection, name, start: fields.start, end: fields.end });
+  ensureIntervalIndex(collection: string, name: string, fields: { start: string; end?: string } & IntervalExpr): Promise<void> {
+    const { start, end, ...expr } = fields;
+    return this.call({ op: 'ensureIntervalIndex', collection, name, start, end, ...(Object.keys(expr).length > 0 ? { expr } : {}) });
   }
 
   /**

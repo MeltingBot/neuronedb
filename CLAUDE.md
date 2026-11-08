@@ -80,7 +80,7 @@ await db.findIds('fiches', { where: { pays: 'FR' }, limit, after }); // ids seul
 await db.count('fiches', { where: { pays: { in: ['FR', 'BE'] } } }); // nombre, sans relire les documents (égalité ou in)
 await db.ensurePointIndex('elements', 'canevas', { x: 'position.x', y: 'position.y' });
 await db.inBox('elements', 'canevas', { minX, minY, maxX, maxY }, { limit }); // { docs, truncated }
-await db.ensureIntervalIndex('elements', 'chrono', { start: 'debut', end: 'fin' });
+await db.ensureIntervalIndex('elements', 'chrono', { start: 'debut', end: 'fin' }); // + fallback, cast: ['instant'], each: 'evenements'
 await db.inWindow('elements', 'chrono', [t0, t1], { limit, after });       // chevauchement ; { docs, next }
 await db.ensureTextIndex('elements', 'texte', ['label', 'notes']);
 await db.search('elements', 'texte', 'dupont marseil', { limit, after }); // tous les mots, dernier = début ; { docs, next }

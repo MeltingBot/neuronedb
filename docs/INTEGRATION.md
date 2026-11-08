@@ -84,7 +84,7 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   | `ensureWordIndex(c, chemin, { fallback?, pick?, cast? })` | avec un index de morceaux de mots `fold: true` de la même expression, `fuzzy` par le vocabulaire (mots sans accents ni majuscules, gardés en mémoire par segment) : chaque mot de la requête comparé aux mots du vocabulaire (début, fautes admises), plus les valeurs qui contiennent la requête entière |
   | `ensureGeoIndex(c, chemin, { fallback?, pick? })` | `near` sur la même expression, exactement (sans relire les documents) : tous les points `{ lat, lng }` de chaque document (un point, une liste, les objets choisis) ; blocs que le cercle peut toucher (pôles, antiméridien), puis la distance de `near` |
   | `ensurePointIndex(c, nom, { x, y })` | `inBox` (canevas, carte en coordonnées brutes) |
-  | `ensureIntervalIndex(c, nom, { start, end? })` | `inWindow` (chevauchement) |
+  | `ensureIntervalIndex(c, nom, { start, end?, fallback?, cast?, each? })` | `inWindow` (chevauchement) ; `fallback` : début pris à défaut à ces chemins ; `cast` : dates converties (texte ISO, `{ $date }`) ; `each` : un intervalle par objet de la liste à ce chemin (les événements d'un élément, par exemple) |
   | `ensureTextIndex(c, nom, [chemins])` | `search` |
 
   Déclarer un index sur des données existantes le construit pour tout ce qui est déjà écrit.
@@ -219,8 +219,8 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
 - `NeuroneDB.copy(nom, copie)` : copie brute d'une base **fermée**, quel que soit son format ; la copie
   s'ouvre avec la même clé. Elle prend autant de place que la base (espace vérifié avant, sinon
   `QUOTA`) ; une copie qui échoue ne laisse rien.
-- Format courant : **7**. Le format 4 a ajouté les index sur expression, par clé et le pliage `'case'`,
-  le format 5 l'index de morceaux de mots, le format 6 l'index de mots, le format 7 l'index géographique. Les étapes depuis le format 3 ne
+- Format courant : **8**. Le format 4 a ajouté les index sur expression, par clé et le pliage `'case'`,
+  le format 5 l'index de morceaux de mots, le format 6 l'index de mots, le format 7 l'index géographique, le format 8 les intervalles sur expression. Les étapes depuis le format 3 ne
   convertissent rien (une base
   plus ancienne n'a aucun de ces index) : seule la version change, et un moteur plus ancien refuse
   ensuite la base.

@@ -4,7 +4,7 @@ import type { Doc, EdgeFields, LiveQuery, TimeWindow, WriteOp } from './engine';
 import type { Condition } from './indexes/fields';
 import type { Rect } from './storage/points';
 import type { QueryExpr } from './planner/query';
-import type { IndexExpr } from './indexes/specs';
+import type { IndexExpr, IntervalExpr } from './indexes/specs';
 import type { ErrorShape } from './errors';
 
 export interface OpenArgs {
@@ -51,7 +51,7 @@ export type Request =
   | { op: 'snapshot.release'; snapshot: number }
   | { op: 'collections' }
   | { op: 'ensurePointIndex'; collection: string; name: string; x: string; y: string }
-  | { op: 'ensureIntervalIndex'; collection: string; name: string; start: string; end?: string }
+  | { op: 'ensureIntervalIndex'; collection: string; name: string; start: string; end?: string; expr?: IntervalExpr }
   | { op: 'inBox'; collection: string; name: string; rect: Rect; limit?: number }
   | { op: 'gridCount'; collection: string; name: string; rect: Rect; cols: number; rows: number }
   | { op: 'ensureTextIndex'; collection: string; name: string; paths: string[] }

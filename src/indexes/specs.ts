@@ -23,9 +23,21 @@ export interface IndexExpr {
   keyed?: string;
 }
 
+/** Expression d'un index d'intervalles (format 8). */
+export interface IntervalExpr {
+  fallback?: string[];
+  cast?: Cast[];
+  each?: string;
+}
+
 export type IndexSpec =
   | { kind: 'field'; path: string; fold: Fold; expr?: IndexExpr }
-  | { kind: 'interval'; name: string; start: string; end?: string }
+  /**
+   * Intervalles de temps : début et fin facultative ; `expr` : début pris à défaut aux chemins de repli,
+   * valeurs converties (`cast`, par exemple des dates en texte), et `each` : un intervalle par objet de
+   * la liste à ce chemin (début et fin lus dans chaque objet).
+   */
+  | { kind: 'interval'; name: string; start: string; end?: string; expr?: IntervalExpr }
   | { kind: 'point'; name: string; x: string; y: string }
   | { kind: 'text'; name: string; paths: string[] }
   /** Morceaux de mots (trigrammes) des valeurs texte d'un chemin ou d'une expression (sans `keyed`). */
@@ -205,11 +217,13 @@ export class IndexBuilder {
         this.rows.push(row);
       }
     } else if (s.kind === 'interval') {
-      const start = numberAt(doc, this.a);
-      if (start === undefined) return; // sans début : hors de la chronologie
-      const end = this.b === null ? undefined : numberAt(doc, this.b);
-      this.spans.add(doc.id, start, end !== undefined && end > start ? end : start);
-      this.keys.push(encodeValue(start) + '\u0000' + doc.id);
+      // Sans début : hors de la chronologie ; plusieurs intervalles (each) : une clé par début distinct
+      const starts = new Set<number>();
+      for (const iv of intervalsOf(doc, s)) {
+        this.spans.add(doc.id, iv.start, iv.end);
+        starts.add(iv.start);
+      }
+      for (const start of starts) this.keys.push(encodeValue(start) + '\u0000' + doc.id);
     } else if (s.kind === 'text') {
       for (const w of wordsOf(doc, this.texts)) this.keys.push(w + '\u0000' + doc.id);
     } else {
@@ -232,10 +246,58 @@ export function wordsOf(doc: Doc, paths: readonly (readonly string[])[]): string
 
 /** Début et fin effective d'un document pour un index d'intervalles (fin absente ou antérieure : un instant). */
 export function intervalOf(doc: Doc, spec: Extract<IndexSpec, { kind: 'interval' }>): { start: number; end: number } | null {
-  const start = numberAt(doc, parsePath(spec.start));
-  if (start === undefined) return null;
-  const end = spec.end === undefined ? undefined : numberAt(doc, parsePath(spec.end));
-  return { start, end: end !== undefined && end >= start ? end : start };
+  return intervalsOf(doc, spec)[0] ?? null;
+}
+
+const compiledIntervals = new WeakMap<object, { start: CompiledValue; end: CompiledValue | null }>();
+
+/** Premier nombre fini d'une expression sur un objet (une date convertie, par exemple). */
+function firstNumber(target: Doc, e: CompiledValue): number | undefined {
+  for (const v of extract(target, e).values) if (typeof v === 'number' && Number.isFinite(v)) return v;
+  return undefined;
+}
+
+/**
+ * Intervalles d'un document pour un index d'intervalles (fin absente ou antérieure : un instant ; sans
+ * début : aucun) : un seul sur le document, ou un par objet de la liste `each`.
+ */
+export function intervalsOf(doc: Doc, spec: Extract<IndexSpec, { kind: 'interval' }>): { start: number; end: number }[] {
+  const e = spec.expr;
+  if (e === undefined) {
+    const start = numberAt(doc, parsePath(spec.start));
+    if (start === undefined) return [];
+    const end = spec.end === undefined ? undefined : numberAt(doc, parsePath(spec.end));
+    return [{ start, end: end !== undefined && end >= start ? end : start }];
+  }
+  let c = compiledIntervals.get(spec);
+  if (c === undefined) {
+    const cast = e.cast ? { cast: e.cast } : {};
+    c = {
+      start: compileValue({ path: spec.start, ...(e.fallback ? { fallback: e.fallback } : {}), ...cast }),
+      end: spec.end === undefined ? null : compileValue({ path: spec.end, ...cast }),
+    };
+    compiledIntervals.set(spec, c);
+  }
+  const targets: Doc[] = e.each === undefined ? [doc] : listAt(doc, e.each);
+  const out: { start: number; end: number }[] = [];
+  for (const t of targets) {
+    const start = firstNumber(t, c.start);
+    if (start === undefined) continue;
+    const end = c.end === null ? undefined : firstNumber(t, c.end);
+    out.push({ start, end: end !== undefined && end >= start ? end : start });
+  }
+  return out;
+}
+
+/** Objets de la liste à ce chemin (un objet seul compte comme une liste d'un). */
+function listAt(doc: Doc, path: string): Doc[] {
+  let v: unknown = doc;
+  for (const p of parsePath(path)) {
+    if (v === null || typeof v !== 'object' || Array.isArray(v)) return [];
+    v = (v as Record<string, unknown>)[p];
+  }
+  const items = Array.isArray(v) ? v : v === undefined || v === null ? [] : [v];
+  return items.filter((x): x is Doc => x !== null && typeof x === 'object' && !Array.isArray(x)) as Doc[];
 }
 
 /** Coordonnées d'un document pour un index de points (null si l'une manque ou n'est pas un nombre fini). */

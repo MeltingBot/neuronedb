@@ -65,6 +65,14 @@ export const MIGRATIONS: readonly Migration[] = [
     describe: 'index géographique : sorte d’index nouvelle, rien à convertir',
     run: async (body) => body,
   },
+  {
+    // Le format 8 ajoute aux index d'intervalles une expression (repli du début, conversions, un
+    // intervalle par objet d'une liste) qu'un moteur du format 7 ignorerait (il lirait des nombres aux
+    // chemins bruts) et fausserait en écrivant. Une base au format 7 n'en a aucune.
+    from: 7,
+    describe: 'index d’intervalles sur expression : déclarations nouvelles, rien à convertir',
+    run: async (body) => body,
+  },
 ];
 
 /** Étapes de `found` à `current`, ou null s'il en manque une. */
