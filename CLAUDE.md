@@ -136,8 +136,7 @@ neuronedb/
 │   ├── planner/           # statistiques exactes des segments et ordre d'exécution
 │   └── types.ts           # types publics
 ├── generator/             # générateur de jeu de données simulé (fadettes, GPS, messages, vérité de terrain)
-├── bench/                 # bancs : Dexie, SQLite, SQLite3MC (A′), prototypes segments (et leurs briques : colonnes, CSR v3, index inversé et temporel), delta
-├── vendor/                # SQLite3MultipleCiphers (build officiel, pour les bancs seulement)
+├── bench/                 # bancs : Dexie, SQLite, prototypes segments (et leurs briques : colonnes, CSR v3, index inversé et temporel)
 ├── rust/neuronedb-crypto/  # XChaCha20-Poly1305 en Rust/WASM : module de banc, non utilisé en production
 ├── tests/
 │   ├── unit/              # logique pure (Node)
@@ -187,7 +186,6 @@ npx tsx tests/fixtures/make-fixture.ts  # fige une base au format courant (tests
 npm run generate      # génération des jeux de données simulés
 npm run bench         # bancs de mesure, résultats dans bench/results/ (--size, --engines, --browsers, --label, --cache, --block, --cleanup)
 npm run bench:summary # synthèse des résultats
-npm run bench:delta   # banc 6 : delta SQLite3MC (option D1, abandonnée), écritures et tests de crash (BIGDATA.md §9.4)
 npm run bench:ops     # écritures courantes : NeuroneDB contre IndexedDB (en clair, chiffré, durabilité stricte)
 npm run bench:crash   # tests de crash du moteur : SIGKILL ou onglet fermé pendant écritures, vidages, compactions (--browsers, --kills, --how)
 npm run dev           # page de banc interactive, port 5179
@@ -200,7 +198,7 @@ npm run test:crypto   # tests natifs du module Rust
 - `--label` s'ajoute aux noms des fichiers de résultats : sans lui, deux passages du même jour s'écrasent.
 - `--cache 16,64,256` (moteurs `segments-*-paged`) : budgets du cache de blocs en clair, en Mio ; la base est importée une fois puis réutilisée. `--block 64,256` : tailles des blocs de scellement, en Kio (une base par taille). `--cleanup` supprime le profil du navigateur après chaque moteur : un profil du jeu large pèse de 0,4 à 3 Go.
 - Le binaire `rust/neuronedb-crypto/neuronedb_crypto.wasm` est **versionné**, pour que les tests et les bancs tournent sans chaîne Rust. On ne le régénère (`npm run build:crypto`) qu'après une modification du crate. Il faut pour cela `rustup target add wasm32-unknown-unknown`. Les options de compilation (`+simd128`) sont dans `rust/neuronedb-crypto/.cargo/config.toml`.
-- `vendor/sqlite3mc-2.6.1-simd128/` : build officiel de SQLite3MultipleCiphers, pour les bancs seulement (provenance et sommes dans son README). Le moteur n'en dépend plus (journal maison, DESIGN décision 5).
+- SQLite3MultipleCiphers (option D1 du delta, abandonnée, DESIGN décision 5) : retiré du dépôt avec son banc (2026-11-08) ; ses résultats restent dans `bench/results/`.
 
 ## Règles de dev
 
@@ -209,7 +207,7 @@ npm run test:crypto   # tests natifs du module Rust
 - **Tester la durabilité** de tout ce qui touche au stockage ou au chiffrement : fermeture brutale pendant une transaction, quota atteint, réouverture, mauvaise clé.
 - **Toujours passer par des transactions** pour les écritures en lot.
 - Gérer les erreurs sans faire tomber l'hôte : messages d'erreur typés côté client, jamais de rejet non capturé.
-- **Vérifier la version des dépendances WASM** (aujourd'hui, seulement celles des bancs, dans `vendor/` avec leur provenance) et leur compatibilité avec OPFS sur Chrome, Firefox et Safari avant de les adopter ou de les mettre à jour.
+- **Vérifier la version des dépendances WASM** (aujourd'hui, seulement celles des bancs : `@sqlite.org/sqlite-wasm`) et leur compatibilité avec OPFS sur Chrome, Firefox et Safari avant de les adopter ou de les mettre à jour.
 
 ### Jamais
 - Importer du code de ZN ou d'un plugin.

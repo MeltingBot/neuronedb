@@ -484,7 +484,7 @@ Pour sqlite-csr, « sur disque » est la taille de la base (`page_count × page_
 Fichiers `bench/results/2026-11-07-large-{sqlite3mc,sqlite3mc-key,segments,segments-aes,segments-xchacha}-{chromium,firefox}.json`. Comparaisons à `mismatches: []` (small et large, deux navigateurs) : **les cinq variantes donnent les mêmes résultats sur Q1 à Q8.**
 
 **Ce qui a été construit**
-- **SQLite** : build officiel SQLite3MultipleCiphers 2.6.1 (SQLite 3.54.0, SIMD128), dans `vendor/sqlite3mc-2.6.1-simd128/` (d'abord `bench/vendor/`, déplacé le 2026-11-07 pour le delta du moteur) avec sa provenance. Sa couche de chiffrement est posée sur `opfs-sahpool` (`sqlite3mc_vfs_create`). Deux variantes A′ (import en masse, cache de 64 Mo, graphe reconstruit en mémoire) avec **le même binaire** : `sqlite3mc` sans clé, et `sqlite3mc-key` en ChaCha20-Poly1305 avec une clé brute (`PRAGMA key = 'raw:…'`, sans dérivation).
+- **SQLite** (retiré du dépôt le 2026-11-08 avec ses bancs ; résultats gardés dans `bench/results/`) : build officiel SQLite3MultipleCiphers 2.6.1 (SQLite 3.54.0, SIMD128), dans `vendor/sqlite3mc-2.6.1-simd128/` (d'abord `bench/vendor/`, déplacé le 2026-11-07 pour le delta du moteur) avec sa provenance. Sa couche de chiffrement est posée sur `opfs-sahpool` (`sqlite3mc_vfs_create`). Deux variantes A′ (import en masse, cache de 64 Mo, graphe reconstruit en mémoire) avec **le même binaire** : `sqlite3mc` sans clé, et `sqlite3mc-key` en ChaCha20-Poly1305 avec une clé brute (`PRAGMA key = 'raw:…'`, sans dérivation).
 - **Segments** : chaque fichier, en-tête compris, est scellé par blocs de 256 Kio (`src/crypto/blocks.ts`). Données associées : version du format, id du fichier, index du bloc, nombre de blocs. L'en-tête sert de témoin de clé. Deux chiffres (`src/crypto/cipher.ts`) :
   - `segments-aes` : AES-256-GCM via WebCrypto, nonce de 96 bits aléatoire ;
   - `segments-xchacha` : XChaCha20-Poly1305 en Rust/WASM (`rust/neuronedb-crypto`, crate `chacha20poly1305` 0.10.1 de RustCrypto, exports bruts, 32 Ko), nonce de 192 bits aléatoire. Vérifié sur le vecteur publié de draft-irtf-cfrg-xchacha (A.3.1).
@@ -575,7 +575,7 @@ Sous Chromium, le gain est de 10 à 20 %. Sous Firefox, il va de 28 à 44 % par 
 
 Le journal maison (D2) n'a pas été construit : le critère du §9 ne le demande que si D1 échoue.
 
-Fichiers `bench/results/2026-11-07-delta-{chromium,firefox}-d1.json`. Code : `bench/delta-run.ts` (pilote Playwright), `bench/delta-main.ts` (scénarios), `bench/delta-worker.ts` (une connexion par Worker). Commande : `npm run bench:delta -- --browsers chromium,firefox --label …`.
+Fichiers `bench/results/2026-11-07-delta-{chromium,firefox}-d1.json`. Code (retiré le 2026-11-08, option abandonnée) : `bench/delta-run.ts` (pilote Playwright), `bench/delta-main.ts` (scénarios), `bench/delta-worker.ts` (une connexion par Worker). Commande : `npm run bench:delta -- --browsers chromium,firefox --label …`.
 
 **Montage**
 - Même binaire que les variantes `sqlite3mc` du §9.3 (SQLite3MultipleCiphers 2.6.1, SIMD128), posé sur `opfs-sahpool`. Il est mesuré sans clé, puis avec une clé brute en ChaCha20-Poly1305.

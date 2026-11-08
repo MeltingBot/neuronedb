@@ -1,6 +1,6 @@
-// Delta SQLite3MC sous Node (système de fichiers en mémoire du module WASM, couche de chiffrement
-// posée sur le VFS `unix`) : écritures courantes, fusion à la lecture, vidage en segments, masques,
-// réouverture et pannes. La référence est le modèle logique : une table id → arête.
+// Delta du moteur sous Node (journal chiffré en ajout seul, src/delta) : écritures courantes, fusion à la
+// lecture, vidage en segments, masques, réouverture et pannes. La référence est le modèle logique : une
+// table id → arête.
 
 import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';

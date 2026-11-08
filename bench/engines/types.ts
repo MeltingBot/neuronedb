@@ -45,8 +45,6 @@ export const ENGINE_NAMES = [
   'sqlite-cache',
   'sqlite-bulk',
   'sqlite-csr',
-  'sqlite3mc',
-  'sqlite3mc-key',
   'dexie',
   'segments',
   'segments-aes',

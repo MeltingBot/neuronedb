@@ -228,9 +228,6 @@ function createEngine(name: BenchRequest['engine'], cacheMiB: number | null, blo
       return new SegmentsEngine({ cipher: 'aes-gcm', key: BENCH_KEY, blockBytes });
     case 'segments-xchacha':
       return new SegmentsEngine({ cipher: 'xchacha20-poly1305', key: BENCH_KEY, blockBytes });
-    case 'sqlite3mc':
-    case 'sqlite3mc-key':
-      return new SqliteEngine({ cacheKiB: TUNED_CACHE_KIB, bulk: true, csr: true, sqlite3mc: { key: name === 'sqlite3mc' ? null : BENCH_KEY } });
     case 'sqlite':
     case 'sqlite-cache':
     case 'sqlite-bulk':
