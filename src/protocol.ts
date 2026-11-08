@@ -53,6 +53,7 @@ export type Request =
   | { op: 'inWindow'; collection: string; name: string; window: TimeWindow; limit?: number; after?: string | null }
   | { op: 'path'; collection: string; a: string; b: string; maxDepth?: number; window?: TimeWindow }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
+  | { op: 'contacts'; collection: string; id: string; window?: TimeWindow; limit?: number }
   | { op: 'stats' }
   | { op: 'close' };
 

@@ -1145,6 +1145,84 @@ export class Engine {
     return per;
   }
 
+  /**
+   * Correspondants de `id` dans la fenêtre, avec pour chacun le nombre d'arêtes qui les relient (dans
+   * les deux sens) et la première et la dernière date (null si elles sont toutes sans date) : le
+   * résumé des appels d'un numéro, sans relire les documents. Triés par nombre décroissant, puis par id ;
+   * au plus `limit` (1 000 par défaut, 100 000 au plus), `total` : nombre de correspondants. Exact
+   * (segments, versions masquées écartées, delta).
+   */
+  async contacts(collection: string, id: string, opts: { window?: TimeWindow; limit?: number } = {}): Promise<{ contacts: { id: string; count: number; first: number | null; last: number | null }[]; total: number }> {
+    const c = this.edgeCollection(collection);
+    if (typeof id !== 'string') throw new NeuroneDBError('INVALID', 'contacts : id attendu');
+    const w = opts.window ?? ALL_TIME;
+    checkWindow(w);
+    const limit = Engine.limitOf(opts.limit, 1000, 100_000, 'contacts');
+    const all = new Map<string, { count: number; first: number; last: number }>();
+    const add = (v: string, at: number) => {
+      let s = all.get(v);
+      if (s === undefined) all.set(v, (s = { count: 0, first: Infinity, last: -Infinity }));
+      s.count++;
+      if (at !== UNDATED) {
+        if (at < s.first) s.first = at;
+        if (at > s.last) s.last = at;
+      }
+    };
+    for (const seg of c.segments) {
+      if (seg.meta.edges === 0) continue;
+      const [u] = await seg.lookup([id]);
+      if (u === undefined || u < 0) continue;
+      const r = await seg.ranges([u]);
+      const skipOf = c.masks.get(seg.meta.id)?.byNode.get(u);
+      const used = new Map<number, number[]>();
+      const per = new Map<number, { count: number; first: number; last: number }>();
+      for (let x = r.starts[0]!; x < r.starts[1]!; x++) {
+        const t = r.t[x]!;
+        if (t < w[0] || t > w[1]) continue;
+        const v = r.nbr[x]!;
+        if (skipOf !== undefined) {
+          const ats = used.get(v) ?? skipOf.get(v);
+          if (ats !== undefined) {
+            const p = ats.indexOf(t);
+            if (p >= 0) {
+              const rest = ats.slice();
+              rest.splice(p, 1);
+              used.set(v, rest);
+              continue;
+            }
+          }
+        }
+        let s = per.get(v);
+        if (s === undefined) per.set(v, (s = { count: 0, first: Infinity, last: -Infinity }));
+        s.count++;
+        if (t !== UNDATED) {
+          if (t < s.first) s.first = t;
+          if (t > s.last) s.last = t;
+        }
+      }
+      r.nbr.fill(0);
+      r.t.fill(0);
+      // Le CSR symétrique range une boucle (u, u) deux fois dans la liste de u : une seule arête
+      const loop = per.get(u);
+      if (loop !== undefined) loop.count /= 2;
+      const vs = [...per.keys()];
+      const names = await seg.names(Uint32Array.from(vs));
+      vs.forEach((v, k) => {
+        const s = per.get(v)!;
+        let m = all.get(names[k]!);
+        if (m === undefined) all.set(names[k]!, (m = { count: 0, first: Infinity, last: -Infinity }));
+        m.count += s.count;
+        m.first = Math.min(m.first, s.first);
+        m.last = Math.max(m.last, s.last);
+      });
+    }
+    const mine = c.adj.get(id);
+    if (mine !== undefined) for (const { v, at } of mine.values()) if (at >= w[0] && at <= w[1]) add(v, at);
+    const list = [...all].map(([v, s]) => ({ id: v, count: s.count, first: Number.isFinite(s.first) ? s.first : null, last: Number.isFinite(s.last) ? s.last : null }));
+    list.sort((a, b) => b.count - a.count || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return { contacts: list.slice(0, limit), total: list.length };
+  }
+
   /** Nœuds atteints depuis `id` en au plus `depth` sauts dans la fenêtre (sans `id`), par ordre de découverte. */
   async neighbors(collection: string, id: string, opts: { depth?: number; window?: TimeWindow; limit?: number } = {}): Promise<string[]> {
     const c = this.edgeCollection(collection);

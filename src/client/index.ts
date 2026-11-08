@@ -466,6 +466,16 @@ export class NeuroneDB {
   }
 
   /**
+   * Correspondants d'un nœud (collection d'arêtes) dans la fenêtre, avec pour chacun le nombre d'arêtes
+   * qui les relient et la première et la dernière date (null si toutes sont sans date), triés par nombre
+   * décroissant : le résumé des appels d'un numéro. Au plus `limit` (1 000 par défaut, 100 000 au plus) ;
+   * `total` : nombre de correspondants. Exact.
+   */
+  contacts(collection: string, id: string, opts: { window?: TimeWindow; limit?: number } = {}): Promise<{ contacts: { id: string; count: number; first: number | null; last: number | null }[]; total: number }> {
+    return this.call({ op: 'contacts', collection, id, window: opts.window, limit: opts.limit });
+  }
+
+  /**
    * Documents dont le point est dans le rectangle, comptés par case d'une grille `cols` × `rows` posée
    * sur lui (case (i, j) en `counts[j * cols + i]`), sans relire les documents : la densité d'une zone
    * où il y en a trop pour `inBox`. Exact. `cols`, `rows` : de 1 à 4 096, 2^20 cases au plus.
