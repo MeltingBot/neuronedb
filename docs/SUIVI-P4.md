@@ -93,9 +93,8 @@ Opérations :
   encore passé dans NeuroneDB est effacé de Dexie (ZN `7b3619b`).
 - [x] Écritures sur plusieurs tables d'un dossier atomiques : une écriture par dossier (`insertByDossier`,
   `writeMany` du moteur) pour les imports de graphes et la restauration d'une sauvegarde.
-- [ ] Dossier fermé (import, export depuis l'accueil, sauvegarde de tous les dossiers) : chaque opération
-  ouvre et ferme la base (correct, testé) ; reste à garder la base ouverte le temps d'un import entier
-  (`storage().using`).
+- [x] Dossier fermé : un import retient la base du dossier visé du début à la fin (`hold`) ; les autres
+  opérations ouvrent et ferment la base, une ouverture attendant la fin d'une fermeture en cours (ZN `89f34f8`).
 - [x] Contrôle de purge étendu : les tables du dossier comptées par l'interface, quel que soit le moteur.
 - [x] Bascules Dexie ↔ NeuroneDB et rechiffrement, dossier par dossier (ZN `7b3619b`).
 - [x] Dépôts des plugins : anciennes signatures (API et mode workspace), le dossier retrouvé d'après l'id
