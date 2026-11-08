@@ -121,6 +121,32 @@ describe('query', () => {
     plain.close();
   });
 
+  it('petites écritures et requêtes alternées, sans vidage : le delta lu par l’index suit chaque écriture', async () => {
+    const rng = createRng('query', 'delta');
+    const indexed = await Engine.open(new MemoryDir(), { deltaMaxRows: 100_000 });
+    await indexed.ensureCollection('c');
+    await indexed.ensureIndex('c', 'name', { fold: true });
+    await indexed.ensureIndex('c', 'n');
+    await indexed.ensureIndex('c', 'tags');
+    const model = new Map<string, Doc>();
+    for (let k = 0; k < 300; k++) {
+      const id = `d${String(randInt(rng, 120)).padStart(3, '0')}`;
+      if (randInt(rng, 4) === 0) {
+        await indexed.deleteMany('c', [id]);
+        model.delete(id);
+      } else {
+        const d = randomDoc(rng, id);
+        await indexed.putMany('c', [d]);
+        model.set(id, d);
+      }
+      const e = indexableExpr(rng, 2);
+      const want = [...model.values()].filter((d) => matches(d, compileQuery(e))).map((d) => d.id).sort();
+      expect(await all(indexed, e, 1 + randInt(rng, 30))).toEqual(want);
+    }
+    expect(indexed.stats().collections.c!.segments).toBe(0);
+    indexed.close();
+  });
+
   it('le sens de chaque opérateur', () => {
     const docs: Doc[] = [
       { id: 'a', name: 'Émilie', tags: ['Rouge', 'vert'], n: 2, a: { b: null } },

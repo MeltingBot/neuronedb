@@ -379,8 +379,33 @@ class Collection {
   adj = new Map<string, Map<string, { v: string; at: number; out: boolean }>>();
   /** Masques encore dans le delta (pas encore portés par un segment). */
   deltaMasks: SegmentMask[] = [];
+  /** Clés triées du miroir du delta par index de champ, calculées à la demande, oubliées à chaque changement du delta. */
+  private sortedDelta = new Map<string, string[]>();
 
   constructor(public meta: CollectionMeta) {}
+
+  /**
+   * Clés de l'index `key` pour les documents du delta, triées : une recherche dans l'index (une
+   * plage par valeur d'un `in`) les lit par dichotomie au lieu de recalculer celles de tout le delta.
+   */
+  deltaKeysSorted(key: string, keysOf: (doc: Doc) => string[]): string[] {
+    let sorted = this.sortedDelta.get(key);
+    if (sorted === undefined) {
+      sorted = [];
+      for (const doc of this.docs.values()) for (const k of keysOf(doc)) sorted.push(k);
+      sorted.sort();
+      this.sortedDelta.set(key, sorted);
+    }
+    return sorted;
+  }
+
+  /** Le delta vidé en segment. */
+  clearDelta(): void {
+    this.docs.clear();
+    this.adj.clear();
+    this.deltaMasks = [];
+    this.sortedDelta.clear();
+  }
 
   get edges(): EdgeFields | null {
     return this.meta.edges;
@@ -405,6 +430,7 @@ class Collection {
 
   putDoc(doc: Doc): void {
     this.dropDoc(doc.id);
+    this.sortedDelta.clear();
     this.docs.set(doc.id, doc);
     if (this.edges !== null) {
       const e = edgeOf(doc, this.edges);
@@ -418,6 +444,7 @@ class Collection {
     const old = this.docs.get(id);
     if (old === undefined) return;
     this.docs.delete(id);
+    this.sortedDelta.clear();
     if (this.edges === null) return;
     const e = edgeOf(old, this.edges);
     for (const node of [e.from, e.to]) {
@@ -440,6 +467,18 @@ class Collection {
  * de quelques milliers d'ids d'extrémités) : 12 s par l'index, moins d'une demi-seconde en relisant.
  */
 const PLAN_IN_MAX = 1000;
+
+/** Première position d'un tableau trié dont la valeur est >= v. */
+function lowerBoundOf(sorted: readonly string[], v: string): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid]! < v) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
 
 /** Sens d'une arête vu d'un nœud : 'out' s'il en est l'origine (`from`), 'in' s'il en est la cible. */
 export type Direction = 'out' | 'in' | 'both';
@@ -960,9 +999,7 @@ export class Engine {
       const seg = await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
       // seg.masks : les masques qu'il porte (déjà dans les MaskSet de la collection), gardés pour une fusion partielle.
       c.segments.push(seg);
-      c.docs.clear();
-      c.adj.clear();
-      c.deltaMasks = [];
+      c.clearDelta();
     }
     this.lastFlushed = [...written.keys()];
   }
@@ -1773,8 +1810,11 @@ export class Engine {
     accept: (doc: Doc) => boolean,
     /** Clés à ajouter hors de la plage, par segment (intervalles longs gardés à part). */
     extraKeys?: (seg: Segment) => string[],
-    /** Clés gardées (valeur exacte) ; `ids` : rend les ids sans relire les documents. */
-    only?: { keep?: (key: string) => boolean; ids?: boolean },
+    /**
+     * Clés gardées (valeur exacte) ; `ids` : rend les ids sans relire les documents ; `sortedDelta` :
+     * les clés du delta ne dépendent que de l'index (index de champ), gardées triées entre deux écritures.
+     */
+    only?: { keep?: (key: string) => boolean; ids?: boolean; sortedDelta?: boolean },
   ): Promise<{ docs: Doc[]; next: string | null }> {
     if (after !== undefined && after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'Curseur invalide');
     let cursor = after ?? null;
@@ -1797,9 +1837,11 @@ export class Engine {
         const lo = lower(seg);
         if (lo >= hi) continue;
         let p = await idx.lowerBound(lo);
+        // Fin de la plage par dichotomie : une plage étroite (une valeur d'un `in`) ne décode que ses clés
+        const end = await idx.lowerBound(hi);
         let taken = 0;
-        scan: while (p < idx.count) {
-          const part = await idx.read(p, p + chunk);
+        scan: while (p < end) {
+          const part = await idx.read(p, Math.min(end, p + chunk));
           p += part.length;
           for (const k of part) {
             if (k >= hi) break scan;
@@ -1813,7 +1855,10 @@ export class Engine {
         }
       }
       const dlo = lower(null);
-      for (const doc of c.docs.values()) for (const k of deltaKeys(doc)) if (k >= dlo && k < hi) keys.push(k);
+      if (only?.sortedDelta === true) {
+        const sorted = c.deltaKeysSorted(key, deltaKeys);
+        for (let i = lowerBoundOf(sorted, dlo); i < sorted.length && sorted[i]! < hi; i++) keys.push(sorted[i]!);
+      } else for (const doc of c.docs.values()) for (const k of deltaKeys(doc)) if (k >= dlo && k < hi) keys.push(k);
       keys.sort();
       if (keys.length === 0) return { docs: out, next: null };
       // Une source tronquée : seules les `chunk` premières clés fusionnées sont sûres.
@@ -2172,7 +2217,7 @@ export class Engine {
       if (lo >= hi) continue;
       const resume = i === first ? after : null;
       const keep = exact === null ? undefined : (k: string) => keyHasValue(k, exact);
-      const r = await this.scanRange(collection, c, key, (d) => fieldKeys(d, spec), () => lo, hi, resume, limit - out.length, accept, undefined, { keep, ids });
+      const r = await this.scanRange(collection, c, key, (d) => fieldKeys(d, spec), () => lo, hi, resume, limit - out.length, accept, undefined, { keep, ids, sortedDelta: true });
       for (const d of r.docs) {
         const id = ids ? (d as unknown as string) : d.id;
         if (ranges.length > 1 && seen.has(id)) continue;
