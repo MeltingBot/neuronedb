@@ -455,6 +455,33 @@ les vues pilotées par requête servent les trois.
   distinctes : collection de compteurs ou primitive du moteur) ; les analyses globales à 5 M (bornées, ou
   dans un worker qui lit la base).
 
+## Plugins : compatibilité et nouvelle API (étude du 2026-11-08)
+
+- `api.storage` existe déjà (get, getMany, all, ids, count, neighbors, path, search), absent du contrat
+  publié et du bac à sable : la nouvelle API l'étend (lecture par ids, requêtes en ZNQuery ou filtre
+  structuré défini par ZN, comptes, valeurs distinctes, abonnements `watch` / `onChange` qui couvrent
+  les collaborateurs, lecture en masse explicite `scan` / `snapshot`, écritures ciblées `addTags`,
+  `setProperties`, `appendEvents`), avec `features.dossierData` / `partialStore` et une version d'API
+  (`znApiVersion`).
+- Compatibilité : les plugins v1 lisent `useDossierStore` par trois chemins (`getState`, sélecteur,
+  `subscribe`) ; en mode workspace, ils importent le store de ZN directement. Le premier accès à
+  `elements` / `links` d'un plugin v1 charge tout le dossier dans une tranche à part, avec un
+  avertissement.
+- Prérequis dans ZN : `updateElement` et les autres actions lisent l'élément dans le store (tags
+  anciens), `filterOutcome().total` et `query.evaluate` comptent le store.
+- Migration, du plus simple au plus lourd : VaultNeurone (1 point), GoNeurone (4), SpotNeurone (9, dont
+  des recherches de doublons sur des propriétés libres), ForeNeurone (17), OneNeurone (contextes et index
+  sur tout le dossier) ; MarkNeurone aussi (3 composants).
+- Défauts relevés dans les plugins (monorepo de production, non corrigés ici) : ForeNeurone lit `l.from`
+  / `l.to` au lieu de `fromId` / `toId` (liens `member_of` jamais trouvés) ; VaultNeurone émet
+  `vault:backup-requested` (préfixe refusé, arguments inversés, aucun écouteur : « sauvegarder
+  maintenant » et Ctrl+Maj+S ne font rien) ; OneNeurone écrit le texte des pièces par `setState` et
+  `db.assets`, hors des actions de ZN.
+- Décisions à prendre : quand charger tout pour un plugin v1 (à l'ouverture ou au premier accès) ;
+  index des propriétés libres demandés par un plugin (SIRET, pseudo, téléphone) ; masse importée dans
+  l'API ; forme des requêtes ; durée de la compatibilité ; écritures ciblées ; `storage` pour les
+  plugins de la communauté.
+
 ## Suggestions et doublons
 
 Calculés aujourd'hui en mémoire sur tout le dossier (fonctions pures de ZN) ; à servir par NeuroneDB,
