@@ -287,7 +287,17 @@ L'onglet des données importées et la promotion restent en place en attendant, 
   descendants par leurs ids), champs d'événements (projetés), `LIKE` (opérateur `fuzzy` du moteur), `NEAR`
   (opérateur `near`), condition sur l'id du document. Reste à ZN : NOT = sur un champ d'événement (« un
   événement diffère »). e2e : 68 exécutions sur 68 exactes, aucun écart.
-- [ ] Bascule : requêtes du panneau, filtres et recherche servis par NeuroneDB.
+- [ ] **Requêtes directement sur les lignes** (choix de l'utilisateur, 2026-11-08), sans copie préparée : le
+  moteur apprend des conditions sur des expressions (champ de repli, recherche dans une liste d'objets,
+  conversions texte, nombre, instant, date civile, jour local, présence) et des index sur ces expressions
+  (dont un index des propriétés par clé et valeur) ; les valeurs Date des propriétés sont rangées marquées
+  (`{ $date }`) pour garder ce que ZN a en mémoire. Mesuré avant le choix : la copie préparée à part
+  coûtait +21 % à l'import (5 000 éléments) ; les requêtes sans index relisaient toute la base en ~3 s à
+  100 000 éléments et 150 000 liens. Défaut latent de la copie relevé : les valeurs Date des propriétés y
+  étaient traitées comme du texte (comparaison numérique, minuit UTC).
+- [ ] Ce socle sert **la recherche, les filtres et les analyses** aussi (demande de l'utilisateur), pas
+  seulement le panneau des requêtes.
+- [ ] Bascule : requêtes du panneau, filtres, recherche et analyses servis par NeuroneDB.
 - [ ] **Mesures sur un gros dossier**, en particulier des requêtes sans index (`contains`, `regex`, `not`) :
   elles relisent toute la collection (non mesuré).
 
