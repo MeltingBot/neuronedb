@@ -177,10 +177,24 @@ Décisions (2026-11-08) :
   documents. Moteur corrigé pour cela : l'export relisait le CSR à chaque page au-delà du cache
   (5 M : 434 s → 22 s sous Node, commit `2bfec6f`). Sauvegarde complète de plusieurs grosses masses : un
   seul fichier sans plafond, relu en mémoire, non mesuré.
-- [ ] Annoncer dans l'interface que la recherche, les filtres, les requêtes et les analyses ne voient pas
-  encore la masse importée (portage prévu : moteur de requêtes, analyses, recherche).
-- [ ] (b) Canevas en lecture seule sur la masse : zone visible suivie (`inBox`), densité au-delà d'un
-  seuil ; critères mesurés. Cette étape valide ou invalide l'approche.
+- [x] Annoncer dans l'interface que la recherche, les filtres, les requêtes et les analyses ne voient pas
+  encore la masse importée (portage prévu : moteur de requêtes, analyses, recherche). Note sur le canevas
+  d'un dossier qui a une masse (nombres, lecture seule), 11 langues.
+- [x] (b) Canevas en lecture seule sur la masse : zone visible suivie (`inBox`), densité au-delà d'un
+  seuil ; critères mesurés. Cette étape valide ou invalide l'approche. **Approche validée** : couche
+  `<canvas>` sous les nœuds (`MassLayer`), hors des stores et du Y.Doc ; zone visible élargie de moitié
+  lue après 120 ms d'immobilité, réponses dépassées écartées ; chaque élément jusqu'à 4 000 dans la zone,
+  leurs liens jusqu'à 800, leur **densité** au-delà par une nouvelle requête du moteur, `gridCount`
+  (comptage par case sans relire les documents ; un `inBox` tronqué suit la courbe de Hilbert et ne
+  représente pas la zone). 5 M d'appels, Chromium, en clair, profil sur disque : premier affichage
+  **1,0 s** ; **aucun blocage** du thread principal de 50 ms ou plus (retard d'une minuterie de 20 ms,
+  contrôlé par un blocage volontaire de 120 ms) sur l'ouverture et 24 vues du zoom 1 au zoom 0,02 ;
+  requêtes 114 ms au plus (dans le Worker), dessin 8 ms au plus ; **tas JS 51 Mio, le même qu'à
+  50 000 appels**. Incluse dans l'export PNG ; affichée quel que soit l'onglet actif (la masse n'a pas
+  d'onglets) ; sous la vue d'ensemble aux petits zooms. Limites : pas de clic ni de survol sur la masse
+  (étape c), liens seulement entre éléments tous deux visibles, libellés qui se chevauchent au zoom 1
+  sur une disposition en grille (celle des données simulées). L'observateur de tâches longues ne voit
+  rien dans le navigateur de test : mesure par minuterie à la place.
 - [ ] (c) Promotion d'une ligne importée vers le graphe de travail, et lecture par-dessus.
 - [ ] (d) Timeline (`inWindow`), carte (`inBox` sur la géographie).
 - [ ] Envoi des seules différences aux abonnés, si la mesure le demande.
