@@ -43,6 +43,9 @@ export const OFFSET_BYTES = 8;
  */
 export const MAX_ROWS = 2 ** 31 - 1;
 
+/** Lectures d'arêtes par appel au cache dans edgesRange (borne le tableau des lectures). */
+const EDGE_READS = 65_536;
+
 export function checkRows(docs: number, nodes: number): void {
   if (docs > MAX_ROWS || nodes > MAX_ROWS) throw new NeuroneDBError('INVALID', `Segment trop grand : ${docs} documents et ${nodes} nœuds (au plus ${MAX_ROWS} chacun)`);
 }
@@ -739,6 +742,38 @@ export class Segment {
     checkBelow(dst, this.meta.n, 'Voisin hors du dictionnaire');
     checkTimes(t);
     return Array.from({ length: k }, (_, i) => ({ src: this.ownerOf(csr[i]!), dst: dst[i]!, at: t[i]! }));
+  }
+
+  /**
+   * Arêtes des documents [from, to) (positions dans l'ordre des ids), lues dans l'ordre du CSR. L'ordre
+   * des ids disperse les arêtes dans tout le CSR : lues document par document, un parcours relit tout
+   * le CSR à chaque page dès qu'il dépasse le cache. Triées ici, chaque bloc n'est lu qu'une fois pour
+   * toute la plage, quelle que soit la taille du cache.
+   */
+  async edgesRange(from: number, to: number): Promise<{ src: Uint32Array; dst: Uint32Array; at: Float64Array }> {
+    const k = Math.max(0, to - from);
+    const csr = new Uint32Array(k);
+    if (k > 0) await this.cache.read([{ file: this.paged.docPos, from: from * 4, to: to * 4, out: bytesOf(csr), outAt: 0 }]);
+    checkBelow(csr, 2 * this.meta.edges, 'Position du CSR hors du segment');
+    const order = Uint32Array.from({ length: k }, (_, i) => i).sort((a, b) => csr[a]! - csr[b]!);
+    const dst = new Uint32Array(k);
+    const at = new Float64Array(k);
+    for (let s = 0; s < k; s += EDGE_READS) {
+      const part = order.subarray(s, Math.min(k, s + EDGE_READS));
+      await this.cache.read(
+        Array.from(part, (i) => {
+          const p = csr[i]!;
+          return [
+            { file: this.paged.nbr, from: p * 4, to: p * 4 + 4, out: bytesOf(dst), outAt: i * 4 },
+            { file: this.paged.t, from: p * 8, to: p * 8 + 8, out: bytesOf(at), outAt: i * 8 },
+          ];
+        }).flat(),
+      );
+    }
+    checkBelow(dst, this.meta.n, 'Voisin hors du dictionnaire');
+    checkTimes(at);
+    const src = Uint32Array.from(csr, (p) => this.ownerOf(p));
+    return { src, dst, at };
   }
 
   /** Ids des documents à ces positions (ordre des ids du segment). */

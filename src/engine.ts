@@ -128,6 +128,32 @@ interface ScanView {
   segments: readonly Segment[];
   masked: (seg: string, id: string) => boolean;
   docs: ReadonlyMap<string, Doc>;
+  /** Arêtes aux positions croissantes d'un segment, si la vue les lit autrement que document par document. */
+  edges?: (seg: Segment, positions: readonly number[]) => Promise<{ src: number; dst: number; at: number }[]>;
+}
+
+/**
+ * Documents par fenêtre d'arêtes d'une image figée (export) : 2^19 documents, 8 Mio, lus dans l'ordre du
+ * CSR (Segment.edgesRange) ; le CSR est ainsi relu une fois par fenêtre, pas une fois par page.
+ */
+const EDGE_WINDOW = 1 << 19;
+
+/** Lecteur d'arêtes par fenêtres glissantes, pour un parcours dans l'ordre des ids. */
+function windowedEdges(): NonNullable<ScanView['edges']> {
+  let win: { seg: Segment; from: number; to: number; e: { src: Uint32Array; dst: Uint32Array; at: Float64Array } } | null = null;
+  return async (seg, positions) => {
+    const out: { src: number; dst: number; at: number }[] = new Array(positions.length);
+    for (let j = 0; j < positions.length; j++) {
+      const p = positions[j]!;
+      if (win === null || win.seg !== seg || p < win.from || p >= win.to) {
+        const to = Math.min(seg.meta.docs, p + EDGE_WINDOW);
+        win = { seg, from: p, to, e: await seg.edgesRange(p, to) };
+      }
+      const i = p - win.from;
+      out[j] = { src: win.e.src[i]!, dst: win.e.dst[i]!, at: win.e.at[i]! };
+    }
+    return out;
+  };
 }
 
 /** Changements d'une collection depuis la dernière réévaluation des abonnements. */
@@ -1245,12 +1271,12 @@ export class Engine {
   }
 
   /** Documents d'un segment à ces positions (leurs ids donnés), corps et champs d'arête reconstruits. */
-  private async materialize(c: Collection, seg: Segment, ids: readonly string[], at: number[]): Promise<Doc[]> {
+  private async materialize(c: Collection, seg: Segment, ids: readonly string[], at: number[], view?: ScanView): Promise<Doc[]> {
     if (at.length === 0) return [];
     const bodies = await seg.bodies(at);
     let edges: ({ from: string; to: string; at: number } | null)[] = at.map(() => null);
     if (c.edges !== null) {
-      const ends = await seg.edgesAt(at);
+      const ends = view?.edges ? await view.edges(seg, at) : await seg.edgesAt(at);
       const names = await seg.names(ends.flatMap((e) => [e.src, e.dst]));
       edges = ends.map((e, j) => ({ from: names[2 * j]!, to: names[2 * j + 1]!, at: e.at }));
     }
@@ -1277,7 +1303,7 @@ export class Engine {
     const c = this.existing(collection);
     const masked = new Map<string, Set<string>>();
     for (const [seg, ms] of c.masks) masked.set(seg, new Set(ms.byId.keys()));
-    const view: ScanView = { segments: [...c.segments], masked: (seg, id) => masked.get(seg)?.has(id) === true, docs: new Map(c.docs) };
+    const view: ScanView = { segments: [...c.segments], masked: (seg, id) => masked.get(seg)?.has(id) === true, docs: new Map(c.docs), edges: windowedEdges() };
     for (const seg of view.segments) this.retained.set(seg, (this.retained.get(seg) ?? 0) + 1);
     const id = this.nextSnapshot++;
     this.snapshots.set(id, { c, view });
@@ -1359,7 +1385,7 @@ export class Engine {
       }
     });
     for (const [s, ks] of bySeg) {
-      const docs = await this.materialize(c, view.segments[s]!, ks.map((k) => page[k]!.id), ks.map((k) => page[k]!.pos));
+      const docs = await this.materialize(c, view.segments[s]!, ks.map((k) => page[k]!.id), ks.map((k) => page[k]!.pos), view);
       ks.forEach((k, j) => (out[k] = docs[j]!));
     }
     const more = cands.length > limit || cut;

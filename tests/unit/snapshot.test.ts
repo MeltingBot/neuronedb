@@ -111,3 +111,29 @@ describe('Images figées', () => {
     db.close();
   });
 });
+
+describe('Images figées, arêtes par fenêtres', () => {
+  it('au-delà d’une fenêtre (2^19 documents), l’export rend les mêmes arêtes que la lecture document par document', async () => {
+    const rng = createRng('snapshot-window', 'csr');
+    const db = await Engine.open(new MemoryDir(), { cacheBytes: 4 * 2 ** 20 });
+    const n = (1 << 19) + 70_001;
+    const load = await db.bulkLoad('c', { edges: DEFAULT_EDGE_FIELDS });
+    for (let i = 0; i < n; i += 100_000) {
+      await load.add(Array.from({ length: Math.min(100_000, n - i) }, (_, j) => ({ id: `d${String(i + j).padStart(7, '0')}`, from: `n${randInt(rng, 5000)}`, to: `n${randInt(rng, 5000)}`, at: -1e12 + 1000 * randInt(rng, 1e9) })));
+    }
+    await load.commit();
+    const snap = db.openSnapshot('c');
+    let after: string | null = null;
+    let seen = 0;
+    do {
+      const a = await db.scanSnapshot(snap, { limit: 10_000, after });
+      const b = await db.scan('c', { limit: 10_000, after });
+      expect(a).toEqual(b);
+      seen += a.docs.length;
+      after = a.next;
+    } while (after !== null);
+    expect(seen).toBe(n);
+    await db.releaseSnapshot(snap);
+    db.close();
+  }, 120_000);
+});
