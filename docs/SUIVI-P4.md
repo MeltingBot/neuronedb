@@ -307,9 +307,23 @@ L'onglet des données importées et la promotion restent en place en attendant, 
     sur les nombres de la clé) ; base indexée et base sans index identiques sur des requêtes aléatoires, à
     travers vidages, compactions et réouverture ; l'index est bien lu (espion) ; pliage, repli, bornes et
     casse de la clé faussés exprès : le test échoue.
-  - [ ] Index déclarés par ZN sur ses lignes ; écriture des lignes au format marqué (`{ $date }`,
-    `asDate`) ; exécution sur `elements` / `links`, collections de copie retirées ; mesures (import,
-    accueil, ouverture ; requêtes à 100 000 éléments) et e2e en double exécution.
+  - [x] Index déclarés par ZN sur ses lignes (éléments et liens : libellé, étiquettes, confiance, dates,
+    création, propriétés par clé en texte, nombre, date et jour) ; lignes écrites au format marqué
+    (`{ $date }`, `asDate`) ; exécution sur `elements` / `links` ; projection et collections de copie
+    retirées. Base de l'ancien format convertie une fois à l'ouverture (repère `znMeta`), refusée si la
+    place restante ne tient pas une copie de la base. e2e en double exécution : 68 sur 68 exactes,
+    aucun écart.
+  - Mesures (Chromium, cette machine, 2026-11-08) :
+    - requêtes à 100 000 éléments et 150 000 liens : par un index, de 11 à 200 ms (avant, sur la copie :
+      20 à 230 ms) ; sans index (`contains`, `ends`, `regex`, `NOT`, `LIKE`), de 0,8 à 1 s (avant :
+      2,7 à 3,3 s) ; `NEAR` 0,36 s ; `WITHIN 1` 0,55 s, `WITHIN 2` 0,63 s ;
+    - écriture des 250 000 lignes par le stockage : 15,5 s (11 s avec les index des éléments seuls) ;
+    - banc de stockage à 5 000 éléments : import 2,56 s, accueil 439 ms, ouverture 636 ms (sans copie
+      avant : 2,63 s, ~560 ms, ~690 ms ; avec la copie : 3,2 s, 640 ms, 740 ms) : la copie ne coûte
+      plus rien, les index des lignes non mesurables à cette taille.
+  - [ ] Index replié « sans les majuscules » seulement (le pliage de ZN) : les index repliés en entier
+    obligent à relire les candidats (`tag = …` : 133 ms pour 6 587 éléments).
+  - [ ] `WITHIN` : 0,55 s à 1 saut, à regarder (liens entre les éléments atteints).
 - [ ] Ce socle sert **la recherche, les filtres et les analyses** aussi (demande de l'utilisateur), pas
   seulement le panneau des requêtes.
 - [ ] Bascule : requêtes du panneau, filtres, recherche et analyses servis par NeuroneDB.
