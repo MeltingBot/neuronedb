@@ -219,8 +219,10 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
   }
   ```
 
-  Pas d'écriture pendant un export qui doit être cohérent (une écriture entre deux lots peut y
-  apparaître ou non).
+  **Cohérent** : l'export lit une image figée de la collection, prise au premier lot ; l'hôte peut
+  écrire pendant ce temps, rien n'y apparaît. L'image est libérée à la fin de la boucle, ou à un
+  `break` ; elle garde les segments remplacés entre-temps (place sur le disque) jusque-là. `scan`, lui,
+  lit la collection telle quelle à chaque page.
 - **Réimport** : `ensureCollection` et les `ensure*Index` d'après `collections()`, puis `bulkLoad` (ou
   `writeMany`) des documents exportés.
 - **Copie brute** : `NeuroneDB.copy` (§10), pour garder une base telle quelle, chiffrée comprise.

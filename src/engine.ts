@@ -123,6 +123,13 @@ export type LiveQuery =
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
   | { op: 'path'; collection: string; from: string; to: string; maxDepth?: number; window?: TimeWindow };
 
+/** Ce que parcourt `scan` : segments, versions masquées, documents du delta (la collection, ou une image figée). */
+interface ScanView {
+  segments: readonly Segment[];
+  masked: (seg: string, id: string) => boolean;
+  docs: ReadonlyMap<string, Doc>;
+}
+
 /** Changements d'une collection depuis la dernière réévaluation des abonnements. */
 interface Change {
   /** État final de chaque id touché : sa dernière version, ou null (supprimé). */
@@ -399,6 +406,11 @@ export class Engine {
    * (chargement en masse).
    */
   private readonly dirty = new Map<string, Change>();
+  /** Images figées ouvertes (exports cohérents) ; segments qu'elles gardent ; segments remplacés en attente. */
+  private readonly snapshots = new Map<number, { c: Collection; view: ScanView }>();
+  private nextSnapshot = 1;
+  private readonly retained = new Map<Segment, number>();
+  private readonly deferred = new Set<Segment>();
   /** Fichiers des segments d'un chargement en masse écrits mais pas encore publiés : épargnés par la purge. */
   private readonly unpublished = new Set<string>();
 
@@ -555,6 +567,7 @@ export class Engine {
         for (const f of Object.values(meta.indexes ?? {})) for (const name of indexFileNames(f)) live.add(name);
       }
     }
+    for (const seg of this.retained.keys()) for (const f of Engine.segmentFiles(seg.meta)) live.add(f); // images figées
     for (const name of await this.dir.list()) if (!live.has(name)) await this.dir.remove(name);
   }
 
@@ -929,7 +942,7 @@ export class Engine {
     c.meta = cm;
     c.segments = order.map((x) => x ?? merged);
     for (const id of ids) c.masks.delete(id);
-    for (const seg of members) await this.discardSegment(seg);
+    for (const seg of members) await this.retire(seg);
   }
 
   /**
@@ -1238,15 +1251,70 @@ export class Engine {
    */
   async scan(collection: string, q: { limit?: number; after?: string | null } = {}): Promise<{ docs: Doc[]; next: string | null }> {
     const c = this.existing(collection);
+    return this.scanView(c, { segments: c.segments, masked: (seg, id) => c.masks.get(seg)?.has(id) === true, docs: c.docs }, q);
+  }
+
+  /**
+   * Image figée d'une collection, pour un export cohérent : ses segments (gardés tant que l'image vit,
+   * même si une compaction les remplace), ses masques et son delta, copiés maintenant. Les écritures
+   * suivantes n'y apparaissent pas. À libérer par `releaseSnapshot` (sinon, à la fermeture).
+   */
+  openSnapshot(collection: string): number {
+    const c = this.existing(collection);
+    const masked = new Map<string, Set<string>>();
+    for (const [seg, ms] of c.masks) masked.set(seg, new Set(ms.byId.keys()));
+    const view: ScanView = { segments: [...c.segments], masked: (seg, id) => masked.get(seg)?.has(id) === true, docs: new Map(c.docs) };
+    for (const seg of view.segments) this.retained.set(seg, (this.retained.get(seg) ?? 0) + 1);
+    const id = this.nextSnapshot++;
+    this.snapshots.set(id, { c, view });
+    return id;
+  }
+
+  /** Une page de l'image figée `id`, comme `scan`. */
+  scanSnapshot(id: number, q: { limit?: number; after?: string | null } = {}): Promise<{ docs: Doc[]; next: string | null }> {
+    this.check();
+    const snap = this.snapshots.get(id);
+    if (snap === undefined) return Promise.reject(new NeuroneDBError('CLOSED', 'Image figée inconnue ou libérée'));
+    return this.scanView(snap.c, snap.view, q);
+  }
+
+  /** Libère une image figée ; les segments remplacés entre-temps sont alors supprimés. */
+  async releaseSnapshot(id: number): Promise<void> {
+    const snap = this.snapshots.get(id);
+    if (snap === undefined) return;
+    this.snapshots.delete(id);
+    for (const seg of snap.view.segments) {
+      const n = (this.retained.get(seg) ?? 1) - 1;
+      if (n > 0) this.retained.set(seg, n);
+      else {
+        this.retained.delete(seg);
+        if (this.deferred.delete(seg)) await this.discardSegment(seg);
+      }
+    }
+  }
+
+  /** Images figées ouvertes. */
+  get openSnapshots(): number {
+    return this.snapshots.size;
+  }
+
+  /** Retire un segment remplacé : tout de suite, ou à la libération des images qui le gardent. */
+  private async retire(seg: Segment): Promise<void> {
+    if (this.retained.has(seg)) this.deferred.add(seg);
+    else await this.discardSegment(seg);
+  }
+
+  /** Parcours d'une vue (la collection telle quelle, ou une image figée). */
+  private async scanView(c: Collection, view: ScanView, q: { limit?: number; after?: string | null }): Promise<{ docs: Doc[]; next: string | null }> {
+    if (typeof q !== 'object' || q === null) throw new NeuroneDBError('INVALID', 'scan : options invalides');
     const limit = Engine.limitOf(q.limit, 1000, 10_000, 'scan');
     const after = q.after ?? null;
     if (after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'scan : after doit être un id');
     // Candidats : au plus `limit` ids visibles par segment après `after`, et ceux du delta.
     const cands: { id: string; s: number; pos: number }[] = [];
     let cut = false; // un segment a encore des ids après ses `limit` candidats
-    for (let s = 0; s < c.segments.length; s++) {
-      const seg = c.segments[s]!;
-      const masks = c.masks.get(seg.meta.id);
+    for (let s = 0; s < view.segments.length; s++) {
+      const seg = view.segments[s]!;
       let p = await seg.firstIdAfter(after);
       let taken = 0;
       while (p < seg.meta.docs && taken < limit) {
@@ -1254,7 +1322,7 @@ export class Engine {
         const ids = await seg.idsAt(p, end);
         let i = 0;
         for (; i < ids.length && taken < limit; i++) {
-          if (masks !== undefined && masks.has(ids[i]!)) continue;
+          if (view.masked(seg.meta.id, ids[i]!)) continue;
           cands.push({ id: ids[i]!, s, pos: p + i });
           taken++;
         }
@@ -1262,14 +1330,14 @@ export class Engine {
         p = end;
       }
     }
-    for (const id of c.docs.keys()) if (after === null || id > after) cands.push({ id, s: -1, pos: -1 });
+    for (const id of view.docs.keys()) if (after === null || id > after) cands.push({ id, s: -1, pos: -1 });
     cands.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const page = cands.slice(0, limit);
     for (let k = 1; k < page.length; k++) if (page[k]!.id === page[k - 1]!.id) throw new NeuroneDBError('CORRUPT', `scan : deux versions visibles de ${page[k]!.id}`);
     const out: Doc[] = new Array(page.length);
     const bySeg = new Map<number, number[]>();
     page.forEach((x, k) => {
-      if (x.s < 0) out[k] = structuredClone(c.docs.get(x.id)!);
+      if (x.s < 0) out[k] = structuredClone(view.docs.get(x.id)!);
       else {
         let l = bySeg.get(x.s);
         if (l === undefined) bySeg.set(x.s, (l = []));
@@ -1277,7 +1345,7 @@ export class Engine {
       }
     });
     for (const [s, ks] of bySeg) {
-      const docs = await this.materialize(c, c.segments[s]!, ks.map((k) => page[k]!.id), ks.map((k) => page[k]!.pos));
+      const docs = await this.materialize(c, view.segments[s]!, ks.map((k) => page[k]!.id), ks.map((k) => page[k]!.pos));
       ks.forEach((k, j) => (out[k] = docs[j]!));
     }
     const more = cands.length > limit || cut;
@@ -1699,6 +1767,10 @@ export class Engine {
 
   private closeAll(): void {
     for (const c of this.colls.values()) for (const s of c.segments) s.close();
+    for (const s of this.deferred) s.close(); // remplacés, gardés par une image : purgés à la réouverture
+    this.deferred.clear();
+    this.retained.clear();
+    this.snapshots.clear();
     this.colls.clear();
     this.cache.clear();
     this.journal?.close();

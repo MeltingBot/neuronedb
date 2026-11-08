@@ -78,6 +78,18 @@ try {
   const viaGet = await db.getMany('liens', exported.map((d) => d.id));
   check(exported.length > 0 && exported.every((d, i) => canon(d) === canon(viaGet[i])), `export : ${exported.length} documents`);
   check(exported.every((d, i) => i === 0 || exported[i - 1].id < d.id), 'export dans l’ordre des ids');
+  // Export cohérent : des écritures entre deux lots n'y apparaissent pas.
+  await db.putMany('suivi', Array.from({ length: 30 }, (_, i) => ({ id: `x${String(i).padStart(2, '0')}` })));
+  const before = (await db.scan('suivi', { limit: 1000 })).docs.map((d) => d.id);
+  const during = [];
+  let n = 0;
+  for await (const docs of db.exportCollection('suivi', { batch: 7 })) {
+    during.push(...docs.map((d) => d.id));
+    await db.putMany('suivi', [{ id: `y${n}` }]);
+    await db.deleteMany('suivi', [before[n++]]);
+    await db.flush();
+  }
+  check(JSON.stringify(during) === JSON.stringify(before), `export cohérent : ${during.length} contre ${before.length}`);
   const decl = await db.collections();
   check(decl.some((c) => c.name === 'liens' && c.edges?.from === 'source' && c.indexes.some((x) => x.kind === 'field' && x.path === 'nature')), `collections : ${JSON.stringify(decl)}`);
   await db.close();

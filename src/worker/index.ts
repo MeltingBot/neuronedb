@@ -114,6 +114,12 @@ async function handle(req: Request): Promise<unknown> {
       return need().find(req.collection, { where: req.where, limit: req.limit, after: req.after });
     case 'scan':
       return need().scan(req.collection, { limit: req.limit, after: req.after });
+    case 'snapshot.open':
+      return need().openSnapshot(req.collection);
+    case 'snapshot.scan':
+      return need().scanSnapshot(req.snapshot, { limit: req.limit, after: req.after });
+    case 'snapshot.release':
+      return need().releaseSnapshot(req.snapshot);
     case 'collections':
       return need().collections();
     case 'ensurePointIndex':

@@ -38,6 +38,9 @@ export type Request =
   | { op: 'ensureIndex'; collection: string; path: string; fold?: boolean }
   | { op: 'find'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
   | { op: 'scan'; collection: string; limit?: number; after?: string | null }
+  | { op: 'snapshot.open'; collection: string }
+  | { op: 'snapshot.scan'; snapshot: number; limit?: number; after?: string | null }
+  | { op: 'snapshot.release'; snapshot: number }
   | { op: 'collections' }
   | { op: 'ensurePointIndex'; collection: string; name: string; x: string; y: string }
   | { op: 'ensureIntervalIndex'; collection: string; name: string; start: string; end?: string }

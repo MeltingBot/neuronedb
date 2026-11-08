@@ -388,18 +388,25 @@ export class NeuroneDB {
 
   /**
    * Export en flux d'une collection : ses documents par lots de `batch` (1 000 par défaut), dans
-   * l'ordre des ids, sans tout charger. Pour un export cohérent (une sauvegarde), ne pas écrire dans
-   * la collection pendant l'export.
+   * l'ordre des ids, sans tout charger. **Cohérent** : l'export lit une image figée de la collection,
+   * prise au premier lot ; les écritures faites pendant l'export n'y apparaissent pas. L'image est
+   * libérée à la fin, ou si la boucle s'arrête (`break`, exception) ; une boucle abandonnée sans fin la
+   * garde jusqu'à la fermeture de la base (elle retient les segments remplacés entre-temps).
    *
    *   for await (const docs of db.exportCollection('fiches')) zip.add(docs);
    */
   async *exportCollection(collection: string, opts: { batch?: number } = {}): AsyncGenerator<Doc[], void, undefined> {
-    let after: string | null = null;
-    do {
-      const page: { docs: Doc[]; next: string | null } = await this.scan(collection, { limit: opts.batch ?? 1000, after });
-      if (page.docs.length > 0) yield page.docs;
-      after = page.next;
-    } while (after !== null);
+    const snapshot = await this.call<number>({ op: 'snapshot.open', collection });
+    try {
+      let after: string | null = null;
+      do {
+        const page: { docs: Doc[]; next: string | null } = await this.call({ op: 'snapshot.scan', snapshot, limit: opts.batch ?? 1000, after });
+        if (page.docs.length > 0) yield page.docs;
+        after = page.next;
+      } while (after !== null);
+    } finally {
+      if (!this.closed) await this.call({ op: 'snapshot.release', snapshot }).catch(() => {});
+    }
   }
 
   /** Collections et leurs déclarations (champs d'arête, index), pour un export complet et sa relecture. */
