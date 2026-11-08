@@ -115,7 +115,9 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
 | Appel | Rend | Pagination, limites |
 |---|---|---|
 | `get(c, id)`, `getMany(c, ids)` | le document, ou `null` | — |
-| `find(c, { where: { champ: cond } })` | `{ docs, next }` triés par (valeur, id) | une condition sur **un seul** champ indexé ; `limit` 100 par défaut, 10 000 au plus ; `next` → `after` |
+| `find(c, { where: { champ: cond } })` | `{ docs, next }` triés par (valeur, id) | une condition sur **un seul** champ indexé : valeur, `{ in: [...] }` (10 000 valeurs au plus) ou `{ gt, gte, lt, lte }` ; `limit` 100 par défaut, 10 000 au plus ; `next` → `after` |
+| `findIds(c, { where })` | `{ ids, next }` | comme `find`, sans relire les documents ; égalité ou `in` seulement ; 1 000 par défaut, 100 000 au plus |
+| `count(c, { where })` | un nombre | égalité ou `in` ; sans relire les documents, mais en parcourant les clés : coût proportionnel au nombre compté |
 | `scan(c, { limit, after })` | `{ docs, next }` par id | parcours sans index ; 1 000 par défaut, 10 000 au plus |
 | `inBox(c, nom, rect, { limit })` | `{ docs, truncated }` | rectangle bornes comprises ; **sans ordre ni curseur** ; 1 000 par défaut, 100 000 au plus |
 | `inWindow(c, nom, [t0, t1])` | `{ docs, next }` par (début, id) | chevauchement, bornes comprises ; 100 par défaut, 10 000 au plus |

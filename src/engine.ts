@@ -17,7 +17,7 @@ import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
-import { encodeValue, foldCondition, idOfKey, keysOf, matches, numberAt, parsePath, rangeOf, type Condition } from './indexes/fields';
+import { encodeValue, foldCondition, idOfKey, keyHasValue, keysOf, matches, numberAt, parsePath, rangesOf, type Condition } from './indexes/fields';
 import { checkName, IndexBuilder, intervalOf, pointOf, sameSpec, specKey, wordsOf, type IndexSpec } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
@@ -1558,10 +1558,13 @@ export class Engine {
     accept: (doc: Doc) => boolean,
     /** Clés à ajouter hors de la plage, par segment (intervalles longs gardés à part). */
     extraKeys?: (seg: Segment) => string[],
+    /** Clés gardées (valeur exacte) ; `ids` : rend les ids sans relire les documents. */
+    only?: { keep?: (key: string) => boolean; ids?: boolean },
   ): Promise<{ docs: Doc[]; next: string | null }> {
     if (after !== undefined && after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'Curseur invalide');
     let cursor = after ?? null;
     const out: Doc[] = [];
+    const keep = only?.keep ?? (() => true);
     const seen = new Set<string>();
     const chunk = Math.max(64, limit);
     const lower = (seg: Segment | null) => {
@@ -1599,7 +1602,22 @@ export class Engine {
       keys.sort();
       if (keys.length === 0) return { docs: out, next: null };
       // Une source tronquée : seules les `chunk` premières clés fusionnées sont sûres.
-      const page = complete ? keys : keys.slice(0, chunk);
+      const slice = complete ? keys : keys.slice(0, chunk);
+      const page = slice.filter(keep);
+      if (only?.ids === true) {
+        // Clés des segments déjà filtrées par les masques, celles du delta tirées de ses documents :
+        // chacune désigne la version courante, sans relecture.
+        for (const k of page) {
+          const id = idOfKey(k);
+          if (seen.has(id)) continue;
+          seen.add(id);
+          out.push(id as unknown as Doc);
+          if (out.length >= limit) return { docs: out, next: k };
+        }
+        if (complete) return { docs: out, next: null };
+        cursor = slice.at(-1)!;
+        continue;
+      }
       const ids = [...new Set(page.map(idOfKey))];
       const got = new Map<string, Doc | null>();
       (await this.getMany(collection, ids)).forEach((d, i) => got.set(ids[i]!, d));
@@ -1613,7 +1631,7 @@ export class Engine {
         if (out.length >= limit) return { docs: out, next: k };
       }
       if (complete) return { docs: out, next: null };
-      cursor = page[page.length - 1]!;
+      cursor = slice.at(-1)!;
     }
   }
 
@@ -1625,24 +1643,95 @@ export class Engine {
 
   /**
    * Documents dont le champ indexé satisfait la condition, triés par (valeur, id) : égalité
-   * (`{ where: { pays: 'FR' } }`) ou intervalle (`{ where: { date: { gte, lt } } }`), un seul champ,
+   * (`{ where: { pays: 'FR' } }`), une valeur parmi plusieurs (`{ where: { pays: { in: ['FR', 'BE'] } } }`,
+   * 10 000 valeurs au plus) ou intervalle (`{ where: { date: { gte, lt } } }`), un seul champ,
    * déclaré par `ensureIndex` (sinon INVALID). `limit` : 100 par défaut, 10 000 au plus. `next` :
    * curseur à passer en `after` pour la page suivante, null à la fin. Un document dont un tableau a
-   * plusieurs éléments dans l'intervalle peut ressortir d'une page à l'autre.
+   * plusieurs éléments dans l'intervalle (ou plusieurs des valeurs de `in`) peut ressortir d'une page à l'autre.
    */
   async find(collection: string, q: { where: Record<string, Condition>; limit?: number; after?: string | null }): Promise<{ docs: Doc[]; next: string | null }> {
+    const limit = Engine.limitOf(q?.limit, 100, 10_000, 'find');
+    const { docs, next } = await this.findKeys(collection, q, limit, false, 'find');
+    return { docs, next };
+  }
+
+  /**
+   * Ids des documents dont le champ indexé est égal à une valeur, ou à l'une des valeurs de `in`, sans
+   * relire les documents ; triés par (valeur, id). `limit` : 1 000 par défaut, 100 000 au plus ;
+   * `next` comme `find`. Un intervalle est refusé (INVALID) : sa vérification demande les documents.
+   */
+  async findIds(collection: string, q: { where: Record<string, Condition>; limit?: number; after?: string | null }): Promise<{ ids: string[]; next: string | null }> {
+    const limit = Engine.limitOf(q?.limit, 1000, 100_000, 'findIds');
+    const { docs, next } = await this.findKeys(collection, q, limit, true, 'findIds');
+    return { ids: docs as unknown as string[], next };
+  }
+
+  /**
+   * Nombre de documents dont le champ indexé est égal à une valeur, ou à l'une des valeurs de `in`
+   * (chacun compté une fois), sans relire les documents. Parcourt les clés de l'index : son coût
+   * croît avec le nombre de documents comptés.
+   */
+  async count(collection: string, q: { where: Record<string, Condition> }): Promise<number> {
+    const PAGE = 100_000;
+    const many = new Set<string>();
+    let n = 0;
+    let multi = false;
+    for (let after: string | null = null; ; ) {
+      const r: { docs: Doc[]; next: string | null; ranges: number } = await this.findKeys(collection, { where: q?.where, after }, PAGE, true, 'count');
+      multi = r.ranges > 1;
+      if (multi) for (const id of r.docs as unknown as string[]) many.add(id);
+      else n += r.docs.length;
+      if ((after = r.next) === null) return multi ? many.size : n;
+    }
+  }
+
+  /** find, findIds et count : plages de la condition parcourues dans l'ordre des clés. */
+  private async findKeys(
+    collection: string,
+    q: { where: Record<string, Condition>; after?: string | null },
+    limit: number,
+    ids: boolean,
+    what: string,
+  ): Promise<{ docs: Doc[]; next: string | null; ranges: number }> {
     const c = this.existing(collection);
-    if (typeof q !== 'object' || q === null || typeof q.where !== 'object' || q.where === null) throw new NeuroneDBError('INVALID', 'find : { where } attendu');
+    if (typeof q !== 'object' || q === null || typeof q.where !== 'object' || q.where === null) throw new NeuroneDBError('INVALID', `${what} : { where } attendu`);
     const fields = Object.keys(q.where);
-    if (fields.length !== 1) throw new NeuroneDBError('INVALID', 'find : une condition sur un seul champ (P1)');
+    if (fields.length !== 1) throw new NeuroneDBError('INVALID', `${what} : une condition sur un seul champ`);
     const path = fields[0]!;
     const parts = parsePath(path);
-    const spec = this.spec(c, 'field', (s) => s.path === path, `find sur ${path} (ensureIndex d'abord)`);
-    const limit = Engine.limitOf(q.limit, 100, 10_000, 'find');
+    const spec = this.spec(c, 'field', (s) => s.path === path, `${what} sur ${path} (ensureIndex d'abord)`);
     const cond = q.where[path]!;
-    const { lo, hi } = rangeOf(spec.fold ? foldCondition(cond) : cond);
-    if (lo >= hi) return { docs: [], next: null };
-    return this.scanRange(collection, c, specKey(spec), (d) => keysOf(d, parts, spec.fold), () => lo, hi, q.after, limit, (d) => matches(d, parts, cond, spec.fold));
+    const ranges = rangesOf(spec.fold ? foldCondition(cond) : cond);
+    if (ids && ranges.some((r) => r.exact === null)) throw new NeuroneDBError('INVALID', `${what} : égalité ou { in } seulement`);
+    const after = q.after ?? null;
+    if (after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'Curseur invalide');
+    // Plusieurs plages (in) : le curseur désigne la sienne ; les précédentes sont finies, les suivantes
+    // repartent de leur début.
+    let first = 0;
+    if (after !== null && ranges.length > 1) {
+      const value = after.slice(0, after.lastIndexOf('\u0000'));
+      first = ranges.findIndex((r) => r.exact! >= value);
+      if (first < 0) return { docs: [], next: null, ranges: ranges.length };
+    }
+    const out: Doc[] = [];
+    const seen = new Set<string>(); // un document de plusieurs plages (tableau) une fois par page
+    const key = specKey(spec);
+    const accept = (d: Doc) => matches(d, parts, cond, spec.fold);
+    for (let i = first; i < ranges.length; i++) {
+      const { lo, hi, exact } = ranges[i]!;
+      if (lo >= hi) continue;
+      const resume = i === first ? after : null;
+      const keep = exact === null ? undefined : (k: string) => keyHasValue(k, exact);
+      const r = await this.scanRange(collection, c, key, (d) => keysOf(d, parts, spec.fold), () => lo, hi, resume, limit - out.length, accept, undefined, { keep, ids });
+      for (const d of r.docs) {
+        const id = ids ? (d as unknown as string) : d.id;
+        if (ranges.length > 1 && seen.has(id)) continue;
+        if (ranges.length > 1) seen.add(id);
+        out.push(d);
+      }
+      if (r.next !== null) return { docs: out, next: r.next, ranges: ranges.length };
+    }
+    return { docs: out, next: null, ranges: ranges.length };
   }
 
   /**

@@ -37,6 +37,8 @@ export type Request =
   | { op: 'compact'; collection: string }
   | { op: 'ensureIndex'; collection: string; path: string; fold?: boolean }
   | { op: 'find'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
+  | { op: 'findIds'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
+  | { op: 'count'; collection: string; where: Record<string, Condition> }
   | { op: 'scan'; collection: string; limit?: number; after?: string | null }
   | { op: 'snapshot.open'; collection: string }
   | { op: 'snapshot.scan'; snapshot: number; limit?: number; after?: string | null }

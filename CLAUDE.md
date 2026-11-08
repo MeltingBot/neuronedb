@@ -70,7 +70,9 @@ await db.flush();                                   // sinon automatique au-del�
 await db.compact('calls');                          // un seul segment, à lancer au repos ; après un vidage, compaction par niveaux (maxSegments, 8)
 await db.ensureIndex('fiches', 'pays');             // index de champ (chemin pointé), requis par find
 await db.ensureIndex('fiches', 'nom', { fold: true }); // textes sans accents ni majuscules (« Émilie » = « emilie »)
-await db.find('fiches', { where: { pays: 'FR' }, limit, after });   // ou { date: { gte, lt } } ; rend { docs, next }
+await db.find('fiches', { where: { pays: 'FR' }, limit, after });   // ou { pays: { in: ['FR', 'BE'] } }, { date: { gte, lt } } ; rend { docs, next }
+await db.findIds('fiches', { where: { pays: 'FR' }, limit, after }); // ids seuls, sans relire les documents (égalité ou in) ; { ids, next }
+await db.count('fiches', { where: { pays: { in: ['FR', 'BE'] } } }); // nombre, sans relire les documents (égalité ou in)
 await db.ensurePointIndex('elements', 'canevas', { x: 'position.x', y: 'position.y' });
 await db.inBox('elements', 'canevas', { minX, minY, maxX, maxY }, { limit }); // { docs, truncated }
 await db.ensureIntervalIndex('elements', 'chrono', { start: 'debut', end: 'fin' });

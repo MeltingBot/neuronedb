@@ -415,12 +415,30 @@ export class NeuroneDB {
   }
 
   /**
-   * Documents dont le champ indexé satisfait la condition (égalité, ou { gt, gte, lt, lte }), triés
-   * par (valeur, id), une page de `limit` (100 par défaut, 10 000 au plus) ; `next` se passe en `after`
-   * pour la page suivante (null à la fin). Un seul champ par requête, déclaré par ensureIndex.
+   * Documents dont le champ indexé satisfait la condition (égalité, `{ in: [...] }` jusqu'à 10 000
+   * valeurs, ou { gt, gte, lt, lte }), triés par (valeur, id), une page de `limit` (100 par défaut,
+   * 10 000 au plus) ; `next` se passe en `after` pour la page suivante (null à la fin). Un seul champ
+   * par requête, déclaré par ensureIndex.
    */
   find(collection: string, q: { where: Record<string, Condition>; limit?: number; after?: string | null }): Promise<{ docs: Doc[]; next: string | null }> {
     return this.call({ op: 'find', collection, where: q.where, limit: q.limit, after: q.after });
+  }
+
+  /**
+   * Ids des documents dont le champ indexé est égal à une valeur ou à l'une des valeurs de `in`, sans
+   * relire les documents ; pages de `limit` (1 000 par défaut, 100 000 au plus), `next` comme `find`.
+   * Un intervalle est refusé (INVALID).
+   */
+  findIds(collection: string, q: { where: Record<string, Condition>; limit?: number; after?: string | null }): Promise<{ ids: string[]; next: string | null }> {
+    return this.call({ op: 'findIds', collection, where: q.where, limit: q.limit, after: q.after });
+  }
+
+  /**
+   * Nombre de documents dont le champ indexé est égal à une valeur ou à l'une des valeurs de `in`,
+   * sans relire les documents (le coût croît avec le nombre compté). Un intervalle est refusé (INVALID).
+   */
+  count(collection: string, q: { where: Record<string, Condition> }): Promise<number> {
+    return this.call({ op: 'count', collection, where: q.where });
   }
 
   /**

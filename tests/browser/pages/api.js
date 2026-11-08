@@ -31,6 +31,8 @@ try {
     check((await db.adjacent('liens', ['B'])).length === 2, 'adjacent');
     check(JSON.stringify(await db.path('liens', 'A', 'D')) === JSON.stringify(['A', 'B', 'C', 'D']), 'path');
     check(JSON.stringify((await db.find('liens', { where: { nature: 'FAMILLE' } })).docs.map((d) => d.id)) === '["l1","l3"]', 'find replié');
+    check(JSON.stringify((await db.findIds('liens', { where: { nature: { in: ['famille', 'inconnue'] } } })).ids) === '["l1","l3"]', 'findIds in');
+    check((await db.count('liens', { where: { nature: 'Famille' } })) === 2, 'count');
     check(JSON.stringify((await db.inBox('elements', 'canevas', { minX: 0, minY: -10, maxX: 100, maxY: 0 })).docs.map((d) => d.id)) === '["e1"]', 'inBox');
     check(JSON.stringify((await db.inWindow('elements', 'chrono', [150, 600])).docs.map((d) => d.id)) === '["e1","e2"]', 'inWindow');
     check(JSON.stringify((await db.search('elements', 'texte', 'emilie dup')).docs.map((d) => d.id)) === '["e1"]', 'search');

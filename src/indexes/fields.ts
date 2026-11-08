@@ -18,8 +18,16 @@ import { NeuroneDBError } from '../errors';
 
 export type Scalar = null | boolean | number | string;
 
-/** Condition d'un `find` : égalité avec une valeur, ou intervalle (bornes d'un même type). */
-export type Condition = Scalar | { gt?: Scalar; gte?: Scalar; lt?: Scalar; lte?: Scalar };
+/**
+ * Condition d'un `find` : égalité avec une valeur, une valeur parmi plusieurs (`{ in: [...] }`), ou
+ * intervalle (bornes d'un même type).
+ */
+export type Condition = Scalar | { in: Scalar[] } | { gt?: Scalar; gte?: Scalar; lt?: Scalar; lte?: Scalar };
+
+/** Valeurs au plus dans une condition `in`. */
+export const MAX_IN = 10_000;
+
+const isIn = (c: Condition): c is { in: Scalar[] } => typeof c === 'object' && c !== null && 'in' in c;
 
 const SEP = '\u0000';
 
@@ -44,6 +52,7 @@ const foldScalar = (v: Scalar): Scalar => (typeof v === 'string' ? foldText(v) :
 /** Condition dont les textes sont repliés (index `fold`). */
 export function foldCondition(c: Condition): Condition {
   if (c === null || typeof c !== 'object') return foldScalar(c);
+  if (isIn(c)) return { in: Array.isArray(c.in) ? c.in.map((v) => (isScalar(v) ? foldScalar(v) : v)) : c.in };
   const out: { gt?: Scalar; gte?: Scalar; lt?: Scalar; lte?: Scalar } = {};
   for (const k of ['gt', 'gte', 'lt', 'lte'] as const) if (c[k] !== undefined) out[k] = foldScalar(c[k]!);
   return out;
@@ -116,8 +125,32 @@ export function idOfKey(key: string): string {
   return key.slice(key.lastIndexOf(SEP) + 1);
 }
 
-/** Plage [lo, hi) de clés d'une condition. */
+/**
+ * Plages [lo, hi) de clés d'une condition, dans l'ordre des clés ; `exact` : valeur encodée qu'une clé
+ * doit porter exactement (égalité et `in` ; null pour un intervalle).
+ */
+export function rangesOf(cond: Condition): { lo: string; hi: string; exact: string | null }[] {
+  if (isIn(cond)) {
+    if (!Array.isArray(cond.in) || Object.keys(cond).length !== 1) throw new NeuroneDBError('INVALID', 'Condition invalide : { in: [valeurs] }');
+    if (cond.in.length > MAX_IN) throw new NeuroneDBError('INVALID', `Condition in : ${MAX_IN} valeurs au plus`);
+    if (!cond.in.every(isScalar)) throw new NeuroneDBError('INVALID', 'Condition in : valeurs scalaires attendues (null, booléen, nombre fini, chaîne)');
+    return [...new Set(cond.in.map(encodeValue))].sort().map((e) => ({ lo: e + SEP, hi: e + '\u0001', exact: e }));
+  }
+  if (isScalar(cond)) {
+    const e = encodeValue(cond);
+    return [{ lo: e + SEP, hi: e + '\u0001', exact: e }];
+  }
+  return [{ ...rangeOf(cond), exact: null }];
+}
+
+/** Vrai si la clé porte exactement la valeur encodée `exact` (une chaîne peut contenir NUL). */
+export function keyHasValue(key: string, exact: string): boolean {
+  return key.length === exact.length + 1 + idOfKey(key).length && key.startsWith(exact);
+}
+
+/** Plage [lo, hi) de clés d'un intervalle ou d'une égalité. */
 export function rangeOf(cond: Condition): { lo: string; hi: string } {
+  if (isIn(cond)) throw new NeuroneDBError('INVALID', 'Condition in : plusieurs plages');
   if (isScalar(cond)) {
     const e = encodeValue(cond);
     return { lo: e + SEP, hi: e + '\u0001' };
@@ -143,6 +176,10 @@ export function matches(doc: Doc, parts: readonly string[], cond: Condition, fol
   if (fold) cond = foldCondition(cond);
   const values = fold ? valuesAt(doc, parts).map(foldScalar) : valuesAt(doc, parts);
   if (isScalar(cond)) return values.some((v) => v === cond || (typeof v === 'number' && typeof cond === 'number' && v === cond));
+  if (isIn(cond)) {
+    const wanted = new Set(cond.in.map(encodeValue));
+    return values.some((v) => wanted.has(encodeValue(v)));
+  }
   const tag = typeTag((cond.gt ?? cond.gte ?? cond.lt ?? cond.lte)!);
   return values.some((v) => {
     if (typeTag(v) !== tag) return false;

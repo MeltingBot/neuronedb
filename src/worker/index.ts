@@ -112,6 +112,10 @@ async function handle(req: Request): Promise<unknown> {
       return need().ensureIndex(req.collection, req.path, { fold: req.fold });
     case 'find':
       return need().find(req.collection, { where: req.where, limit: req.limit, after: req.after });
+    case 'findIds':
+      return need().findIds(req.collection, { where: req.where, limit: req.limit, after: req.after });
+    case 'count':
+      return need().count(req.collection, { where: req.where });
     case 'scan':
       return need().scan(req.collection, { limit: req.limit, after: req.after });
     case 'snapshot.open':
