@@ -45,8 +45,10 @@ Conception :
 - [x] Interface renommée `StorageAdapter` (ZN, commit `a23c0df`).
 - [ ] Registre unique des tables : nom, index, clé, base du dossier ou base commune. Toutes les
   opérations globales s'en servent (bascules, rechiffrement, purge, contrôle de purge, tests).
-- [ ] Accès par dossier : chaque lecture ou écriture désigne son dossier (les 15 lectures par id seul
-  sont à revoir une par une).
+- [x] Accès par dossier : chaque lecture ou écriture désigne son dossier (`storage().dossier(id)`) ;
+  dépôts avec le dossier en premier argument ; plugins : anciennes signatures appliquées au dossier
+  ouvert. Fait pour les éléments et les liens (ZN `c9623f1`, e2e Dexie 117/117, NeuroneDB 115 + 1 délai
+  dépassé sous charge, 3/3 seul) ; les autres tables suivent la même forme.
 - [ ] Une base par dossier, ouverte quand le dossier sert, fermée ensuite ; deux noms en alternance pour
   le rechiffrement.
 - [ ] Le même dossier dans un second onglet : refus clair (`BUSY`), mode collaboratif de ZN.
