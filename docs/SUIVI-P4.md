@@ -148,8 +148,13 @@ Décisions (2026-11-08) :
 - Premier pas : **fadettes sur le canevas** (numéros = éléments, appels = liens datés).
 
 Étapes :
-- [ ] (a) Gros dossier de fadettes chargé directement dans la base d'un dossier (5 M d'appels simulés,
+- [x] (a) Gros dossier de fadettes chargé directement dans la base d'un dossier (5 M d'appels simulés,
   `data/large`), collections à part ; le rechiffrement et la suppression couvrent ces collections.
+  Collections `importedElements` (index de points du canevas) et `importedLinks` (arêtes datées), chargées
+  par `bulkLoad`, jamais dans le Y.Doc. Chromium, en clair : 200 000 identifiants en 0,8 s,
+  5 000 452 appels en 66 s, base de 629 Mio (`e2e/mass-bench.spec.ts`, `ZN_MASS_BENCH=1`). Chiffré : non
+  mesuré. La suppression efface la base entière ; le rechiffrement copie toutes les collections (test du pool).
+  Chargement par un outil de dev (`src/dev/massFadettes.ts`), pas encore depuis l'interface.
 - [ ] (a') **Sauvegarde et export ZIP de la masse importée** : ils ne parcourent aujourd'hui que les tables du
   graphe de travail ; une sauvegarde omettrait toute la masse. À faire avant toute utilisation réelle.
 - [ ] Annoncer dans l'interface que la recherche, les filtres, les requêtes et les analyses ne voient pas
