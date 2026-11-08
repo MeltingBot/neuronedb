@@ -455,6 +455,14 @@ les vues pilotées par requête servent les trois.
   15 000 liens 22,6 Mo, 50 000 et 75 000 **113,9 Mo** : au-delà de ~44 000 éléments de ce jeu, un nouveau
   collaborateur ne peut plus rejoindre le dossier. Alléger le Y.Doc sert donc aussi la collaboration ;
   autre levier : découper l'envoi initial en plusieurs messages.
+- **Décisions de l'utilisateur (2026-11-09)** : la forme du Y.Doc est **gardée** (pas de regroupement) ;
+  on **n'écrit plus** les anciens champs `position` et `_meta` à chaque déplacement ; la masse passe par
+  le **mode asynchrone du relais** (il garde des messages chiffrés pour un pair absent) ; un ancien plugin
+  charge le dossier **au premier accès** à `elements` / `links`. Canevas et chronologie pilotés par
+  requête : à faire.
+  - Limite à garder en tête pour la masse : le tampon asynchrone du relais tient 50 Mo par salle et
+    48 h, et il est vidé au premier arrivant (il ne sert pas plusieurs retardataires) ; une masse plus
+    grosse, ou plusieurs collaborateurs absents, demandera de l'adapter.
 - Décisions encore attendues : les vocabulaires (valeurs
   distinctes : collection de compteurs ou primitive du moteur) ; les analyses globales à 5 M (bornées, ou
   dans un worker qui lit la base).
