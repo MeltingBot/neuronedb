@@ -396,8 +396,9 @@ moteur.
   `coPresence`, la case et la tranche données par l'appelant.
 - Défaut existant relevé : la grille de `nearby` prend 111 320 m par degré (un degré fait 111 195 m avec
   le rayon de 6 371 km) ; de rares paires à moins du rayon sont manquées. À corriger à part.
-- Une seule base pour tous les dossiers dans certains chemins : toute primitive de regroupement prend une
-  restriction `among` (ensemble d'ids), sinon une valeur partagée entre deux dossiers fuit.
+- Chaque dossier a sa base (pool) : pas de fuite d'un dossier à l'autre. Les primitives de regroupement
+  prennent quand même une restriction `among` (ensemble d'ids) : les éléments affichés, liables (ni
+  groupes, ni annotations), ou un `between` choisi.
 
 ## Analyses de graphe
 
