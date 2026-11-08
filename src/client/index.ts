@@ -3,6 +3,7 @@
 
 import type { CollectionInfo, Contact, Doc, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
 import type { Condition } from '../indexes/fields';
+import type { QueryExpr } from '../planner/query';
 import type { Rect } from '../storage/points';
 import { isBaseName, unpackAdjacent, type PackedAdjacent } from '../shared';
 import { fromShape, NeuroneDBError } from '../errors';
@@ -474,6 +475,27 @@ export class NeuroneDB {
    */
   contacts(collection: string, id: string, opts: { window?: TimeWindow; limit?: number } = {}): Promise<{ contacts: Contact[]; total: number }> {
     return this.call({ op: 'contacts', collection, id, window: opts.window, limit: opts.limit });
+  }
+
+  /**
+   * Ids des documents qui satisfont une requête composée : `{ and: [...] }`, `{ or: [...] }`,
+   * `{ not: ... }`, ou une condition `{ path, op, value?, fold?, flags? }` (op : eq, neq, in, gt, gte,
+   * lt, lte, exists, contains, starts, ends, regex ; fold : 'case' ou 'all'). Une condition est vraie si
+   * une valeur du champ la satisfait (`neq` : si aucune n'est égale). Dans l'ordre des ids, `limit`
+   * (1 000 par défaut, 100 000 au plus), `after` ← `next`. Les égalités, `in` et intervalles sur un
+   * champ indexé passent par l'index ; le reste relit les documents (toute la collection pour un `not`
+   * ou des conditions non indexées seules).
+   */
+  query(collection: string, expr: QueryExpr, opts: { limit?: number; after?: string | null } = {}): Promise<{ ids: string[]; next: string | null }> {
+    return this.call({ op: 'query', collection, expr, limit: opts.limit, after: opts.after });
+  }
+
+  /**
+   * Nœuds atteints depuis `ids` (collection d'arêtes) en au plus `depth` sauts (1 par défaut) dans la
+   * fenêtre, sans tenir compte du sens, départs compris, dans l'ordre des ids.
+   */
+  reach(collection: string, ids: string[], opts: { depth?: number; window?: TimeWindow } = {}): Promise<string[]> {
+    return this.call({ op: 'reach', collection, ids, depth: opts.depth, window: opts.window });
   }
 
   /**

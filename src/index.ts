@@ -6,5 +6,6 @@ export { NeuroneDBError, WrongKeyError, type ErrorCode, type FormatInfo } from '
 export { DEFAULT_EDGE_FIELDS, UNDATED } from './shared';
 export type { CollectionInfo, CollectionStats, Contact, ContactSide, Direction, Doc, EdgeFields, EdgeInput, EngineStats, Json, LiveQuery, TimeWindow, WriteOp } from './engine';
 export type { IndexSpec } from './indexes/specs';
+export type { QueryExpr, QueryLeaf, QueryOp, QueryFold } from './planner/query';
 export type { Condition, Scalar } from './indexes/fields';
 export type { Rect } from './storage/points';

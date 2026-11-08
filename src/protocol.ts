@@ -3,6 +3,7 @@
 import type { Doc, EdgeFields, LiveQuery, TimeWindow, WriteOp } from './engine';
 import type { Condition } from './indexes/fields';
 import type { Rect } from './storage/points';
+import type { QueryExpr } from './planner/query';
 import type { ErrorShape } from './errors';
 
 export interface OpenArgs {
@@ -54,6 +55,8 @@ export type Request =
   | { op: 'path'; collection: string; a: string; b: string; maxDepth?: number; window?: TimeWindow }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
   | { op: 'contacts'; collection: string; id: string; window?: TimeWindow; limit?: number }
+  | { op: 'query'; collection: string; expr: QueryExpr; limit?: number; after?: string | null }
+  | { op: 'reach'; collection: string; ids: string[]; depth?: number; window?: TimeWindow }
   | { op: 'histogram'; collection: string; id: string; window?: TimeWindow; buckets: number; direction?: 'out' | 'in' | 'both' }
   | { op: 'stats' }
   | { op: 'close' };

@@ -1,0 +1,203 @@
+// Requêtes composées (query) et parcours depuis plusieurs nœuds (reach).
+// - Planificateur : une base avec index (repliés ou non) et une sans index, mêmes écritures (segments,
+//   delta, suppressions) : requêtes aléatoires, mêmes ids que l'évaluation directe sur l'état courant,
+//   page par page.
+// - Sens de chaque opérateur, sur des documents choisis à la main.
+// - reach égal à un parcours brut.
+
+import { describe, expect, it } from 'vitest';
+import { createRng, randInt, type Rng } from '../../generator/rng';
+import { DEFAULT_EDGE_FIELDS, Engine, type Doc } from '../../src/engine';
+import { compileQuery, matches, type QueryExpr } from '../../src/planner/query';
+import { MemoryDir } from '../../src/storage/fs';
+
+const NAMES = ['Émilie', 'emilie', 'EMILIE', 'Zoé', 'zoe', 'Ana', 'ana bel', 'Bob', 'bobby', ''];
+const TAGS = ['Rouge', 'rouge', 'vert', 'Bleu', 'bleu clair'];
+
+function randomDoc(rng: Rng, id: string): Doc {
+  const d: Doc = { id };
+  if (randInt(rng, 6) > 0) d.name = NAMES[randInt(rng, NAMES.length)]!;
+  if (randInt(rng, 5) > 0) d.n = randInt(rng, 7) - 3 + (randInt(rng, 3) === 0 ? 0.5 : 0);
+  if (randInt(rng, 3) > 0) d.tags = Array.from({ length: randInt(rng, 4) }, () => TAGS[randInt(rng, TAGS.length)]!);
+  if (randInt(rng, 4) > 0) d.a = { b: randInt(rng, 3) === 0 ? null : randInt(rng, 2) === 0 ? 'x' : randInt(rng, 4) };
+  if (randInt(rng, 4) === 0) d.flag = randInt(rng, 2) === 0;
+  return d;
+}
+
+function randomLeaf(rng: Rng): QueryExpr {
+  const pick = <T>(xs: readonly T[]): T => xs[randInt(rng, xs.length)]!;
+  const path = pick(['name', 'n', 'tags', 'a.b', 'flag', 'absent']);
+  const fold = pick([undefined, undefined, 'case', 'all'] as const);
+  const text = () => pick([...NAMES, ...TAGS, 'emi', 'ROU', 'e', 'x']);
+  const value = () => (randInt(rng, 2) === 0 ? text() : randInt(rng, 7) - 3);
+  const op = pick(['eq', 'eq', 'neq', 'in', 'gt', 'gte', 'lt', 'lte', 'exists', 'contains', 'starts', 'ends', 'regex'] as const);
+  const base = { path, ...(fold ? { fold } : {}) };
+  switch (op) {
+    case 'exists':
+      return { path, op };
+    case 'in':
+      return { ...base, op, value: Array.from({ length: 1 + randInt(rng, 3) }, value) };
+    case 'contains':
+    case 'starts':
+    case 'ends':
+      return { ...base, op, value: text() };
+    case 'regex':
+      return { path, op, value: pick(['^e', 'ie$', '[ZB]', 'o.']), ...(randInt(rng, 2) === 0 ? { flags: 'i' } : {}) };
+    default:
+      return { ...base, op, value: value() };
+  }
+}
+
+/** A condition the indexes can answer (eq, in, range on an indexed path, with a fold the index serves). */
+function indexableLeaf(rng: Rng): QueryExpr {
+  const pick = <T>(xs: readonly T[]): T => xs[randInt(rng, xs.length)]!;
+  switch (randInt(rng, 4)) {
+    case 0:
+      return randInt(rng, 2) === 0 ? { path: 'name', op: 'eq', value: pick(NAMES), fold: 'all' } : { path: 'name', op: 'in', value: [pick(NAMES), pick(NAMES)], fold: 'all' };
+    case 1:
+      return { path: 'n', op: pick(['eq', 'gt', 'gte', 'lt', 'lte'] as const), value: randInt(rng, 7) - 3 };
+    case 2:
+      return { path: 'tags', op: 'in', value: [pick(TAGS), pick(TAGS)] };
+    default:
+      return { path: 'a.b', op: 'eq', value: randInt(rng, 2) === 0 ? 'x' : randInt(rng, 4) };
+  }
+}
+
+/** And and or of indexable conditions only: the planner answers alone (union, intersection). */
+function indexableExpr(rng: Rng, depth: number): QueryExpr {
+  if (depth <= 0 || randInt(rng, 3) === 0) return indexableLeaf(rng);
+  const children = Array.from({ length: 2 + randInt(rng, 2) }, () => indexableExpr(rng, depth - 1));
+  return randInt(rng, 2) === 0 ? { and: children } : { or: children };
+}
+
+function randomExpr(rng: Rng, depth: number): QueryExpr {
+  const r = randInt(rng, 10);
+  if (depth <= 0 || r < 4) return randomLeaf(rng);
+  if (r < 7) return { and: Array.from({ length: 1 + randInt(rng, 3) }, () => randomExpr(rng, depth - 1)) };
+  if (r < 9) return { or: Array.from({ length: 1 + randInt(rng, 3) }, () => randomExpr(rng, depth - 1)) };
+  return { not: randomExpr(rng, depth - 1) };
+}
+
+async function all(db: Engine, e: QueryExpr, limit: number): Promise<string[]> {
+  const out: string[] = [];
+  for (let after: string | null = null; ; ) {
+    const page: { ids: string[]; next: string | null } = await db.query('c', e, { limit, after });
+    out.push(...page.ids);
+    if ((after = page.next) === null) return out;
+  }
+}
+
+describe('query', () => {
+  it('avec ou sans index, page par page : les ids de l’évaluation directe sur l’état courant', async () => {
+    const rng = createRng('query', 'planner');
+    const opts = { deltaMaxRows: 60, maxSegments: 8, cacheBytes: 1 << 20 };
+    const indexed = await Engine.open(new MemoryDir(), opts);
+    const plain = await Engine.open(new MemoryDir(), opts);
+    await indexed.ensureCollection('c');
+    await plain.ensureCollection('c');
+    await indexed.ensureIndex('c', 'name', { fold: true });
+    await indexed.ensureIndex('c', 'n');
+    await indexed.ensureIndex('c', 'tags');
+    await indexed.ensureIndex('c', 'a.b');
+    const model = new Map<string, Doc>();
+    for (let round = 0; round < 6; round++) {
+      const docs = Array.from({ length: 100 }, () => randomDoc(rng, `d${String(randInt(rng, 400)).padStart(3, '0')}`));
+      const gone = Array.from({ length: 10 }, () => `d${String(randInt(rng, 400)).padStart(3, '0')}`);
+      for (const db of [indexed, plain]) {
+        await db.putMany('c', docs);
+        await db.deleteMany('c', gone);
+      }
+      for (const d of docs) model.set(d.id, d);
+      for (const id of gone) model.delete(id);
+      for (let k = 0; k < 60; k++) {
+        const e = k % 3 === 0 ? indexableExpr(rng, 3) : randomExpr(rng, 3);
+        const want = [...model.values()].filter((d) => matches(d, compileQuery(e))).map((d) => d.id).sort();
+        expect(await all(indexed, e, 1 + randInt(rng, 50))).toEqual(want);
+        expect(await all(plain, e, 1000)).toEqual(want);
+      }
+    }
+    expect(indexed.stats().collections.c!.segments).toBeGreaterThan(1);
+    indexed.close();
+    plain.close();
+  });
+
+  it('le sens de chaque opérateur', () => {
+    const docs: Doc[] = [
+      { id: 'a', name: 'Émilie', tags: ['Rouge', 'vert'], n: 2, a: { b: null } },
+      { id: 'b', name: 'emilie', tags: [], n: -1 },
+      { id: 'c', name: 'Zoé', n: 2.5, a: { b: 'x' } },
+      { id: 'd' },
+    ];
+    const ids = (e: QueryExpr) => docs.filter((d) => matches(d, compileQuery(e))).map((d) => d.id);
+    expect(ids({ path: 'name', op: 'eq', value: 'emilie' })).toEqual(['b']);
+    expect(ids({ path: 'name', op: 'eq', value: 'EMILIE', fold: 'case' })).toEqual(['b']); // la casse, pas l'accent
+    expect(ids({ path: 'name', op: 'eq', value: 'EMILIE', fold: 'all' })).toEqual(['a', 'b']);
+    expect(ids({ path: 'name', op: 'neq', value: 'emilie' })).toEqual(['a', 'c', 'd']); // absent : jamais égal
+    expect(ids({ path: 'tags', op: 'eq', value: 'vert' })).toEqual(['a']); // une valeur du tableau suffit
+    expect(ids({ path: 'tags', op: 'neq', value: 'vert' })).toEqual(['b', 'c', 'd']); // aucune n'est égale
+    expect(ids({ path: 'tags', op: 'in', value: ['rouge', 'bleu'], fold: 'case' })).toEqual(['a']);
+    expect(ids({ path: 'n', op: 'gte', value: 2 })).toEqual(['a', 'c']);
+    expect(ids({ path: 'n', op: 'lt', value: '3' })).toEqual([]); // pas de comparaison entre types
+    expect(ids({ path: 'a.b', op: 'exists' })).toEqual(['c']); // null : absent
+    expect(ids({ path: 'name', op: 'contains', value: 'MIL', fold: 'case' })).toEqual(['a', 'b']);
+    expect(ids({ path: 'name', op: 'starts', value: 'em' })).toEqual(['b']);
+    expect(ids({ path: 'name', op: 'ends', value: 'e', fold: 'all' })).toEqual(['a', 'b', 'c']);
+    expect(ids({ path: 'name', op: 'regex', value: '^É' })).toEqual(['a']);
+    expect(ids({ path: 'name', op: 'regex', value: '^z', flags: 'i' })).toEqual(['c']);
+    expect(ids({ and: [{ path: 'n', op: 'gt', value: 0 }, { not: { path: 'a.b', op: 'exists' } }] })).toEqual(['a']);
+    expect(ids({ or: [{ path: 'n', op: 'lt', value: 0 }, { path: 'name', op: 'eq', value: 'Zoé' }] })).toEqual(['b', 'c']);
+  });
+
+  it('refuse une requête mal formée', async () => {
+    const db = await Engine.open(new MemoryDir());
+    await db.ensureCollection('c');
+    for (const bad of [
+      {},
+      { and: [] },
+      { not: { path: 'x', op: 'eq', value: 1 }, and: [] },
+      { path: 'x', op: 'like', value: 'a' },
+      { path: 'x', op: 'in', value: [] },
+      { path: 'x', op: 'contains', value: 3 },
+      { path: 'x', op: 'regex', value: '(' },
+      { path: 'x', op: 'regex', value: 'a', flags: 'g' },
+      { path: 'x', op: 'eq', value: 1, fold: 'tout' },
+      { path: 'x', op: 'exists', value: 1 },
+      { path: '', op: 'eq', value: 1 },
+    ]) {
+      await expect(db.query('c', bad as never)).rejects.toMatchObject({ code: 'INVALID' });
+    }
+    db.close();
+  });
+});
+
+describe('reach', () => {
+  it('depuis plusieurs nœuds, sans le sens, départs compris : égal au parcours brut', async () => {
+    const rng = createRng('query', 'reach');
+    const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 50, maxSegments: 3 });
+    await db.ensureCollection('e', { edges: DEFAULT_EDGE_FIELDS });
+    const edges = new Map<string, Doc>();
+    for (let round = 0; round < 5; round++) {
+      const docs = Array.from({ length: 40 }, () => ({ id: `e${randInt(rng, 120)}`, from: `n${randInt(rng, 60)}`, to: `n${randInt(rng, 60)}`, at: randInt(rng, 1000) }));
+      await db.putMany('e', docs);
+      for (const d of docs) edges.set(d.id, d);
+      for (const [starts, depth] of [[['n0'], 1], [['n1', 'n2', 'absent'], 2], [['n3'], 0], [['n4', 'n5'], 3]] as [string[], number][]) {
+        const seen = new Set(starts);
+        let frontier = [...starts];
+        for (let k = 0; k < depth; k++) {
+          const next: string[] = [];
+          for (const d of edges.values()) {
+            for (const [x, y] of [[d.from, d.to], [d.to, d.from]] as [string, string][]) {
+              if (frontier.includes(x) && !seen.has(y)) {
+                seen.add(y);
+                next.push(y);
+              }
+            }
+          }
+          frontier = next;
+        }
+        expect(await db.reach('e', starts, { depth })).toEqual([...seen].sort());
+      }
+    }
+    db.close();
+  });
+});

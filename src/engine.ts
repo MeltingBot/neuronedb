@@ -17,11 +17,12 @@ import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
-import { encodeValue, foldCondition, idOfKey, keyHasValue, keysOf, matches, numberAt, parsePath, rangesOf, type Condition } from './indexes/fields';
+import { encodeValue, foldCondition, idOfKey, keyHasValue, keysOf, matches, numberAt, parsePath, rangesOf, type Condition, type Scalar } from './indexes/fields';
 import { checkName, IndexBuilder, intervalOf, pointOf, sameSpec, specKey, wordsOf, type IndexSpec } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
 import { mergeSegments } from './storage/compact';
+import { compileQuery, matches as matchesQuery, type Compiled, type QueryExpr } from './planner/query';
 import { BloomFilter } from './storage/bloom';
 import { Dictionary } from './storage/dictionary';
 import { DEFAULT_EDGE_FIELDS, MAX_DATE, UNDATED, unpackAdjacent, type PackedAdjacent } from './shared';
@@ -1856,6 +1857,127 @@ export class Engine {
     const limit = Engine.limitOf(q?.limit, 1000, 100_000, 'findIds');
     const { docs, next } = await this.findKeys(collection, q, limit, true, 'findIds');
     return { ids: docs as unknown as string[], next };
+  }
+
+  /**
+   * Ids des documents qui satisfont une requête composée (`QueryExpr` : et, ou, non, conditions sur des
+   * champs ; src/planner/query.ts), dans l'ordre des ids, une page de `limit` (1 000 par défaut,
+   * 100 000 au plus) après `after` ; `next` pour la suivante (null à la fin). Planificateur : les
+   * égalités, `in` et intervalles sur un champ indexé (`ensureIndex`) donnent des candidats par l'index
+   * (intersection pour `et`, union pour `ou` si toutes ses branches en donnent) ; les candidats sont
+   * revérifiés sur le document quand l'index ne suffit pas à conclure (pliage différent, autres
+   * conditions). Sans candidats (`non`, conditions non indexées seules), la collection est parcourue.
+   */
+  async query(collection: string, expr: QueryExpr, opts: { limit?: number; after?: string | null } = {}): Promise<{ ids: string[]; next: string | null }> {
+    const c = this.existing(collection);
+    const compiled = compileQuery(expr);
+    const limit = Engine.limitOf(opts.limit, 1000, 100_000, 'query');
+    const after = opts.after ?? null;
+    if (after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'query : after doit être un id');
+    const plan = await this.planQuery(collection, c, compiled);
+    const out: string[] = [];
+    if (plan !== null) {
+      const cands = [...plan.ids].filter((id) => after === null || id > after).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      if (plan.exact) {
+        const page = cands.slice(0, limit);
+        return { ids: page, next: cands.length > limit ? page[page.length - 1]! : null };
+      }
+      for (let i = 0; i < cands.length && out.length <= limit; i += 1000) {
+        const chunk = cands.slice(i, i + 1000);
+        const docs = await this.getMany(collection, chunk);
+        docs.forEach((d) => {
+          if (d !== null && matchesQuery(d, compiled)) out.push(d.id);
+        });
+      }
+    } else {
+      for (let from: string | null = after; out.length <= limit; ) {
+        const page = await this.scan(collection, { limit: 10_000, after: from });
+        for (const d of page.docs) if (matchesQuery(d, compiled)) out.push(d.id);
+        if ((from = page.next) === null) break;
+      }
+    }
+    const page = out.slice(0, limit);
+    return { ids: page, next: out.length > limit ? page[page.length - 1]! : null };
+  }
+
+  /**
+   * Candidats d'une requête par les index de champ : null si l'index n'en donne pas (le parcours
+   * décide) ; `exact` si ces candidats sont exactement les réponses, sans revérification.
+   */
+  private async planQuery(collection: string, c: Collection, q: Compiled): Promise<{ ids: Set<string>; exact: boolean } | null> {
+    if (q.kind === 'and') {
+      // Une branche après l'autre : le cache ne sert qu'une lecture à la fois
+      const plans: ({ ids: Set<string>; exact: boolean } | null)[] = [];
+      for (const x of q.children) plans.push(await this.planQuery(collection, c, x));
+      const known = plans.filter((p): p is { ids: Set<string>; exact: boolean } => p !== null).sort((a, b) => a.ids.size - b.ids.size);
+      if (known.length === 0) return null;
+      let ids = known[0]!.ids;
+      for (const p of known.slice(1)) ids = new Set([...ids].filter((id) => p.ids.has(id)));
+      return { ids, exact: known.length === plans.length && known.every((p) => p.exact) };
+    }
+    if (q.kind === 'or') {
+      const plans: { ids: Set<string>; exact: boolean }[] = [];
+      for (const x of q.children) {
+        const p = await this.planQuery(collection, c, x);
+        if (p === null) return null;
+        plans.push(p);
+      }
+      const ids = new Set<string>();
+      for (const p of plans) for (const id of p.ids) ids.add(id);
+      return { ids, exact: plans.every((p) => p.exact) };
+    }
+    if (q.kind === 'not') return null;
+    const { leaf } = q;
+    if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte'].includes(leaf.op)) return null;
+    const spec = c.meta.indexes.find((x) => x.kind === 'field' && x.path === leaf.path);
+    if (spec === undefined || spec.kind !== 'field') return null;
+    // Index replié : il sert à toute comparaison (candidats à revérifier sauf pliage 'all', le sien) ;
+    // index exact : seulement à une comparaison sans pliage
+    if (!spec.fold && leaf.fold !== undefined) return null;
+    const exact = spec.fold ? leaf.fold === 'all' : leaf.fold === undefined;
+    const raw = leaf.value!;
+    // Un texte replié n'a pas la même place qu'un texte exact dans l'ordre : un intervalle de textes
+    // sur un index replié ne sert pas
+    if (spec.fold && ['gt', 'gte', 'lt', 'lte'].includes(leaf.op) && typeof raw === 'string') return null;
+    const cond: Condition = leaf.op === 'eq' ? (raw as Scalar) : leaf.op === 'in' ? { in: raw as Scalar[] } : { [leaf.op]: raw as Scalar };
+    const ids = new Set<string>();
+    const ranged = !(leaf.op === 'eq' || leaf.op === 'in');
+    for (let after: string | null = null; ; ) {
+      const page: { ids: string[]; next: string | null } = ranged
+        ? await this.find(collection, { where: { [leaf.path]: cond }, limit: 10_000, after }).then((r) => ({ ids: r.docs.map((d) => d.id), next: r.next }))
+        : await this.findIds(collection, { where: { [leaf.path]: cond }, limit: 100_000, after });
+      for (const id of page.ids) ids.add(id);
+      if ((after = page.next) === null) break;
+    }
+    return { ids, exact };
+  }
+
+  /**
+   * Nœuds atteints depuis `ids` (collection d'arêtes) en au plus `depth` sauts dans la fenêtre, sans
+   * tenir compte du sens, départs compris ; dans l'ordre des ids. Un parcours depuis plusieurs nœuds à
+   * la fois (« à N liens de … »).
+   */
+  async reach(collection: string, ids: readonly string[], opts: { depth?: number; window?: TimeWindow } = {}): Promise<string[]> {
+    const c = this.edgeCollection(collection);
+    const depth = opts.depth ?? 1;
+    const w = opts.window ?? ALL_TIME;
+    if (!Number.isInteger(depth) || depth < 0) throw new NeuroneDBError('INVALID', 'reach : profondeur invalide');
+    if (!Array.isArray(ids) || !ids.every((x) => typeof x === 'string')) throw new NeuroneDBError('INVALID', 'reach : ids attendus');
+    checkWindow(w);
+    const seen = new Set(ids);
+    let frontier = [...seen];
+    for (let d = 0; d < depth && frontier.length > 0; d++) {
+      const next: string[] = [];
+      for (const set of await this.mergedNeighbors(c, frontier, w)) {
+        for (const v of set) {
+          if (seen.has(v)) continue;
+          seen.add(v);
+          next.push(v);
+        }
+      }
+      frontier = next;
+    }
+    return [...seen].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   }
 
   /**
