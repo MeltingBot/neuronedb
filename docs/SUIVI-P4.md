@@ -433,6 +433,12 @@ les vues pilotées par requête servent les trois.
   ouverts : 240 Mo (accueil 23 Mo), dont le **Y.Doc seul 146 Mo** (5,8 Ko par élément ou lien : 25 objets
   Y.js `Item` par Y.Map, un par champ), l'index de recherche 17 Mo, le store et les vues ~55 Mo ; 50 000
   éléments : 1 058 Mo. La voie (a) seule retire au plus ~30 % : c'est la forme du Y.Doc qui pèse.
+- **Limite de la collaboration** (signalée par l'utilisateur, vérifiée) : le relais refuse tout message de
+  plus de 100 Mo (`MAX_MESSAGE_SIZE_MB`, `relay/index.js`) et ferme la connexion ; un pair qui rejoint
+  reçoit tout l'état du Y.Doc en un message. **Y.Doc encodé** (banc, 2026-11-08) : 10 000 éléments et
+  15 000 liens 22,6 Mo, 50 000 et 75 000 **113,9 Mo** : au-delà de ~44 000 éléments de ce jeu, un nouveau
+  collaborateur ne peut plus rejoindre le dossier. Alléger le Y.Doc sert donc aussi la collaboration ;
+  autre levier : découper l'envoi initial en plusieurs messages.
 - Décisions encore attendues : les vocabulaires (valeurs
   distinctes : collection de compteurs ou primitive du moteur) ; les analyses globales à 5 M (bornées, ou
   dans un worker qui lit la base).
