@@ -334,7 +334,7 @@ L'onglet des données importées et la promotion restent en place en attendant, 
     ouverture 667 ms.
   - [x] `MATCHES` par les littéraux que le motif impose : 946 → 137 ms ; `NOT` d'une réponse exacte par
     complément des ids : 879 → 192 ms (100 000 éléments ; ZN en mémoire : ~100 ms).
-  - [ ] `LIKE` non servi (1,35 s, ZN en mémoire 263 ms) : le seuil des trigrammes (distincts − 3 par
+  - [x] (fait plus bas) `LIKE` non servi (1,35 s, ZN en mémoire 263 ms) : le seuil des trigrammes (distincts − 3 par
     faute) est nul sur les mots de moins de 7 caractères environ, la plupart des saisies. Piste : le
     vocabulaire (mots distincts, découpage identique à celui de `LIKE`) de chaque segment gardé en
     mémoire, chaque mot de la requête comparé aux mots du vocabulaire (début ou fautes admises), puis
@@ -347,8 +347,10 @@ L'onglet des données importées et la promotion restent en place en attendant, 
     Une exécution à la fois, la dernière demandée attend ; réponse dépassée non affichée. En
     développement, la comparaison avec ZN se fait après l'affichage (un test à la main en dev ne
     montre pas le gain : version construite). e2e : 33 réponses du moteur, 2 en mémoire, aucun écart.
-  - [ ] `LIKE` (vocabulaire, voir plus haut) et `NEAR` (564 ms contre ~100 ms en mémoire) dans le moteur,
-    puis retirés de la liste laissée à la mémoire.
+  - [x] Le panneau ne demande au moteur que ce que ses index servent (`indexOnly`) : le reste (champ
+    sans index, `NEAR`, `ENDS` d'un caractère…) est répondu par ZN en mémoire, au cas par cas.
+  - [x] `LIKE` par le vocabulaire (index de mots, format 6) : 1 350 → 128 ms (ZN en mémoire : 271 ms).
+  - [ ] `NEAR` par l'index de points (377 à 564 ms par relecture, ~80 ms en mémoire).
   - [x] Lecture d'une plage d'index bornée à sa fin (dichotomie) : une plage étroite décodait jusqu'à
     100 000 clés par segment. Requêtes par un index, à 100 000 éléments : libellé 91 → 6 ms,
     `from.label` 107 → 6 ms, `ville` 18 → 5 ms, `naissance <` 90 → 13 ms, `in_group` 24 → 3 ms. Clés du
