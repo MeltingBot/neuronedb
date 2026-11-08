@@ -323,7 +323,13 @@ L'onglet des données importées et la promotion restent en place en attendant, 
       plus rien, les index des lignes non mesurables à cette taille.
   - [ ] Index replié « sans les majuscules » seulement (le pliage de ZN) : les index repliés en entier
     obligent à relire les candidats (`tag = …` : 133 ms pour 6 587 éléments).
-  - [ ] `WITHIN` : 0,55 s à 1 saut, à regarder (liens entre les éléments atteints).
+  - [x] Lecture d'une plage d'index bornée à sa fin (dichotomie) : une plage étroite décodait jusqu'à
+    100 000 clés par segment. Requêtes par un index, à 100 000 éléments : libellé 91 → 6 ms,
+    `from.label` 107 → 6 ms, `ville` 18 → 5 ms, `naissance <` 90 → 13 ms, `in_group` 24 → 3 ms. Clés du
+    delta gardées triées par index de champ entre deux écritures.
+  - [ ] `WITHIN` : 0,63 s à 1 saut, 2,1 s à 2 sauts quand la liste des liens est découpée en `in` de
+    1 000 ; non découpée (relecture des liens), 0,55 et 0,63 s : gardé ainsi. À faire : les liens entre
+    un ensemble de nœuds, dans le moteur (par l'adjacence, sans relire les liens).
 - [ ] Ce socle sert **la recherche, les filtres et les analyses** aussi (demande de l'utilisateur), pas
   seulement le panneau des requêtes.
 - [ ] Bascule : requêtes du panneau, filtres, recherche et analyses servis par NeuroneDB.
