@@ -43,8 +43,8 @@ petite base IndexedDB (Dexie), qui accepte plusieurs onglets. Y.js reste la réf
 
 Conception :
 - [x] Interface renommée `StorageAdapter` (ZN, commit `a23c0df`).
-- [ ] Registre unique des tables : nom, index, clé, base du dossier ou base commune. Toutes les
-  opérations globales s'en servent (bascules, rechiffrement, purge, contrôle de purge, tests).
+- [x] Registre unique des tables du dossier (`DOSSIER_TABLES`) : les deux moteurs, les bascules, la
+  suppression, la purge, le contrôle de purge et les tests s'en servent (ZN `fa0b56e`).
 - [x] Accès par dossier : chaque lecture ou écriture désigne son dossier (`storage().dossier(id)`) ;
   dépôts avec le dossier en premier argument ; plugins : anciennes signatures appliquées au dossier
   ouvert. Fait pour les éléments et les liens (ZN `c9623f1`, e2e Dexie 117/117, NeuroneDB 115 + 1 délai
@@ -54,12 +54,12 @@ Conception :
 - [ ] Le même dossier dans un second onglet : refus clair (`BUSY`), mode collaboratif de ZN.
 
 Tables d'un dossier, vers sa base NeuroneDB (nombre de fichiers de ZN qui y accèdent directement) :
-- [ ] `elements`, `links` : déjà derrière l'interface ; à passer dans la base du dossier.
-- [ ] `views` (8)
-- [ ] `reports` (7)
-- [ ] `canvasTabs` (6)
-- [ ] `savedQueries` (6)
-- [ ] `comments` (6) : zone d'import, migrée vers le Y.Doc
+- [ ] `elements`, `links` : derrière l'interface ; à passer dans la base du dossier.
+- [x] `views` (8) — par l'interface, contrat sur les deux moteurs (ZN `fa0b56e`) ; base séparée : étape suivante
+- [x] `reports` (7) — par l'interface, contrat sur les deux moteurs (ZN `fa0b56e`) ; base séparée : étape suivante
+- [x] `canvasTabs` (6) — par l'interface, contrat sur les deux moteurs (ZN `fa0b56e`) ; base séparée : étape suivante
+- [x] `savedQueries` (6) — par l'interface, contrat sur les deux moteurs (ZN `fa0b56e`) ; base séparée : étape suivante
+- [x] `comments` (6) : zone d'import, migrée vers le Y.Doc — par l'interface (ZN `fa0b56e`)
 - [ ] `assets` (5) : métadonnées des médias ; les fichiers restent dans OPFS. **Avant** : mesurer une
   ligne de plusieurs Mo dans le journal (mémoire, réouverture), et décider de l'API des plugins
   (OneNeurone écrit dans `api.db.assets`).
@@ -79,7 +79,8 @@ Opérations :
   le temps de l'opération.
 - [ ] Contrôle de purge étendu.
 - [ ] Bascules Dexie ↔ NeuroneDB et rechiffrement, dossier par dossier.
-- [ ] **API des plugins** : `api.db` donne la base Dexie brute. Décision à prendre (compatibilité ou API
+- [ ] **API des plugins** : les dépôts gardent leurs anciennes signatures pour les plugins (API et
+  mode workspace), appliquées au dossier ouvert. Reste `api.db`, qui donne la base Dexie brute. Décision à prendre (compatibilité ou API
   neutre). Vérifier si les écritures d'un plugin par les repositories contournent le Y.Doc.
 - [ ] Passage d'une installation existante (Dexie → NeuroneDB) à l'ouverture de ZN v3, retour arrière
   possible.
