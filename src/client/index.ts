@@ -466,6 +466,15 @@ export class NeuroneDB {
   }
 
   /**
+   * Documents dont le point est dans le rectangle, comptés par case d'une grille `cols` × `rows` posée
+   * sur lui (case (i, j) en `counts[j * cols + i]`), sans relire les documents : la densité d'une zone
+   * où il y en a trop pour `inBox`. Exact. `cols`, `rows` : de 1 à 4 096, 2^20 cases au plus.
+   */
+  gridCount(collection: string, name: string, rect: Rect, grid: { cols: number; rows: number }): Promise<{ counts: Uint32Array; total: number }> {
+    return this.call({ op: 'gridCount', collection, name, rect, cols: grid.cols, rows: grid.rows });
+  }
+
+  /**
    * Documents dont l'intervalle chevauche la fenêtre [t0, t1] (bornes comprises), triés par début ;
    * pagination comme `find` (`limit` 100 par défaut, `after` ← `next`).
    */

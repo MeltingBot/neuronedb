@@ -140,6 +140,42 @@ export class PointIndex {
     return out;
   }
 
+  /**
+   * Points du rectangle comptés par case d'une grille `cols` × `rows` posée sur lui (case (i, j) en
+   * `counts[j * cols + i]`, x croissant avec i, y avec j ; les bords droit et bas comptent dans la
+   * dernière case), ajoutés à `counts`. Seuls les blocs qui touchent le rectangle sont lus, et seulement
+   * leurs coordonnées (et leurs positions si `skip`, positions des versions masquées, n'est pas vide).
+   */
+  async countGrid(r: Rect, cols: number, rows: number, counts: Uint32Array, skip: ReadonlySet<number> | null): Promise<number> {
+    const blocks = this.bounds.length / 4;
+    const sx = r.maxX > r.minX ? cols / (r.maxX - r.minX) : 0;
+    const sy = r.maxY > r.minY ? rows / (r.maxY - r.minY) : 0;
+    let total = 0;
+    for (let b = 0; b < blocks; b++) {
+      const o = 4 * b;
+      if (this.bounds[o + 1]! < r.minY || this.bounds[o]! > r.maxY || this.bounds[o + 3]! < r.minX || this.bounds[o + 2]! > r.maxX) continue;
+      const k0 = b * this.blockSize;
+      const k1 = Math.min(this.count, k0 + this.blockSize);
+      const pts = new Float64Array(2 * (k1 - k0));
+      const reads = [{ file: this.pts, from: 16 * k0, to: 16 * k1, out: bytesOf(pts), outAt: 0 }];
+      const pos = skip !== null && skip.size > 0 ? new Uint32Array(k1 - k0) : null;
+      if (pos !== null) reads.push({ file: this.pos, from: 4 * k0, to: 4 * k1, out: bytesOf(pos), outAt: 0 });
+      await this.cache.read(reads);
+      for (let k = 0; k < k1 - k0; k++) {
+        const x = pts[2 * k]!;
+        const y = pts[2 * k + 1]!;
+        if (x < r.minX || x > r.maxX || y < r.minY || y > r.maxY) continue;
+        if (pos !== null && skip!.has(pos[k]!)) continue;
+        const i = Math.min(cols - 1, Math.floor((x - r.minX) * sx));
+        const j = Math.min(rows - 1, Math.floor((y - r.minY) * sy));
+        counts[j * cols + i]!++;
+        total++;
+      }
+      pts.fill(0);
+    }
+    return total;
+  }
+
   get residentBytes(): number {
     return this.bounds.byteLength;
   }

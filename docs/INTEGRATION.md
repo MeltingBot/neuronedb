@@ -120,6 +120,7 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
 | `count(c, { where })` | un nombre | égalité ou `in` ; sans relire les documents, mais en parcourant les clés : coût proportionnel au nombre compté |
 | `scan(c, { limit, after })` | `{ docs, next }` par id | parcours sans index ; 1 000 par défaut, 10 000 au plus |
 | `inBox(c, nom, rect, { limit })` | `{ docs, truncated }` | rectangle bornes comprises ; **sans ordre ni curseur** ; 1 000 par défaut, 100 000 au plus |
+| `gridCount(c, nom, rect, { cols, rows })` | `{ counts, total }` | densité : documents du rectangle comptés par case (`counts[j * cols + i]`, `Uint32Array`), sans relire les documents ; exact ; 2^20 cases au plus. Pour une zone où `inBox` serait tronqué (son échantillon suit la courbe de Hilbert : il n'est pas représentatif de la zone) |
 | `inWindow(c, nom, [t0, t1])` | `{ docs, next }` par (début, id) | chevauchement, bornes comprises ; 100 par défaut, 10 000 au plus |
 | `search(c, nom, texte, { prefix })` | `{ docs, next }` | tous les mots ; le dernier comme début de mot (2 lettres au moins) ; **sans pertinence** ; un document peut revenir d'une page à l'autre quand le début de mot mène |
 | `adjacent(c, ids, { window })` | paires `[nœud, voisin]` | un voisin une fois par nœud |

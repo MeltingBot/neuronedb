@@ -1897,6 +1897,49 @@ export class Engine {
     return { docs, truncated };
   }
 
+  /**
+   * Documents dont le point (index `name`) est dans le rectangle, comptés par case d'une grille
+   * `cols` × `rows` posée sur lui, sans relire les documents : une carte de densité, pour une zone où il
+   * y en a trop à montrer un par un. Case (i, j) en `counts[j * cols + i]`, x croissant avec i, y avec j ;
+   * les bords droit et bas comptent dans la dernière case. Exact (delta compris, versions masquées
+   * écartées). `cols` et `rows` : de 1 à 4 096, 2^20 cases au plus.
+   */
+  async gridCount(collection: string, name: string, rect: Rect, grid: { cols: number; rows: number }): Promise<{ counts: Uint32Array; total: number }> {
+    const c = this.existing(collection);
+    const spec = this.spec(c, 'point', (s) => s.name === name, `gridCount ${name}`);
+    if (typeof rect !== 'object' || rect === null || ![rect.minX, rect.minY, rect.maxX, rect.maxY].every((v) => typeof v === 'number' && Number.isFinite(v)) || rect.minX > rect.maxX || rect.minY > rect.maxY) {
+      throw new NeuroneDBError('INVALID', 'gridCount : rectangle { minX, minY, maxX, maxY } attendu, min ≤ max');
+    }
+    const { cols, rows } = grid ?? ({} as { cols: number; rows: number });
+    if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1 || cols > 4096 || rows > 4096 || cols * rows > 1 << 20) {
+      throw new NeuroneDBError('INVALID', 'gridCount : cols et rows entiers de 1 à 4 096, 2^20 cases au plus');
+    }
+    const counts = new Uint32Array(cols * rows);
+    let total = 0;
+    const sx = rect.maxX > rect.minX ? cols / (rect.maxX - rect.minX) : 0;
+    const sy = rect.maxY > rect.minY ? rows / (rect.maxY - rect.minY) : 0;
+    // Miroir du delta (il prime sur les segments, dont les versions retouchées sont masquées)
+    for (const d of c.docs.values()) {
+      const p = pointOf(d, spec);
+      if (p === null || p.x < rect.minX || p.x > rect.maxX || p.y < rect.minY || p.y > rect.maxY) continue;
+      counts[Math.min(rows - 1, Math.floor((p.y - rect.minY) * sy)) * cols + Math.min(cols - 1, Math.floor((p.x - rect.minX) * sx))]!++;
+      total++;
+    }
+    const key = specKey(spec);
+    for (const seg of c.segments) {
+      const idx = seg.indexes.get(key);
+      if (!(idx instanceof PointIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
+      const masks = c.masks.get(seg.meta.id);
+      let skip: Set<number> | null = null;
+      if (masks !== undefined && masks.byId.size > 0) {
+        skip = new Set();
+        for (const p of await seg.positions([...masks.byId.keys()])) if (p >= 0) skip.add(p);
+      }
+      total += await idx.countGrid(rect, cols, rows, counts, skip);
+    }
+    return { counts, total };
+  }
+
   // ---------- état ----------
 
   /** @internal Nœuds des segments de la collection (somme par segment ; exact quand il n'y en a qu'un). */

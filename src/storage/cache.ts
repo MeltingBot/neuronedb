@@ -59,6 +59,12 @@ export const SCRATCH_BLOCKS = 16;
 /** Blocs d'un fichier au plus (1 Tio en blocs de 64 Kio) ; la clé (fichier, bloc) reste un entier exact. */
 const MAX_BLOCKS = 2 ** 24 - 1;
 
+/**
+ * Une lecture à la fois : les emplacements épinglés par un lot ne le sont que pour l'époque de ce lot,
+ * et une lecture lancée pendant qu'une autre attend son disque peut les reprendre. Le Worker traite les
+ * requêtes une à une (src/worker/index.ts) ; un appel direct du moteur (tests sous Node) doit attendre
+ * chaque appel avant le suivant.
+ */
 export class BlockCache {
   readonly slots: number;
   /**
