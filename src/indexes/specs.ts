@@ -10,6 +10,7 @@ import { NeuroneDBError } from '../errors';
 import { encodeValue, foldScalar, keysOf, numberAt, parsePath, valuesAt, type Fold, type Scalar } from './fields';
 import { compileValue, extract, extractKeyed, type Cast, type CompiledValue, type ValuePick } from '../planner/values';
 import { tokenize } from './fulltext/tokenize';
+import { gramsOf } from './ngrams';
 
 /**
  * Expression d'un index de champ (planner/values.ts) : repli, choix, conversions ; `keyed` : index par
@@ -26,7 +27,9 @@ export type IndexSpec =
   | { kind: 'field'; path: string; fold: Fold; expr?: IndexExpr }
   | { kind: 'interval'; name: string; start: string; end?: string }
   | { kind: 'point'; name: string; x: string; y: string }
-  | { kind: 'text'; name: string; paths: string[] };
+  | { kind: 'text'; name: string; paths: string[] }
+  /** Morceaux de mots (trigrammes) des valeurs texte d'un chemin ou d'une expression (sans `keyed`). */
+  | { kind: 'ngram'; path: string; fold: Fold; expr?: IndexExpr };
 
 /** JSON aux clés triées : la même expression écrite autrement garde la même forme. */
 export function canonical(v: unknown): string {
@@ -38,6 +41,7 @@ export function canonical(v: unknown): string {
 }
 
 export function specKey(s: IndexSpec): string {
+  if (s.kind === 'ngram') return s.expr === undefined ? `ngram:${s.path}` : `ngram:${s.path}#${canonical(s.expr)}`;
   if (s.kind !== 'field') return `${s.kind}:${s.name}`;
   return s.expr === undefined ? `field:${s.path}` : `field:${s.path}#${canonical(s.expr)}`;
 }
@@ -52,7 +56,7 @@ export function keyedValue(key: string, v: Scalar, fold: Fold): string {
 
 const compiledExprs = new WeakMap<object, CompiledValue>();
 
-function compiledOf(spec: Extract<IndexSpec, { kind: 'field' }>): CompiledValue {
+function compiledOf(spec: Extract<IndexSpec, { kind: 'field' | 'ngram' }>): CompiledValue {
   let c = compiledExprs.get(spec);
   if (c === undefined) {
     const e = spec.expr!;
@@ -69,6 +73,14 @@ export function fieldValues(doc: Doc, spec: Extract<IndexSpec, { kind: 'field' }
   if (spec.expr === undefined) return valuesAt(doc, parsePath(spec.path));
   if (spec.expr.keyed !== undefined) return extractKeyed(doc, compiledOf(spec), spec.expr.keyed).map(([k, v]) => keyedValue(k, v, spec.fold));
   return extract(doc, compiledOf(spec)).values;
+}
+
+/** Trigrammes (sans doublon) des valeurs texte d'un document pour un index de morceaux de mots, repliées comme lui. */
+export function ngramsOf(doc: Doc, spec: Extract<IndexSpec, { kind: 'ngram' }>): Set<string> {
+  const values = spec.expr === undefined ? valuesAt(doc, parsePath(spec.path)) : extract(doc, compiledOf(spec)).values;
+  const out = new Set<string>();
+  for (const v of values) if (typeof v === 'string') gramsOf(foldScalar(v, spec.fold) as string, out);
+  return out;
 }
 
 /** Clés d'un document dans un index de champ (sans doublon). */
@@ -137,6 +149,8 @@ export class IndexBuilder {
   readonly keys: string[] = [];
   /** Intervalle : intervalles longs gardés à part, et plus grande durée des autres. */
   readonly spans = new LongIntervals();
+  /** Morceaux de mots : pour chaque trigramme, les lignes des documents qui le contiennent. */
+  readonly grams = new Map<string, number[]>();
   /** Points : coordonnées et ligne de chaque point. */
   readonly xs: number[] = [];
   readonly ys: number[] = [];
@@ -146,7 +160,7 @@ export class IndexBuilder {
   private readonly texts: string[][] = [];
 
   constructor(readonly spec: IndexSpec) {
-    if (spec.kind === 'field') (this.a = parsePath(spec.path)), (this.b = null);
+    if (spec.kind === 'field' || spec.kind === 'ngram') (this.a = parsePath(spec.path)), (this.b = null);
     else if (spec.kind === 'interval') (this.a = parsePath(spec.start)), (this.b = spec.end === undefined ? null : parsePath(spec.end));
     else if (spec.kind === 'point') (this.a = parsePath(spec.x)), (this.b = parsePath(spec.y));
     else {
@@ -160,6 +174,12 @@ export class IndexBuilder {
     const s = this.spec;
     if (s.kind === 'field') {
       for (const k of fieldKeys(doc, s)) this.keys.push(k);
+    } else if (s.kind === 'ngram') {
+      for (const g of ngramsOf(doc, s)) {
+        const rows = this.grams.get(g);
+        if (rows === undefined) this.grams.set(g, [row]);
+        else rows.push(row);
+      }
     } else if (s.kind === 'interval') {
       const start = numberAt(doc, this.a);
       if (start === undefined) return; // sans début : hors de la chronologie

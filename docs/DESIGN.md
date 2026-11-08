@@ -375,7 +375,7 @@ Limites assumées du moteur à la fin de la P1, relevées par une revue critique
 
 | Limite | État | Traitée en |
 |---|---|---|
-| Migration de format : mécanisme en place (décision 14) ; format 4 (index sur expression, par clé, pliage `'case'`), étape 3 → 4 sans conversion ; formats 1 et 2 (prototypes) refusés | accord explicite de l'hôte, copie brute avant migration | à chaque changement de format : une étape, une base figée |
+| Migration de format : mécanisme en place (décision 14) ; format 4 (index sur expression, par clé, pliage `'case'`), format 5 (index de morceaux de mots), étapes sans conversion ; formats 1 et 2 (prototypes) refusés | accord explicite de l'hôte, copie brute avant migration | à chaque changement de format : une étape, une base figée |
 | `find` : une condition sur un seul champ, sur un index déclaré (sinon `INVALID`, décision 9) ; aucun index automatique, aucune jointure | les autres conditions se filtrent chez l'hôte | P2 (planificateur, intersections) |
 | `ensureIndex` sur une collection déjà remplie : l'index de chaque segment est construit en mémoire, et le Worker ne répond à rien d'autre pendant ce temps | ZN déclare ses index sur des collections vides | P2 (suites triées puis fusion, mémoire bornée comme la compaction) |
 | `count` parcourt les clés comptées : 145 ms pour 900 000 documents, 16 ms pour 100 000 (Node, base en mémoire, avec clé, cache 64 Mio ; 350 à 400 ms avant le comptage direct, sans tri) ; non mesuré dans le navigateur | l'hôte garde ses comptes entre deux écritures (ZN le fait) | P2, si besoin (comptes par valeur tenus au vidage) |
@@ -385,6 +385,7 @@ Limites assumées du moteur à la fin de la P1, relevées par une revue critique
 | `search` : sans pertinence ; le mot le plus rare mène, lu en flux (mémoire bornée par une page, jamais de refus) ; un mot très fréquent sans mot plus rare coûte du temps de lecture | ordre par id, ou par (mot, id) quand le début de mot mène | P3 (BM25, listes compressées) |
 | `inBox` : sans curseur (limite et `truncated`), rectangle en coordonnées brutes, pas de polygone ni de distance géodésique ; un seul niveau de blocs, non mesuré au-delà de 2 M de points | la grille 16 bits de la courbe ne fait qu'ordonner les points (coordonnées exactes, filtre exact) | P2 (`inArea`, niveaux), si un besoin apparaît |
 | `inWindow` : au-delà de 256 intervalles longs par segment, la remontée dans le temps s'allonge | | P2 (arbre d'intervalles) |
+| Index de morceaux de mots : listes de positions en u32 non compressées (4 octets par trigramme et par document) ; construit en mémoire par segment, y compris à la compaction ; sert `contains`, `starts`, `ends`, pas `regex` ni `fuzzy` | ZN ne le déclare que sur le libellé | P3 (compression des listes, `regex` par ses littéraux, `fuzzy` par le lemme des q-grammes), si mesuré |
 | Arêtes sans date absentes de toute fenêtre finie (`UNDATED`) | **choix de l'utilisateur** : comme la timeline de ZN | — |
 | `bulkLoad` réservé à une collection neuve ou vide | les ajouts suivants passent par `putMany` | P2, si un besoin apparaît |
 | Pas de lecture-modification atomique exposée | `writeMany` écrit atomiquement sur plusieurs collections (une trame du journal) ; l'hôte (Y.js pour ZN) reste la source de vérité | P2, si un besoin apparaît |

@@ -24,6 +24,7 @@ import { NeuroneDBError } from '../errors';
 import { MAX_DATE, UNDATED } from '../shared';
 import { BloomFilter } from './bloom';
 import { PointIndex, type PointFiles } from './points';
+import { NgramIndex, type NgramFiles } from './ngrams';
 import type { BlockCache, PagedFile } from './cache';
 import { writeAll, type Dir, type SyncFile } from './fs';
 
@@ -278,11 +279,16 @@ export interface IndexFiles {
 }
 
 /** Fichiers d'un index annexe d'un segment : trié (champ, intervalle) ou de points. */
-export type SegmentIndexFiles = IndexFiles | PointFiles;
+export type SegmentIndexFiles = IndexFiles | PointFiles | NgramFiles;
+
+/** Index annexe ouvert d'un segment. */
+export type SegmentIndex = SortedIndex | PointIndex | NgramIndex;
 
 /** Noms des fichiers d'un index annexe (purge des orphelins, suppression d'un segment). */
 export function indexFileNames(f: SegmentIndexFiles): string[] {
-  return 'kind' in f && f.kind === 'point' ? [f.pts, f.pos, f.bounds] : [(f as IndexFiles).bytes, (f as IndexFiles).offsets, (f as IndexFiles).fence];
+  if ('kind' in f && f.kind === 'point') return [f.pts, f.pos, f.bounds];
+  if ('kind' in f && f.kind === 'ngram') return [f.grams.bytes, f.grams.offsets, f.grams.fence, f.starts, f.postings];
+  return [(f as IndexFiles).bytes, (f as IndexFiles).offsets, (f as IndexFiles).fence];
 }
 
 /** Écrit un index de chaînes déjà triées (ordre des unités UTF-16, comme `<`). */
@@ -377,8 +383,10 @@ export class SortedIndex {
 }
 
 /** Ouvre un index annexe d'un segment. */
-export function openIndex(dir: Dir, ring: KeyRing | null, cache: BlockCache, files: SegmentIndexFiles, docs: number): Promise<SortedIndex | PointIndex> {
-  return 'kind' in files && files.kind === 'point' ? PointIndex.open(dir, ring, cache, files, docs) : SortedIndex.open(dir, ring, cache, files as IndexFiles);
+export function openIndex(dir: Dir, ring: KeyRing | null, cache: BlockCache, files: SegmentIndexFiles, docs: number): Promise<SegmentIndex> {
+  if ('kind' in files && files.kind === 'point') return PointIndex.open(dir, ring, cache, files, docs);
+  if ('kind' in files && files.kind === 'ngram') return NgramIndex.open(dir, ring, cache, files, docs);
+  return SortedIndex.open(dir, ring, cache, files as IndexFiles);
 }
 
 /**
@@ -483,7 +491,7 @@ export class Segment {
     /** Résident : filtre des identifiants de nœuds. */
     private readonly bloom: BloomFilter,
     /** Index annexes ouverts, par clé interne. */
-    readonly indexes = new Map<string, SortedIndex | PointIndex>(),
+    readonly indexes = new Map<string, SegmentIndex>(),
   ) {
     this.order = new Int32Array(nameCap);
   }
@@ -540,7 +548,7 @@ export class Segment {
       } catch {
         throw new NeuroneDBError('CORRUPT', 'Filtre de Bloom du segment invalide');
       }
-      const indexes = new Map<string, SortedIndex | PointIndex>();
+      const indexes = new Map<string, SegmentIndex>();
       try {
         for (const [key, files] of Object.entries(meta.indexes ?? {})) indexes.set(key, await openIndex(dir, ring, cache, files, meta.docs));
       } catch (err) {

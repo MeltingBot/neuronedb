@@ -381,6 +381,16 @@ export class NeuroneDB {
   }
 
   /**
+   * Index de morceaux de mots (trigrammes) des valeurs texte d'un chemin ou d'une expression, pliées
+   * selon `fold` : sert `query` pour `contains` (au moins trois caractères), `starts` et `ends` (au
+   * moins deux), candidats revérifiés sur les documents.
+   */
+  ensureNgramIndex(collection: string, path: string, opts: { fold?: boolean | 'case' } & Omit<IndexExpr, 'keyed'> = {}): Promise<void> {
+    const { fold, ...expr } = opts;
+    return this.call({ op: 'ensureNgramIndex', collection, path, fold, ...(Object.keys(expr).length > 0 ? { expr } : {}) });
+  }
+
+  /**
    * Retire l'index de champ de ce chemin et de cette expression (quel que soit son pliage) et ses
    * fichiers ; faux s'il n'existait pas. Pour changer le pliage d'un index : le retirer, le redéclarer.
    */

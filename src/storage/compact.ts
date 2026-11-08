@@ -12,6 +12,7 @@ import { NeuroneDBError } from '../errors';
 import { idOfKey } from '../indexes/fields';
 import { IndexBuilder, LongIntervals, specKey, type IndexSpec } from '../indexes/specs';
 import { writePointIndex } from './points';
+import { writeNgramIndex } from './ngrams';
 import { BloomFilter } from './bloom';
 import type { Dir } from './fs';
 import { checkRows, FENCE, parseBody, opaqueName, SortedIndex, type FileRole, type IndexFiles, type Segment, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './segment';
@@ -388,8 +389,9 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
         return i.map((id, j) => ({ id, body: bo[j]!, pos: pos?.[j] ?? 0, at: a + j }));
       }),
   );
-  // Index de points : reconstruits sur les documents fusionnés (leurs coordonnées ne sont pas des champs d'arête).
-  const points = opts.indexes.filter((x) => x.kind === 'point').map((x) => new IndexBuilder(x));
+  // Index de points et de morceaux de mots : reconstruits sur les documents fusionnés (leurs valeurs ne
+  // sont pas des champs d'arête), en mémoire comme à l'écriture d'un segment.
+  const points = opts.indexes.filter((x) => x.kind === 'point' || x.kind === 'ngram').map((x) => new IndexBuilder(x));
   let docs = 0;
   for (;;) {
     await fillAll(cur);
@@ -445,9 +447,12 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
 
   // ---------- 4. index : fusion des index triés de chaque segment, écriture des index de points ----------
   const indexes: Record<string, SegmentIndexFiles> = {};
-  for (const b of points) indexes[specKey(b.spec)] = await writePointIndex(ws.dir, ws.ring, ws.blockBytes, b.xs, b.ys, b.rows);
+  for (const b of points) {
+    indexes[specKey(b.spec)] =
+      b.spec.kind === 'ngram' ? await writeNgramIndex(ws.dir, ws.ring, ws.blockBytes, b.grams) : await writePointIndex(ws.dir, ws.ring, ws.blockBytes, b.xs, b.ys, b.rows);
+  }
   for (const spec of opts.indexes) {
-    if (spec.kind === 'point') continue;
+    if (spec.kind === 'point' || spec.kind === 'ngram') continue;
     const key = specKey(spec);
     const out = await StringStream.open(ws);
     let maxSpan = 0;

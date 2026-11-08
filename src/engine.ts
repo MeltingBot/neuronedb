@@ -21,6 +21,8 @@ import { encodeValue, foldCondition, foldScalar, type Fold, idOfKey, keyHasValue
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
+import { NgramIndex, writeNgramIndex } from './storage/ngrams';
+import { gramsNeeded } from './indexes/ngrams';
 import { mergeSegments } from './storage/compact';
 import { compileQuery, matches as matchesQuery, type Compiled, type CompiledLeaf, type QueryExpr } from './planner/query';
 import { compileValue } from './planner/values';
@@ -1620,6 +1622,10 @@ export class Engine {
       const key = specKey(b.spec);
       if (b.spec.kind === 'point') {
         out[key] = await writePointIndex(this.dir, this.manifest.ring, this.body.blockBytes, b.xs, b.ys, b.rows.map(positionOf));
+      } else if (b.spec.kind === 'ngram') {
+        const lists = new Map<string, number[]>();
+        for (const [g, rows] of b.grams) lists.set(g, rows.map(positionOf));
+        out[key] = await writeNgramIndex(this.dir, this.manifest.ring, this.body.blockBytes, lists);
       } else {
         const f = await writeSortedIndex(this.dir, this.manifest.ring, this.body.blockBytes, b.keys.sort());
         if (b.spec.kind === 'interval') {
@@ -1686,6 +1692,29 @@ export class Engine {
       seg.meta.indexes = segments[i]!.indexes;
       seg.indexes.set(key, await openIndex(this.dir, this.manifest.ring, this.cache, files[i]!, seg.meta.docs));
     }
+  }
+
+  /**
+   * Index de morceaux de mots (trigrammes) des valeurs texte d'un chemin ou d'une expression (repli,
+   * choix, conversions ; pas `keyed`), pliées selon `fold` : sert `query` pour `contains` (au moins
+   * trois caractères), `starts` et `ends` (au moins deux), candidats revérifiés sur les documents. Un
+   * seul pliage par expression. Construit en mémoire, segment par segment, comme les autres index.
+   */
+  async ensureNgramIndex(collection: string, path: string, opts: { fold?: Fold } & Omit<IndexExpr, 'keyed'> = {}): Promise<void> {
+    parsePath(path);
+    const c = this.existing(collection);
+    const { fold, fallback, pick, cast } = opts as { fold?: Fold } & IndexExpr;
+    if ((opts as IndexExpr).keyed !== undefined) throw new NeuroneDBError('INVALID', 'ensureNgramIndex : pas de keyed');
+    if (fold !== undefined && fold !== true && fold !== false && fold !== 'case') throw new NeuroneDBError('INVALID', "ensureNgramIndex : fold true, false ou 'case'");
+    // Les champs d'une arête ne sont pas dans le corps relu par la compaction
+    const edgeFields = c.edges === null ? [] : [c.edges.from, c.edges.to, ...(c.edges.at !== undefined ? [c.edges.at] : [])];
+    if ([path, ...(fallback ?? [])].some((p) => edgeFields.includes(p))) throw new NeuroneDBError('INVALID', "ensureNgramIndex : pas sur un champ d'arête");
+    const expr: IndexExpr | undefined =
+      fallback === undefined && pick === undefined && cast === undefined
+        ? undefined
+        : { ...(fallback ? { fallback } : {}), ...(pick ? { pick } : {}), ...(cast ? { cast: Array.isArray(cast) ? cast : [cast] } : {}) };
+    if (expr !== undefined) compileValue({ path, ...expr });
+    await this.declareIndex(collection, { kind: 'ngram', path, fold: fold ?? false, ...(expr ? { expr } : {}) });
   }
 
   /**
@@ -2044,6 +2073,7 @@ export class Engine {
       const values = leaf.op === 'eq' ? [leaf.value] : (leaf.value as Scalar[]);
       return { ids: new Set(values.filter((v): v is string => typeof v === 'string')), exact: false };
     }
+    if (leaf.op === 'contains' || leaf.op === 'starts' || leaf.op === 'ends') return this.planNgram(c, q);
     if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte'].includes(leaf.op)) return null;
     // Une longue liste `in` coûte une recherche dans l'index par valeur : au-delà de PLAN_IN_MAX valeurs,
     // relire les documents (ou passer par une autre condition) revient moins cher
@@ -2061,6 +2091,64 @@ export class Engine {
       if ((after = r.next) === null) break;
     }
     return { ids, exact: found.exact };
+  }
+
+  /**
+   * Candidats d'une condition `contains`, `starts` ou `ends` par un index de morceaux de mots de la même
+   * expression et d'un pliage qui la sert : dans chaque segment, les documents qui ont tous les
+   * trigrammes du texte (versions masquées écartées), plus ceux du delta qui satisfont la condition.
+   * Toujours à revérifier. null : pas d'index, ou texte trop court.
+   */
+  private async planNgram(c: Collection, q: CompiledLeaf): Promise<{ ids: Set<string>; exact: boolean } | null> {
+    const { leaf } = q;
+    if (typeof leaf.value !== 'string') return null;
+    const casts = leaf.cast === undefined ? undefined : Array.isArray(leaf.cast) ? leaf.cast : [leaf.cast];
+    const shape = canonical({ fallback: leaf.fallback, pick: leaf.pick, cast: casts });
+    const spec = c.meta.indexes.find(
+      (x): x is Extract<IndexSpec, { kind: 'ngram' }> =>
+        x.kind === 'ngram' && x.path === leaf.path && canonical({ fallback: x.expr?.fallback, pick: x.expr?.pick, cast: x.expr?.cast }) === shape,
+    );
+    if (spec === undefined) return null;
+    // Pliage : un index sans accents ni majuscules sert toute condition ; sans les majuscules, une
+    // condition sans pliage ou 'case' ; sans pliage, une condition sans pliage
+    const own = spec.fold === true ? 'all' : spec.fold === 'case' ? 'case' : undefined;
+    if (!(spec.fold === true || leaf.fold === undefined || leaf.fold === own)) return null;
+    const needed = gramsNeeded(leaf.op as 'contains' | 'starts' | 'ends', foldScalar(leaf.value, spec.fold) as string);
+    if (needed === null) return null;
+    const key = specKey(spec);
+    const ids = new Set<string>();
+    for (const seg of c.segments) {
+      const idx = seg.indexes.get(key);
+      if (!(idx instanceof NgramIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
+      // Une liste après l'autre (le cache ne sert qu'une lecture à la fois), intersection depuis la plus courte
+      const lists: Uint32Array[] = [];
+      for (const g of needed) {
+        const l = await idx.positions(g);
+        if (l.length === 0) {
+          lists.length = 0;
+          break;
+        }
+        lists.push(l);
+      }
+      if (lists.length === 0) continue;
+      lists.sort((a, b) => a.length - b.length);
+      let rows: number[] = Array.from(lists[0]!);
+      for (const l of lists.slice(1)) {
+        const out: number[] = [];
+        let j = 0;
+        for (const r of rows) {
+          while (j < l.length && l[j]! < r) j++;
+          if (j < l.length && l[j] === r) out.push(r);
+        }
+        rows = out;
+        if (rows.length === 0) break;
+      }
+      if (rows.length === 0) continue;
+      const masks = c.masks.get(seg.meta.id);
+      for (const id of await seg.idsAtPositions(rows)) if (masks === undefined || !masks.has(id)) ids.add(id);
+    }
+    for (const doc of c.docs.values()) if (matchesQuery(doc, q)) ids.add(doc.id);
+    return { ids, exact: false };
   }
 
   /**

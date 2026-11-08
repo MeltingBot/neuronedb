@@ -118,12 +118,16 @@ describe('index sur expression et par clé', () => {
       }
       const docs = Array.from({ length: 100 }, () => randomDoc(rng, `d${String(randInt(rng, 400)).padStart(3, '0')}`));
       const gone = Array.from({ length: 10 }, () => `d${String(randInt(rng, 400)).padStart(3, '0')}`);
+      // Un petit lot après le vidage : des documents restent dans le delta au moment des requêtes
+      const late = Array.from({ length: 6 }, () => randomDoc(rng, `d${String(randInt(rng, 400)).padStart(3, '0')}`));
       for (const db of [indexed, plain]) {
         await db.putMany('c', docs);
         await db.deleteMany('c', gone);
+        await db.putMany('c', late);
       }
       for (const d of docs) model.set(d.id, d);
       for (const id of gone) model.delete(id);
+      for (const d of late) model.set(d.id, d);
       for (let k = 0; k < 60; k++) {
         const e = randomExpr(rng, 3);
         const want = [...model.values()].filter((d) => matches(d, compileQuery(e))).map((d) => d.id).sort();

@@ -112,18 +112,21 @@ describe('Format et migrations', () => {
     });
   }
 
-  for (const variant of ['clair', 'cle'] as const) {
-    it(`${variant} : la base figée au format 3, migrée par les étapes réelles, se relit à l'identique et prend les index du format 4`, async () => {
-      const key = variant === 'cle' ? FIXTURE_KEY : null;
-      const dir = await fixture(3, variant);
-      await expect(Engine.open(dir, { ...FIXTURE_OPTS, key })).rejects.toMatchObject({ code: 'FORMAT', info: { found: 3, current: F, upgradable: true } });
-      const db = await Engine.open(dir, { ...FIXTURE_OPTS, key, upgrade: true });
-      expect(await queryAll(db, 3)).toEqual(await expected(3));
-      await db.ensureIndex('fiches', 'nom', { fold: 'case', cast: ['text'] });
-      expect((await db.query('fiches', { path: 'nom', cast: 'text', op: 'eq', value: 'ötzi', fold: 'case' }, { limit: 1000 })).ids.length).toBeGreaterThan(0);
-      db.close();
-      expect((await Manifest.open<Body>(dir, key, F))!.formatVersion).toBe(F);
-    });
+  for (const old of [3, 4]) {
+    for (const variant of ['clair', 'cle'] as const) {
+      it(`${variant} : la base figée au format ${old}, migrée par les étapes réelles, se relit à l'identique et prend les index récents`, async () => {
+        const key = variant === 'cle' ? FIXTURE_KEY : null;
+        const dir = await fixture(old, variant);
+        await expect(Engine.open(dir, { ...FIXTURE_OPTS, key })).rejects.toMatchObject({ code: 'FORMAT', info: { found: old, current: F, upgradable: true } });
+        const db = await Engine.open(dir, { ...FIXTURE_OPTS, key, upgrade: true });
+        expect(await queryAll(db, old)).toEqual(await expected(old));
+        await db.ensureIndex('fiches', 'notes', { fold: 'case', cast: ['text'] });
+        await db.ensureNgramIndex('fiches', 'notes', { fold: true });
+        expect((await db.query('fiches', { path: 'notes', op: 'contains', value: 'vehic', fold: 'all' }, { limit: 1000 })).ids.length).toBeGreaterThan(0);
+        db.close();
+        expect((await Manifest.open<Body>(dir, key, F))!.formatVersion).toBe(F);
+      });
+    }
   }
 
   it('panne pendant une étape : la base reste au format de départ, encore migrable, sans fichier en trop', async () => {

@@ -42,6 +42,14 @@ export const MIGRATIONS: readonly Migration[] = [
     describe: 'index sur expression, par clé, pliage sans les majuscules : déclarations nouvelles, rien à convertir',
     run: async (body) => body,
   },
+  {
+    // Le format 5 ajoute l'index de morceaux de mots (`kind: 'ngram'`, ses propres fichiers), qu'un
+    // moteur du format 4 ne saurait ni ouvrir ni garder (ses fichiers seraient purgés comme orphelins).
+    // Une base au format 4 n'en contient aucun : rien à convertir.
+    from: 4,
+    describe: 'index de morceaux de mots : sorte d’index nouvelle, rien à convertir',
+    run: async (body) => body,
+  },
 ];
 
 /** Étapes de `found` à `current`, ou null s'il en manque une. */

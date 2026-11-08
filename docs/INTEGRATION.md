@@ -80,6 +80,7 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   | `ensureIndex(c, 'chemin.pointé', { fold })` | `find` (égalité ou bornes) ; `fold: true` : sans accents ni majuscules ; `fold: 'case'` : sans les majuscules seulement (sert exactement une condition `fold: 'case'`, sans relire les documents) |
   | `ensureIndex(c, chemin, { fold?, fallback?, pick?, cast? })` | `query` sur la **même expression** (égalité, `in`, bornes) : par exemple `ensureIndex('fiches', 'date', { fallback: ['periode.debut'], cast: ['instant'] })` |
   | `ensureIndex(c, chemin, { fold?, pick: { take, fold? }, cast?, keyed: champ })` | index **par clé** d'une liste d'objets (`[{ key, value }]`) : chaque valeur rangée sous la clé de son objet ; sert `query` avec `pick: { field: champ, equals: K, … }` (égalité, `in` ; bornes sur les nombres) |
+  | `ensureNgramIndex(c, chemin, { fold?, fallback?, pick?, cast? })` | `query` pour `contains` (au moins 3 caractères), `starts` et `ends` (au moins 2) sur la même expression : candidats par les trigrammes, revérifiés (`regex`, `fuzzy` : pas encore) |
   | `ensurePointIndex(c, nom, { x, y })` | `inBox` (canevas, carte en coordonnées brutes) |
   | `ensureIntervalIndex(c, nom, { start, end? })` | `inWindow` (chevauchement) |
   | `ensureTextIndex(c, nom, [chemins])` | `search` |
@@ -215,9 +216,10 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
 - `NeuroneDB.copy(nom, copie)` : copie brute d'une base **fermée**, quel que soit son format ; la copie
   s'ouvre avec la même clé. Elle prend autant de place que la base (espace vérifié avant, sinon
   `QUOTA`) ; une copie qui échoue ne laisse rien.
-- Format courant : **4** (index sur expression, par clé, pliage `'case'`). L'étape 3 → 4 ne convertit
-  rien (une base au format 3 n'a aucun de ces index) : seule la version change, et un moteur du format
-  3 refuse ensuite la base.
+- Format courant : **5**. Le format 4 a ajouté les index sur expression, par clé et le pliage `'case'`,
+  le format 5 l'index de morceaux de mots. Les étapes 3 → 4 et 4 → 5 ne convertissent rien (une base
+  plus ancienne n'a aucun de ces index) : seule la version change, et un moteur plus ancien refuse
+  ensuite la base.
 
 ## 11. Stockage
 
