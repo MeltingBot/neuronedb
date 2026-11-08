@@ -610,3 +610,20 @@ moteur.
   de l'utilisateur).
 - [ ] Échec intermittent de `canvas-link-multiplicity` (aussi sous Dexie, sans lien avec le stockage) :
   à signaler côté ZN.
+
+### Relevés de l'utilisateur en usage (2026-11-09, `npm run dev` sur la copie)
+
+- [x] **Place non rendue après suppression** (2000 éléments importés puis supprimés : la base garde sa
+  taille). Moteur : le journal gardait les trames d'ajout et de suppression, et `flush()` ne le tournait
+  pas quand il ne restait aucune ligne ; un segment supprimé n'était réécrit qu'à une compaction. Corrigé :
+  journal vidé dès que ses lignes mortes dépassent les vivantes (et 512), segment réécrit dès que la
+  moitié de ses lignes (et 512) sont supprimées, place rendue aussi à l'ouverture d'une base d'avant.
+- [x] **Suppression incomplète, OPFS restant après avoir supprimé tous les dossiers** : une lecture
+  arrivée après la suppression recréait une base vide (marqueur effacé : « première utilisation »).
+  Corrigé dans la copie : pas de première base sans fiche de dossier, fiche supprimée en premier,
+  bases orphelines effacées au démarrage. Appelant tardif exact : non identifié.
+- [x] **823 983 éléments importés, 2000 dans le graphe** : plafond « Max » du formulaire d'import
+  (2000 par défaut, depuis ZN 2.42.4, aussi en production), le reste est abandonné, et un message disait
+  « les N seront tous importés ». Corrigé dans la copie : message juste, nombre écarté annoncé avant et
+  après. Importer tout dans le Y.Doc ne tiendrait pas (≈ 5,8 Ko par élément, plusieurs Go) : la voie est
+  la masse hors Y.Doc (étape 6), avec un import qui y écrit directement.

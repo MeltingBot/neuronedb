@@ -119,6 +119,10 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   pendant ce temps (§11).
 - Le vidage du journal en segment et la compaction par niveaux sont automatiques. `compact(c)` réunit
   tout en un segment : à lancer au repos, car la base ne répond pas pendant sa durée.
+- La place des suppressions et des réécritures revient d'elle-même : le journal est vidé dès que ses
+  lignes mortes (documents réécrits ou supprimés depuis) dépassent les vivantes et 512 lignes ; un
+  segment dont au moins la moitié des lignes (et 512) sont supprimées est réécrit sans elles, dans
+  l'écriture qui passe le seuil. En dessous, la place reste prise jusqu'à la compaction par niveaux.
 
 ## 7. Lire
 
@@ -148,8 +152,8 @@ l'instant (planificateur : P2).
 `scan` paginé n'est pas une image figée : une écriture entre deux pages peut y apparaître ou non. Pour un
 export ou une sauvegarde cohérente, utiliser `exportCollection` (§12).
 
-Une suppression ne réécrit pas les fichiers : les anciennes versions y restent (chiffrées avec une clé)
-jusqu'à une compaction. Après une purge qui doit effacer, appeler `flush()` puis `compact(collection)` ;
+Une suppression ne réécrit pas toujours les fichiers : sous les seuils du §6, les anciennes versions y
+restent (chiffrées avec une clé) jusqu'à une compaction. Après une purge qui doit effacer, appeler `flush()` puis `compact(collection)` ;
 cela réécrit toute la collection (§13).
 
 ## 8. Suivre une requête (`subscribe`)
@@ -239,7 +243,8 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
   - Dans les deux cas, rien d'autre ne reste sur le disque, et la base reste utilisable.
 - **La base ne répond pas pendant une compaction complète** (`compact`, `commit` d'un chargement en
   plusieurs lots) : le Worker traite les requêtes une à une. La compaction automatique ne réécrit que
-  les petits segments. Une compaction complète de 5 M d'appels a pris 14 s (mesure d'avant le
+  les petits segments, et ceux dont la moitié des lignes est supprimée (une grosse suppression dans un
+  gros segment le réécrit donc pendant l'écriture qui la valide). Une compaction complète de 5 M d'appels a pris 14 s (mesure d'avant le
   durcissement, à refaire au prochain jalon des bancs).
 - `stats()` rend l'état du cache, la mémoire résidente, les collections et la taille du journal.
 

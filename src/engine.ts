@@ -107,6 +107,8 @@ export const DEFAULT_DELTA_MAX_ROWS = 50_000;
 export const DEFAULT_BULK_CHUNK_DOCS = 500_000;
 export const DEFAULT_BULK_CHUNK_BYTES = 256 * 2 ** 20;
 export const DEFAULT_MAX_SEGMENTS = 8;
+/** Lignes mortes à partir desquelles le journal ou un segment est récupéré (avec plus de morts que de vivants). */
+const RECLAIM_ROWS = 512;
 
 /** Une collection et ses déclarations (`collections()`) : de quoi la recréer à l'identique. */
 export interface CollectionInfo {
@@ -616,6 +618,7 @@ export class Engine {
       }
       await engine.removeOrphans();
       await engine.openJournal();
+      await engine.reclaimAtOpen();
     } catch (err) {
       engine.closeAll();
       throw err;
@@ -644,6 +647,7 @@ export class Engine {
     }
     this.journal = opened.journal;
     for (const b of opened.batches) {
+      this.journalRows += b.puts.length + b.deletes.length + b.masks.length;
       for (const m of b.masks) {
         const c = this.colls.get(m.coll);
         if (c === undefined) throw new NeuroneDBError('CORRUPT', `Journal : collection non déclarée ${m.coll}`);
@@ -909,6 +913,7 @@ export class Engine {
       before.set(name, new Map(ids.map((id, i) => [id, old[i] ?? null])));
     }
     await journal.append({ puts, deletes, masks }); // QUOTA ici : rien n'est écrit (trame coupée)
+    this.journalRows += puts.length + deletes.length + masks.length;
     // Le miroir ne change qu'une fois la transaction validée.
     for (const p of plan) {
       this.mirrorMasks(p.c, p.masks);
@@ -920,10 +925,47 @@ export class Engine {
       }
     }
     try {
-      await this.flushIfFull();
+      if (this.deltaRows >= this.deltaMaxRows || this.journalMostlyDead() || plan.some((p) => p.masks.length > 0 && this.hasReclaimable(p.c))) await this.flush();
     } catch (err) {
       throw isQuota(err) ? quotaAfterCommit(err) : err; // l'écriture est validée ; le vidage se refera
     }
+  }
+
+  /**
+   * À l'ouverture, la place qu'une version d'avant laissait prise (journal surtout mort, segments
+   * surtout supprimés) est rendue. Stockage plein : la base s'ouvre quand même, la place se rendra plus
+   * tard.
+   */
+  private async reclaimAtOpen(): Promise<void> {
+    try {
+      if (this.journalMostlyDead()) await this.flush();
+      for (const [name, c] of this.colls) if (this.hasReclaimable(c)) await this.autoCompact(name);
+    } catch (err) {
+      await this.sweep();
+      if (!isQuota(err)) throw err;
+    }
+  }
+
+  /** Lignes écrites dans le journal courant (documents, suppressions, masques), mortes ou non. */
+  private journalRows = 0;
+
+  /**
+   * Le journal garde chaque trame, même celle d'un document réécrit ou supprimé depuis : vidé (donc
+   * remplacé par un journal vide) dès que ses lignes mortes dépassent les vivantes et `RECLAIM_ROWS`.
+   */
+  private journalMostlyDead(): boolean {
+    const live = this.deltaRows;
+    return this.journalRows - live >= Math.max(RECLAIM_ROWS, live);
+  }
+
+  /** Un segment dont au moins la moitié des lignes (et `RECLAIM_ROWS`) sont masquées : à réécrire. */
+  private reclaimable(c: Collection, seg: Segment): boolean {
+    const dead = c.masks.get(seg.meta.id)?.size ?? 0;
+    return dead >= RECLAIM_ROWS && dead * 2 >= seg.meta.docs;
+  }
+
+  private hasReclaimable(c: Collection): boolean {
+    return c.segments.some((seg) => this.reclaimable(c, seg));
   }
 
   private mirrorMasks(c: Collection, masks: DeltaMask[]): void {
@@ -936,10 +978,6 @@ export class Engine {
     return n;
   }
 
-  private async flushIfFull(): Promise<void> {
-    if (this.deltaRows >= this.deltaMaxRows) await this.flush();
-  }
-
   /**
    * Vide le delta : un nouveau segment par collection touchée (documents du delta, et masques sur les
    * segments plus anciens) et un nouveau journal vide, publiés ensemble avec `flushedSeq` ; l'ancien
@@ -948,7 +986,7 @@ export class Engine {
    */
   async flush(): Promise<void> {
     const old = this.needJournal();
-    if (this.deltaRows === 0) return;
+    if (this.deltaRows === 0 && this.journalRows === 0) return; // rien à vider, journal vide
     try {
       await this.flushDelta(old);
     } catch (err) {
@@ -1001,6 +1039,7 @@ export class Engine {
       throw err;
     }
     this.journal = next;
+    this.journalRows = 0;
     old.close();
     this.afterFlushPublish?.();
     await this.dir.remove(old.name);
@@ -1020,7 +1059,7 @@ export class Engine {
    * `maxSegments`, de sa taille rapportée à `deltaMaxRows`. Dès qu'un niveau compte `maxSegments`
    * segments, eux seuls sont fusionnés (le résultat monte d'un niveau). Le gros segment d'un
    * chargement en masse n'est donc réécrit qu'après beaucoup d'écritures ; la compaction complète
-   * reste à `compact()`.
+   * reste à `compact()`. Ensuite, les segments dont la moitié des lignes sont supprimées sont réécrits.
    */
   private async autoCompact(name: string): Promise<void> {
     const c = this.colls.get(name)!;
@@ -1035,9 +1074,14 @@ export class Engine {
         list.push(seg);
       }
       const full = [...byLevel.entries()].filter(([, list]) => list.length >= fanout).sort((a, b) => a[0] - b[0])[0];
-      if (full === undefined) return;
+      if (full === undefined) break;
       await this.mergeMembers(name, c, full[1]);
     }
+    // Place des suppressions : les segments surtout masqués sont réécrits sans leurs lignes mortes,
+    // avec les segments de masques seuls (sans document), dont les masques visent surtout ceux-là.
+    const doomed = c.segments.filter((seg) => this.reclaimable(c, seg));
+    if (doomed.length === 0) return;
+    await this.mergeMembers(name, c, [...doomed, ...c.segments.filter((seg) => seg.meta.docs === 0 && !doomed.includes(seg))]);
   }
 
   /**
