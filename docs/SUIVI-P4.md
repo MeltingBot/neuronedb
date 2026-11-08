@@ -328,8 +328,15 @@ L'onglet des données importées et la promotion restent en place en attendant, 
     navigateur : la migration d'une vraie base au format 3 (les profils de test partent de zéro).
   - [x] Barrière de lecture : une lecture de la base (requêtes, données importées) attend les écritures
     demandées avant elle ; les changements d'un collaborateur sont bien écrits dans la base.
-  - [ ] Bascule du panneau : seulement après l'index des morceaux de mots (`contains`, `ends`, `regex`,
-    `LIKE`, 0,8 à 1,2 s contre ~60 ms en mémoire) ; sinon la bascule régresse ces requêtes.
+  - [x] Index de morceaux de mots (`ensureNgramIndex`, trigrammes, format 5) sur le libellé des éléments
+    et des liens : `CONTAINS` 1 083 → 9 ms, `ENDS` 843 → 10 ms à 100 000 éléments ; écriture des
+    250 000 lignes 15,5 → 18,6 s ; banc de stockage à 5 000 éléments : import 2,71 s, accueil 552 ms,
+    ouverture 667 ms.
+  - [ ] Restent à environ 1 s (contre 60 à 260 ms en mémoire) : `MATCHES` (littéraux obligatoires du
+    motif), `LIKE` (règle des q-grammes qui ne manque aucun résultat), `NOT` (complément par les ids).
+    Décision à prendre : les faire entrer dans le moteur, ou basculer le panneau avec un repli sur ZN
+    en mémoire pour ces trois-là.
+  - [ ] Bascule du panneau (la dernière frappe gagne, réponse du moteur si exacte, repli sur ZN).
   - [x] Lecture d'une plage d'index bornée à sa fin (dichotomie) : une plage étroite décodait jusqu'à
     100 000 clés par segment. Requêtes par un index, à 100 000 éléments : libellé 91 → 6 ms,
     `from.label` 107 → 6 ms, `ville` 18 → 5 ms, `naissance <` 90 → 13 ms, `in_group` 24 → 3 ms. Clés du
