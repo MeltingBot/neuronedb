@@ -276,8 +276,17 @@ L'onglet des données importées et la promotion restent en place en attendant, 
 - [x] Résultats comparés au moteur actuel : chaque requête du test de l'évaluateur (96 ; 58 traduites
   exactement), et 300 requêtes aléatoires à chaque passage (3 000 sans écart) ; exacte : mêmes ids,
   inexacte : sur-ensemble.
-- [ ] Projection écrite dans la base à chaque écriture, requêtes de ZN exécutées par NeuroneDB en
-  parallèle du moteur actuel (écarts journalisés), puis bascule.
+- [x] Projection écrite dans la base à chaque écriture (`_q` des éléments et des liens, recalculée à chaque
+  modification, retirée de toute lecture, index sur quelques formes ; une base d'avant la reçoit à son
+  ouverture) ; requêtes du panneau exécutées aussi par NeuroneDB en développement (ou `zn:query:dual`),
+  écarts journalisés. e2e : dossier varié par les actions du store, 32 requêtes, aucun écart ; une
+  projection faussée en donne 12.
+- [ ] **Avant de retirer le chargement complet** : faire entrer dans le moteur ce que ZN finit encore en
+  mémoire (38 requêtes sur 96 du test de l'évaluateur rendent un sur-ensemble), dans l'ordre :
+  `WITHIN` (par `reach`) ; `from.*`, `to.*` et `in_group` en deux temps (éléments qui répondent, puis
+  liens ou enfants par leurs ids) ; champs d'événements (projetés comme ceux d'un élément) ; `LIKE` et
+  `NEAR` (nouvelles opérations du moteur).
+- [ ] Bascule : requêtes du panneau, filtres et recherche servis par NeuroneDB.
 - [ ] **Mesures sur un gros dossier**, en particulier des requêtes sans index (`contains`, `regex`, `not`) :
   elles relisent toute la collection (non mesuré).
 
