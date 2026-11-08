@@ -259,12 +259,27 @@ L'onglet des données importées et la promotion restent en place en attendant, 
 
 ## Moteur de requêtes (planificateur, P2 du moteur)
 
-- [ ] Requêtes composées génériques dans NeuroneDB : et, ou, non.
-- [ ] Conditions non indexables (`contains`, `matches`, `ends`, `like`) filtrées dans le Worker.
-- [ ] `within` (à N liens de…) : parcours depuis plusieurs nœuds.
-- [ ] `near` : proximité sur les positions.
-- [ ] Traduction des requêtes de ZN vers NeuroneDB.
-- [ ] Résultats comparés au moteur actuel de ZN sur les mêmes données, puis bascule.
+- [x] Requêtes composées génériques dans NeuroneDB : et, ou, non (`query`, `src/planner/query.ts`). Douze
+  opérateurs sur des chemins de champs (eq, neq, in, intervalles, exists, contains, starts, ends,
+  regex), pliage `case` ou `all` ; planificateur : égalités, `in` et intervalles sur un champ indexé par
+  l'index (intersection, union), revérification sur le document quand l'index ne suffit pas, parcours
+  sinon. Tests : base avec et sans index, requêtes aléatoires, mêmes ids que l'évaluation directe ;
+  contrôle par mutation. En chemin : lectures en parallèle du planificateur corrigées (le cache n'en
+  sert qu'une à la fois, y compris dans le moteur).
+- [x] Conditions non indexables (`contains`, `ends`, `regex`) filtrées dans le Worker. `like` (flou) reste à ZN.
+- [x] `reach` (à N liens de…) : parcours depuis plusieurs nœuds dans le moteur ; pas encore utilisé par la
+  traduction (WITHIN reste à ZN).
+- [ ] `near` : proximité sur les positions (reste à ZN).
+- [x] Traduction des requêtes de ZN vers NeuroneDB (`src/services/query/ndb/` dans la copie) : projection
+  des champs sous leurs formes déjà converties, avec les fonctions de l'évaluateur ; LIKE, NEAR,
+  événements, in_group, from.*, to.* et WITHIN laissés à ZN (sur-ensemble revérifié).
+- [x] Résultats comparés au moteur actuel : chaque requête du test de l'évaluateur (96 ; 58 traduites
+  exactement), et 300 requêtes aléatoires à chaque passage (3 000 sans écart) ; exacte : mêmes ids,
+  inexacte : sur-ensemble.
+- [ ] Projection écrite dans la base à chaque écriture, requêtes de ZN exécutées par NeuroneDB en
+  parallèle du moteur actuel (écarts journalisés), puis bascule.
+- [ ] **Mesures sur un gros dossier**, en particulier des requêtes sans index (`contains`, `regex`, `not`) :
+  elles relisent toute la collection (non mesuré).
 
 ## Analyses de graphe
 
