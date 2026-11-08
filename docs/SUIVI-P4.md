@@ -60,12 +60,13 @@ Tables d'un dossier, vers sa base NeuroneDB (nombre de fichiers de ZN qui y acc�
 - [x] `canvasTabs` (6) — par l'interface, contrat sur les deux moteurs (ZN `fa0b56e`) ; base séparée : étape suivante
 - [x] `savedQueries` (6) — par l'interface, contrat sur les deux moteurs (ZN `fa0b56e`) ; base séparée : étape suivante
 - [x] `comments` (6) : zone d'import, migrée vers le Y.Doc — par l'interface (ZN `fa0b56e`)
-- [ ] `assets` (5) : métadonnées des médias ; les fichiers restent dans OPFS. **Avant** : mesurer une
-  ligne de plusieurs Mo dans le journal (mémoire, réouverture), et décider de l'API des plugins
-  (OneNeurone écrit dans `api.db.assets`).
-- [ ] `pluginData` (4), pour les clés propres à un dossier.
+- [x] `assets` (5) : **reste dans Dexie** (décision du 2026-11-08). OneNeurone y écrit par `api.db.assets`,
+  et une ligne peut peser plusieurs Mo (texte extrait, miniatures), que le journal de NeuroneDB garde en
+  mémoire jusqu'au vidage. À reprendre si le volume l'exige.
+- [x] `pluginData` (4) : **reste dans Dexie**, pour la même raison (stockage libre des plugins, résultats
+  d'OCR) ; elle n'est touchée que par l'API des plugins et sa synchronisation avec le Y.Doc.
 
-Données communes, dans la base IndexedDB :
+Données communes, et tables qui restent dans Dexie :
 - [ ] `dossiers` (25 fichiers), avec les comptes d'éléments et de liens pour l'accueil, tenus à jour à
   chaque écriture et vérifiés à l'ouverture du dossier.
 - [ ] `tagSets`, `customIcons`, `jsonMappings`, `pluginData` globales, `_encryptionMeta`.
