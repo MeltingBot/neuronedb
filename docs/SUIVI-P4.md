@@ -346,6 +346,23 @@ L'onglet des données importées et la promotion restent en place en attendant, 
 - [ ] **Mesures sur un gros dossier**, en particulier des requêtes sans index (`contains`, `regex`, `not`) :
   elles relisent toute la collection (non mesuré).
 
+## Suggestions et doublons
+
+Calculés aujourd'hui en mémoire sur tout le dossier (fonctions pures de ZN) ; à servir par NeuroneDB,
+chacun comparé à son résultat actuel avant de basculer (demande de l'utilisateur, 2026-11-08).
+
+- [ ] **Doublons** (`services/dedup`, `findMergeCandidates`) : valeurs normalisées (téléphone, e-mail…),
+  phonétique, Jaro-Winkler, en paires d'éléments. Candidats par un index (valeur normalisée, clé
+  phonétique, trigrammes du libellé), puis le score de ZN sur ces seules paires.
+- [ ] **Suggestions de liens** (`services/linkSuggestions`) :
+  - [ ] même valeur sous la même clé (`sharedValue`) : l'index par clé des propriétés, groupé par valeur ;
+  - [ ] même source ou même pièce jointe (`sharedSource`) ;
+  - [ ] position dans la zone d'un autre élément (`inZone`) : index de points, puis le polygone ;
+  - [ ] points proches (`nearby`, rayon choisi) : index de points (carte), sans tout comparer deux à deux ;
+  - [ ] rencontre au même lieu et au même moment (`meeting`) : points et dates ensemble (la co-présence
+    prévue du moteur, `coPresence`).
+- [ ] **Analyses du dossier** (`insightsService` : chemins, cycles…) : voir ci-dessous.
+
 ## Analyses de graphe
 
 - [ ] Parcours qui filtrent les arêtes (chemins sous contraintes).
