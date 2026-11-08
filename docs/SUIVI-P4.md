@@ -433,6 +433,18 @@ les vues pilotées par requête servent les trois.
   ouverts : 240 Mo (accueil 23 Mo), dont le **Y.Doc seul 146 Mo** (5,8 Ko par élément ou lien : 25 objets
   Y.js `Item` par Y.Map, un par champ), l'index de recherche 17 Mo, le store et les vues ~55 Mo ; 50 000
   éléments : 1 058 Mo. La voie (a) seule retire au plus ~30 % : c'est la forme du Y.Doc qui pèse.
+- **Étude du Y.Doc** (2026-11-08) : 24 clés par élément ou lien, ~198 octets par clé dans Chromium
+  (`Item` 56, `ID` 20, `ContentAny` 16, liste de valeurs 92 dont 64 perdus, valeur ~14) ; un déplacement
+  laisse 4 traces définitives (`positionX`, `positionY`, l'ancien `position`, `_meta`) ; les 31 Mo de
+  chaînes externes sont les sources du serveur de dev Vite (absentes d'une version construite).
+  - [x] **Liste des valeurs ramenée à sa taille** après le chargement (sans changer le format) : Y.Doc
+    seul 148 → 102 Mo (−31 %), dossier ouvert 240 → 195 Mo, à 10 000 éléments.
+  - [ ] Ne plus écrire `position` ni `_meta` à chaque déplacement (2 traces au lieu de 4).
+  - [ ] Changer de forme (décision de l'utilisateur) : champs souvent modifiés à part et le reste en un
+    bloc (−64 % estimé, ~−76 % en chaîne), ou une valeur par élément (−75 à −90 %) ; l'édition simultanée
+    de deux champs d'un bloc devient « la dernière gagne » ; migration par dossier (`yFormat` dans le
+    metaMap, lecteur d'abord, puis écrivain ; un pair ancien sur un dossier converti perdrait des
+    éléments sans bruit : il faut l'exclure ou changer de salle à la conversion).
 - **Limite de la collaboration** (signalée par l'utilisateur, vérifiée) : le relais refuse tout message de
   plus de 100 Mo (`MAX_MESSAGE_SIZE_MB`, `relay/index.js`) et ferme la connexion ; un pair qui rejoint
   reçoit tout l'état du Y.Doc en un message. **Y.Doc encodé** (banc, 2026-11-08) : 10 000 éléments et
