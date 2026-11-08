@@ -64,7 +64,7 @@ Conception :
 - [ ] Un message propre à ZN pour ce refus, et le passage en mode collaboratif.
 
 Tables d'un dossier, vers sa base NeuroneDB (nombre de fichiers de ZN qui y accèdent directement) :
-- [ ] `elements`, `links` : derrière l'interface ; à passer dans la base du dossier.
+- [x] `elements`, `links` : dans la base du dossier (ZN `7b3619b`).
 - [x] `views` (8) — par l'interface, contrat sur les deux moteurs (ZN `fa0b56e`) ; base séparée : étape suivante
 - [x] `reports` (7) — par l'interface, contrat sur les deux moteurs (ZN `fa0b56e`) ; base séparée : étape suivante
 - [x] `canvasTabs` (6) — par l'interface, contrat sur les deux moteurs (ZN `fa0b56e`) ; base séparée : étape suivante
