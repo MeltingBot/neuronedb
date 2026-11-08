@@ -399,8 +399,8 @@ les vues pilotées par requête servent les trois.
 - [ ] **0. Index manquants** sur les lignes : points du canevas (`position`), points lat/lng pour `inBox`
   sur la carte, intervalles des dates (`date`, `dateRange`), `parentGroupId` ; `subscribe` et `inWindow`
   dans le type de ZN. Mesurer leur coût d'écriture et leur place.
-- [ ] **1. Mesures de référence**, sans rien changer : tas après ouverture, temps par phase, mémoire du
-  Y.Doc seul, de l'index de recherche, de la copie du worker ; 10 000, 100 000 et si possible 1 M.
+- [x] **1. Mesures de référence** (mémoire à l'ouverture, Y.Doc seul, index de recherche : ci-dessous) ;
+  restent le temps par phase et la copie envoyée au worker.
 - [ ] **2. Retirer les copies complètes hors du store** : recherche par le moteur, `flattenMultilineSources`
   et doublons de libellé par requête, comptes par `count`.
 - [ ] **3. Canevas par la zone visible** (drapeau) : `inBox` + `edgesAmong` + `getMany`, vue d'ensemble par
@@ -415,7 +415,13 @@ les vues pilotées par requête servent les trois.
   comme les données importées ; le graphe de travail collaboratif reste plus petit) : voie (a) puis (c),
   pas (b). **Plugins : compatibilité et nouvelle API** (requêtes, lecture par ids, abonnements ; un plugin
   qui lit `elements` garde un chargement complet à la demande, avec un avertissement).
-- Décisions encore attendues : la masse partagée ou non en collaboration ; les vocabulaires (valeurs
+- **La masse doit se synchroniser en collaboration** (utilisateur, 2026-11-08 : « sinon le collab va être
+  compliqué ») : à concevoir (le relais est chiffré de bout en bout, la masse n'est pas dans le Y.Doc).
+- **Mémoire mesurée** (Chromium, tas après ramasse-miettes, 2026-11-08) : 10 000 éléments et 15 000 liens
+  ouverts : 240 Mo (accueil 23 Mo), dont le **Y.Doc seul 146 Mo** (5,8 Ko par élément ou lien : 25 objets
+  Y.js `Item` par Y.Map, un par champ), l'index de recherche 17 Mo, le store et les vues ~55 Mo ; 50 000
+  éléments : 1 058 Mo. La voie (a) seule retire au plus ~30 % : c'est la forme du Y.Doc qui pèse.
+- Décisions encore attendues : les vocabulaires (valeurs
   distinctes : collection de compteurs ou primitive du moteur) ; les analyses globales à 5 M (bornées, ou
   dans un worker qui lit la base).
 
