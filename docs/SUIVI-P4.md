@@ -416,7 +416,19 @@ les vues pilotées par requête servent les trois.
   pas (b). **Plugins : compatibilité et nouvelle API** (requêtes, lecture par ids, abonnements ; un plugin
   qui lit `elements` garde un chargement complet à la demande, avec un avertissement).
 - **La masse doit se synchroniser en collaboration** (utilisateur, 2026-11-08 : « sinon le collab va être
-  compliqué ») : à concevoir (le relais est chiffré de bout en bout, la masse n'est pas dans le Y.Doc).
+  compliqué »). Étude (2026-11-08) : les pièces jointes voyagent aujourd'hui *dans* le Y.Doc (morceaux de
+  512 Ko, 50 Mo au plus par fichier) ; la masse ne le peut pas (chargée à chaque ouverture, et le relais
+  ferme toute connexion au-delà de 100 Mo par message : défaut latent aussi pour des pièces jointes qui
+  dépassent ~100 Mo au total). Proposition : la masse en **lots chiffrés hors du Y.Doc**, le Y.Doc ne
+  portant que leur référence (`massLots` : taille, empreintes, clé du lot) et les retouches (`massEdits`) ;
+  transport par une seconde salle du relais (morceaux, accusés, reprise) ; ou réimport du même fichier
+  source, vérifié par une empreinte logique ; et, en dépannage, la masse d'un ZIP importée dans un dossier
+  partagé. Réplication par segments du moteur : plus tard (P6). Une archive de 5 M d'appels ~235 Mo
+  compressée (extrapolé). Décisions à prendre : le serveur garde-t-il des blobs chiffrés (pour un pair
+  arrivé quand personne n'est en ligne) ; une clé par lot ou un rechiffrement à chaque partage ;
+  instantanés ou lots ajoutés (mode « ajout » du chargement en masse dans le moteur) ; règle des ids et
+  des lots qui se recouvrent ; les pairs gardent-ils les morceaux pour en servir d'autres ; taille
+  maximale d'un lot et effacement réel à la suppression.
 - **Mémoire mesurée** (Chromium, tas après ramasse-miettes, 2026-11-08) : 10 000 éléments et 15 000 liens
   ouverts : 240 Mo (accueil 23 Mo), dont le **Y.Doc seul 146 Mo** (5,8 Ko par élément ou lien : 25 objets
   Y.js `Item` par Y.Map, un par champ), l'index de recherche 17 Mo, le store et les vues ~55 Mo ; 50 000
