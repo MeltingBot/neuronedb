@@ -242,10 +242,18 @@ Décisions (2026-11-08) :
     d'arêtes) ; Firefox : 3 à 7,5 ms par fichier ouvert, à surveiller avec beaucoup de segments ;
   - toujours absents : plusieurs onglets, vecteurs et BM25, polygones, conditions composées, index
     automatiques, réplication ; `delete` n'efface pas les octets (seul le chiffrement les rend illisibles).
-- [ ] (d) Chronologie et carte **par numéro** (choix de l'utilisateur, 2026-11-08), dans l'onglet des données
-  importées : (d1) période réglable qui filtre les correspondants, histogramme des appels du numéro ouvert
-  (émis, reçus ; requête `histogram` du moteur, faite) ; (d2) ses positions sur la carte de ZN pour la
-  période.
+- [x] (d1) Période réglable dans l'onglet des données importées (filtre les éléments liés et l'histogramme),
+  histogramme des liens sortants et entrants de l'élément ouvert (requête `histogram` du moteur). Les liens
+  ajoutés au graphe comptent toujours tous les liens importés, quelle que soit la période. Textes et code
+  en termes **génériques** (éléments, liens, sortants, entrants) : la masse n'est pas propre aux fadettes.
+- [ ] (d2) Positions d'un élément importé sur la carte : **en attente** (décision ci-dessous).
+
+**Décision (2026-11-08) : viser ZN pleinement natif sur NeuroneDB.** Le palier 2 s'arrête ici. Aujourd'hui
+NeuroneDB range les données de chaque dossier, mais ZN charge tout le dossier en mémoire (Y.Doc, stores) et
+ses vues lisent cette copie : d'où la masse importée à part et son onglet. La cible : canevas, recherche,
+filtres et analyses lisent NeuroneDB par requête, sans séparation entre graphe de travail et masse.
+L'onglet des données importées et la promotion restent en place en attendant, sans être développés plus.
+Étape suivante : le moteur de requêtes ci-dessous.
 - [ ] Envoi des seules différences aux abonnés, si la mesure le demande.
 - [ ] Mesures avec chiffrement et sous Firefox.
 
