@@ -2009,13 +2009,19 @@ export class Engine {
    * revérifiés sur le document quand l'index ne suffit pas à conclure (pliage différent, autres
    * conditions). Sans candidats (`non`, conditions non indexées seules), la collection est parcourue.
    */
-  async query(collection: string, expr: QueryExpr, opts: { limit?: number; after?: string | null } = {}): Promise<{ ids: string[]; next: string | null }> {
+  async query(
+    collection: string,
+    expr: QueryExpr,
+    opts: { limit?: number; after?: string | null; indexOnly?: boolean } = {},
+  ): Promise<{ ids: string[]; next: string | null; unplanned?: true }> {
     const c = this.existing(collection);
     const compiled = compileQuery(expr);
     const limit = Engine.limitOf(opts.limit, 1000, 100_000, 'query');
     const after = opts.after ?? null;
     if (after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'query : after doit être un id');
     const plan = await this.planQuery(collection, c, compiled);
+    // Sans candidats des index, la collection serait relue : refusé si l'appelant le demande
+    if (plan === null && opts.indexOnly === true) return { ids: [], next: null, unplanned: true };
     const out: string[] = [];
     if (plan !== null) {
       const cands = [...plan.ids].filter((id) => after === null || id > after).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

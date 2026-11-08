@@ -58,7 +58,7 @@ export type Request =
   | { op: 'path'; collection: string; a: string; b: string; maxDepth?: number; window?: TimeWindow }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
   | { op: 'contacts'; collection: string; id: string; window?: TimeWindow; limit?: number }
-  | { op: 'query'; collection: string; expr: QueryExpr; limit?: number; after?: string | null }
+  | { op: 'query'; collection: string; expr: QueryExpr; limit?: number; after?: string | null; indexOnly?: boolean }
   | { op: 'reach'; collection: string; ids: string[]; depth?: number; window?: TimeWindow }
   | { op: 'edgesAmong'; collection: string; ids: string[]; window?: TimeWindow }
   | { op: 'histogram'; collection: string; id: string; window?: TimeWindow; buckets: number; direction?: 'out' | 'in' | 'both' }

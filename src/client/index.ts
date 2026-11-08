@@ -507,8 +507,12 @@ export class NeuroneDB {
    * champ indexé passent par l'index ; le reste relit les documents (toute la collection pour un `not`
    * ou des conditions non indexées seules).
    */
-  query(collection: string, expr: QueryExpr, opts: { limit?: number; after?: string | null } = {}): Promise<{ ids: string[]; next: string | null }> {
-    return this.call({ op: 'query', collection, expr, limit: opts.limit, after: opts.after });
+  query(
+    collection: string,
+    expr: QueryExpr,
+    opts: { limit?: number; after?: string | null; indexOnly?: boolean } = {},
+  ): Promise<{ ids: string[]; next: string | null; unplanned?: true }> {
+    return this.call({ op: 'query', collection, expr, limit: opts.limit, after: opts.after, ...(opts.indexOnly ? { indexOnly: true } : {}) });
   }
 
   /**

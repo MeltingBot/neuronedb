@@ -5,7 +5,7 @@
 // - Sens de chaque opérateur, sur des documents choisis à la main.
 // - reach égal à un parcours brut.
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createRng, randInt, type Rng } from '../../generator/rng';
 import { DEFAULT_EDGE_FIELDS, Engine, type Doc } from '../../src/engine';
 import { compileQuery, matches, type QueryExpr } from '../../src/planner/query';
@@ -206,6 +206,21 @@ describe('query', () => {
     expect((await db.query('c', { path: 'id', op: 'in', value: ['a', 'c', 'd', 'zz'] })).ids).toEqual(['a', 'd']);
     expect((await db.query('c', { and: [{ path: 'id', op: 'in', value: ['a', 'b', 'd'] }, { path: 'n', op: 'gte', value: 2 }] })).ids).toEqual(['b', 'd']);
     expect((await db.query('c', { not: { path: 'id', op: 'eq', value: 'a' } })).ids).toEqual(['b', 'd']);
+    db.close();
+  });
+
+  it('indexOnly : sans candidats des index, rien n’est relu et la réponse le dit', async () => {
+    const db = await Engine.open(new MemoryDir());
+    await db.ensureCollection('c');
+    await db.ensureIndex('c', 'n');
+    await db.putMany('c', [{ id: 'a', n: 1, t: 'x' }, { id: 'b', n: 2, t: 'y' }]);
+    const scans = vi.spyOn(Engine.prototype, 'scan');
+    expect(await db.query('c', { path: 't', op: 'eq', value: 'x' }, { indexOnly: true })).toEqual({ ids: [], next: null, unplanned: true });
+    expect(await db.query('c', { or: [{ path: 'n', op: 'eq', value: 1 }, { path: 't', op: 'eq', value: 'y' }] }, { indexOnly: true })).toMatchObject({ unplanned: true });
+    expect(scans).not.toHaveBeenCalled();
+    expect(await db.query('c', { and: [{ path: 'n', op: 'gte', value: 1 }, { path: 't', op: 'eq', value: 'y' }] }, { indexOnly: true })).toEqual({ ids: ['b'], next: null });
+    expect(await db.query('c', { path: 't', op: 'eq', value: 'x' })).toEqual({ ids: ['a'], next: null });
+    vi.restoreAllMocks();
     db.close();
   });
 

@@ -137,7 +137,7 @@ async function handle(req: Request): Promise<unknown> {
     case 'inBox':
       return need().inBox(req.collection, req.name, req.rect, { limit: req.limit });
     case 'query':
-      return need().query(req.collection, req.expr, { limit: req.limit, after: req.after });
+      return need().query(req.collection, req.expr, { limit: req.limit, after: req.after, indexOnly: req.indexOnly });
     case 'reach':
       return need().reach(req.collection, req.ids, { depth: req.depth, window: req.window });
     case 'edgesAmong':
