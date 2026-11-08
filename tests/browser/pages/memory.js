@@ -6,8 +6,9 @@ import { NeuroneDB } from '/dist/index.js';
 const MIB = 2 ** 20;
 const params = new URLSearchParams(location.search);
 const cacheMiB = Number(params.get('cache') ?? 64);
-const EDGES = 100_000;
-const FICHES = 30_000;
+// memory.html?cache=<Mio>&edges=<n>&fiches=<n> : tailles réglables (base plus grande que le cache).
+const EDGES = Number(params.get('edges') ?? 100_000);
+const FICHES = Number(params.get('fiches') ?? 30_000);
 
 async function measure() {
   const r = await performance.measureUserAgentSpecificMemory();

@@ -401,7 +401,7 @@ export async function runGraphQueries(e: GraphEngine, p: Params, n: number, budg
   const out: Measure[] = [];
   await graphQueries(sharedAlgorithms(e), p, cases, budgetMs, adder(out, log));
   if (e.kernel !== undefined) await graphQueries(kernelAlgorithms(e.kernel), p, cases, budgetMs, adder(out, log, 'noyau'));
-  await coldShortestPath(e, cases, budgetMs, adder(out, log));
+  await coldShortestPath(e, cases, budgetMs, adder(out, log), log);
   return out;
 }
 
@@ -409,14 +409,35 @@ export async function runGraphQueries(e: GraphEngine, p: Params, n: number, budg
  * Q3 à froid : la base est fermée puis rouverte avant chaque cas (caches du moteur vides), sans chauffe.
  * Seulement pour les moteurs qui savent se rouvrir ; le cache de pages du système reste chaud.
  */
-async function coldShortestPath(e: GraphEngine, c: GraphCases, budgetMs: number, add: (m: Promise<Measure>) => Promise<void>): Promise<void> {
-  const reopen = (e as { reopen?: () => Promise<void> }).reopen;
+async function coldShortestPath(e: GraphEngine, c: GraphCases, budgetMs: number, add: (m: Promise<Measure>) => Promise<void>, log: (t: string) => void = () => {}): Promise<void> {
+  const reopen = (e as { reopen?: (onStep?: (s: string) => void) => Promise<void> }).reopen;
   if (reopen === undefined) return;
   const algo = sharedAlgorithms(e);
   const m: Measure = { query: 'Q3', label: 'plus court chemin, 4 sauts au plus, à froid (base rouverte avant chaque cas)', runs: 0, ms: [], p50: null, p95: null, max: null, counts: [], hashes: [], correct: null, notes: [] };
   const started = performance.now();
+  // Chien de garde : une étape de plus de 60 s est signalée, avec l'état du moteur (blocage de Firefox
+  // observé ici, cause à établir).
+  let step = '';
+  let since = performance.now();
+  const probe = (e as { probe?: () => Promise<string> }).probe;
+  const dog = setInterval(() => {
+    const idle = (performance.now() - since) / 1000;
+    if (idle < 60) return;
+    log(`  SONDE Q3 à froid : « ${step} » sans réponse depuis ${idle.toFixed(0)} s`);
+    if (probe !== undefined) void Promise.race([probe.call(e), new Promise<string>((r) => setTimeout(() => r('sans réponse en 10 s'), 10_000))]).then((t) => log(`  SONDE moteur : ${t}`), (err) => log(`  SONDE moteur : ${String(err)}`));
+  }, 30_000);
+  const at = (what: string) => {
+    step = what;
+    since = performance.now();
+  };
+  let k = 0;
+  try {
   for (const [a, b] of c.q3Pairs) {
-    await reopen.call(e);
+    const r0 = performance.now();
+    await reopen.call(e, (s) => at(`${s} ${k}`));
+    log(`  Q3 à froid, cas ${k} : base rouverte en ${(performance.now() - r0).toFixed(0)} ms`);
+    at(`chemin ${k}`);
+    k++;
     const t0 = performance.now();
     const r = await algo.shortestPath(a, b, 4, ALL_TIME);
     m.ms.push(performance.now() - t0);
@@ -426,6 +447,9 @@ async function coldShortestPath(e: GraphEngine, c: GraphCases, budgetMs: number,
       m.notes.push(`budget de ${budgetMs / 1000} s dépassé : ${m.ms.length} cas sur ${c.q3Pairs.length}`);
       break;
     }
+  }
+  } finally {
+    clearInterval(dog);
   }
   const sorted = [...m.ms].sort((x, y) => x - y);
   m.runs = sorted.length;
@@ -560,6 +584,6 @@ async function runQueries_(e: QueryEngine, p: Params, n: number, budgetMs: numbe
   );
 
   if (e.kernel !== undefined) await graphQueries(kernelAlgorithms(e.kernel), p, cases, budgetMs, adder(out, log, 'noyau'));
-  await coldShortestPath(e, cases, budgetMs, adder(out, log));
+  await coldShortestPath(e, cases, budgetMs, adder(out, log), log);
   return out;
 }
