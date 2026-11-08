@@ -146,6 +146,33 @@ describe('query', () => {
     expect(ids({ path: 'name', op: 'regex', value: '^z', flags: 'i' })).toEqual(['c']);
     expect(ids({ and: [{ path: 'n', op: 'gt', value: 0 }, { not: { path: 'a.b', op: 'exists' } }] })).toEqual(['a']);
     expect(ids({ or: [{ path: 'n', op: 'lt', value: 0 }, { path: 'name', op: 'eq', value: 'Zoé' }] })).toEqual(['b', 'c']);
+    // Texte approché : sans casse ni accents, mots proches
+    const people: Doc[] = [{ id: 'p', who: 'Jean-Martin Dupont' }, { id: 'q', who: 'Société Générale' }, { id: 'r', who: ['x', 'Ana'] }];
+    const fz = (value: string) => people.filter((d) => matches(d, compileQuery({ path: 'who', op: 'fuzzy', value }))).map((d) => d.id);
+    expect(fz('jean martn')).toEqual(['p']); // une faute sur cinq lettres
+    expect(fz('societe generale')).toEqual(['q']);
+    expect(fz('dup')).toEqual(['p']); // début d'un mot
+    expect(fz('ane')).toEqual([]); // trois lettres : exact
+    expect(fz('ana')).toEqual(['r']); // une valeur du tableau suffit
+    expect(fz('  ')).toEqual([]);
+    // Distance : un point, ou une liste de points
+    const places: Doc[] = [{ id: 'm', at: { lat: 43.2965, lng: 5.3698 } }, { id: 'l', at: [{ lat: 45.764, lng: 4.8357 }, { lat: 0, lng: 0 }] }, { id: 'z', at: { lat: 'x' } }];
+    const nr = (lat: number, lng: number, km: number) => places.filter((d) => matches(d, compileQuery({ path: 'at', op: 'near', value: [lat, lng, km] }))).map((d) => d.id);
+    expect(nr(43.3, 5.4, 10)).toEqual(['m']);
+    expect(nr(45.75, 4.85, 5)).toEqual(['l']);
+    expect(nr(43.3, 5.4, 300)).toEqual(['m', 'l']); // Marseille–Lyon : 277 km
+    expect(nr(43.3, 5.4, 0.5)).toEqual([]);
+  });
+
+  it('l’id lui-même : une liste d’ids restreint la requête, ids absents écartés', async () => {
+    const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 3 });
+    await db.ensureCollection('c');
+    await db.putMany('c', [{ id: 'a', n: 1 }, { id: 'b', n: 2 }, { id: 'c', n: 3 }, { id: 'd', n: 4 }]);
+    await db.deleteMany('c', ['c']);
+    expect((await db.query('c', { path: 'id', op: 'in', value: ['a', 'c', 'd', 'zz'] })).ids).toEqual(['a', 'd']);
+    expect((await db.query('c', { and: [{ path: 'id', op: 'in', value: ['a', 'b', 'd'] }, { path: 'n', op: 'gte', value: 2 }] })).ids).toEqual(['b', 'd']);
+    expect((await db.query('c', { not: { path: 'id', op: 'eq', value: 'a' } })).ids).toEqual(['b', 'd']);
+    db.close();
   });
 
   it('refuse une requête mal formée', async () => {
@@ -162,6 +189,9 @@ describe('query', () => {
       { path: 'x', op: 'regex', value: 'a', flags: 'g' },
       { path: 'x', op: 'eq', value: 1, fold: 'tout' },
       { path: 'x', op: 'exists', value: 1 },
+      { path: 'x', op: 'near', value: [1, 2] },
+      { path: 'x', op: 'near', value: [1, 2, -1] },
+      { path: 'x', op: 'fuzzy', value: 3 },
       { path: '', op: 'eq', value: 1 },
     ]) {
       await expect(db.query('c', bad as never)).rejects.toMatchObject({ code: 'INVALID' });

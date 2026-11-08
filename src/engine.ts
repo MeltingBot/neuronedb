@@ -1928,6 +1928,11 @@ export class Engine {
     }
     if (q.kind === 'not') return null;
     const { leaf } = q;
+    // L'id lui-même : les candidats sont les ids donnés (leur existence est vérifiée sur les documents)
+    if (leaf.path === 'id' && (leaf.op === 'eq' || leaf.op === 'in') && leaf.fold === undefined) {
+      const values = leaf.op === 'eq' ? [leaf.value] : (leaf.value as Scalar[]);
+      return { ids: new Set(values.filter((v): v is string => typeof v === 'string')), exact: false };
+    }
     if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte'].includes(leaf.op)) return null;
     const spec = c.meta.indexes.find((x) => x.kind === 'field' && x.path === leaf.path);
     if (spec === undefined || spec.kind !== 'field') return null;
