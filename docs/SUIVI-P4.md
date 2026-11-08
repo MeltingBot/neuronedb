@@ -216,6 +216,29 @@ Décisions (2026-11-08) :
   triangle, un numéro ajouté plus tard est relié à ceux déjà présents). Limites : la couche du
   canevas dessine toujours la masse à ses positions d'import (sans objet pour des fadettes sans position) ;
   recherche par le début des mots seulement (pas par chiffres du milieu).
+- [x] Retour critique (2026-11-08), pris en compte :
+  - leçon du défaut du CSR : seul le CSR n'était éprouvé que par sa copie des bancs (corrigé, test sur le
+    code du moteur) ; les autres structures testées par leurs copies (index inversé, colonnes, parcours)
+    ont leurs équivalents du moteur couverts par les tests du moteur ; aucun autre raccourci « déjà
+    trié » dans `src/`. Le banc charge maintenant aussi la masse **dans le désordre** (mélangée par
+    lots) : 5 M d'appels en 76 s, aucun refus ;
+  - gros nœuds, mesurés dans ZN (5 M d'appels, Chromium, en clair) : correspondants du numéro de service
+    (6 367) en 82 ms, du relais (9, les 8 membres du réseau retrouvés) en 2 ms ; ajout au graphe du
+    service et de ses 200 premiers correspondants en 1,3 s (201 éléments, 202 liens), aucun blocage du
+    thread principal de 50 ms ou plus (`e2e/mass-bench.spec.ts`, « mass hubs and promotion »).
+- [ ] Limites relevées par le retour critique, à garder en vue :
+  - **Worker à une requête à la fois** : une opération longue (compaction, vidage, `ensureIndex` sur une
+    grosse collection, mais aussi un export ZIP de 47 s ou un rechiffrement de 95 s à 5 M) fait attendre
+    les lectures : la page ne se bloque pas, mais le canevas et l'onglet des données importées ne se
+    mettent plus à jour pendant ce temps. Piste (moteur, P2) : découper ces opérations en étapes qui
+    laissent passer les lectures ;
+  - chemin générique des parcours (plusieurs segments ou delta non vide) bien plus lent que le noyau
+    dense (83 à 341 ms contre 1 à 2 ms) : la masse importée, chargée d'un bloc puis compactée, reste sur
+    le noyau dense tant qu'on n'y écrit pas ;
+  - mémoire résidente hors cache non plafonnée (offsets du CSR, Bloom, masques, delta : 1 à 3,3 Mo à 5 M
+    d'arêtes) ; Firefox : 3 à 7,5 ms par fichier ouvert, à surveiller avec beaucoup de segments ;
+  - toujours absents : plusieurs onglets, vecteurs et BM25, polygones, conditions composées, index
+    automatiques, réplication ; `delete` n'efface pas les octets (seul le chiffrement les rend illisibles).
 - [ ] (d) Timeline (`inWindow`), carte (`inBox` sur la géographie).
 - [ ] Envoi des seules différences aux abonnés, si la mesure le demande.
 - [ ] Mesures avec chiffrement et sous Firefox.
