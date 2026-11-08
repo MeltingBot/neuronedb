@@ -6,11 +6,12 @@
 // mesures de mémoire (bench/results/), sinon aucun résultat n'est écrit.
 
 import { spawnSync } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { cpus, platform, release, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { chromium, firefox, webkit, type BrowserType, type Page } from 'playwright';
+import { chromium, firefox, webkit, type Browser, type BrowserContext, type BrowserType, type Page } from 'playwright';
 import { createServer } from 'vite';
 
 const { values } = parseArgs({ options: { browsers: { type: 'string', default: 'chromium,firefox' }, kills: { type: 'string', default: '3' }, 'memory-out': { type: 'string' }, 'memory-edges': { type: 'string', default: '100000' }, 'memory-fiches': { type: 'string', default: '30000' } } });
@@ -19,6 +20,22 @@ const root = resolve(import.meta.dirname, '../..');
 // WebKit (Safari) : optionnel (--browsers chromium,firefox,webkit) ; il demande des bibliothèques système
 // (`sudo npx playwright install-deps webkit`). Les coupures du banc de crash restent sur Chromium et Firefox.
 const BROWSERS: Record<string, BrowserType> = { chromium, firefox, webkit };
+// Un terminal ouvert depuis VS Code en snap transmet des variables (modules GIO, GTK) qui font charger à
+// WebKit des bibliothèques du snap, incompatibles : son processus réseau échoue. WebKit est lancé sans elles.
+const SNAP_VARS = ['GIO_MODULE_DIR', 'GTK_PATH', 'GTK_EXE_PREFIX', 'LOCPATH', 'GDK_PIXBUF_MODULE_FILE', 'GSETTINGS_SCHEMA_DIR'];
+/**
+ * Contexte de navigation : WebKit ne donne OPFS qu'avec un profil persistant (en contexte éphémère, comme
+ * en navigation privée, `getDirectory` lève UnknownError) ; on lui ouvre un profil temporaire, supprimé à
+ * la fermeture.
+ */
+async function newContext(name: string, browser: Browser): Promise<BrowserContext> {
+  if (name !== 'webkit') return browser.newContext();
+  const dir = await mkdtemp(join(tmpdir(), 'neuronedb-webkit-'));
+  const ctx = await webkit.launchPersistentContext(dir, launchOptions('webkit'));
+  ctx.on('close', () => void rm(dir, { recursive: true, force: true }));
+  return ctx;
+}
+const launchOptions = (name: string) => (name === 'webkit' ? { headless: true, env: Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !SNAP_VARS.includes(k))) as Record<string, string> } : { headless: true });
 let failures = 0;
 const report = (name: string, ok: boolean, detail = '') => {
   process.stdout.write(`${ok ? 'ok    ' : 'ÉCHEC '} ${name}${detail ? ` : ${detail}` : ''}\n`);
@@ -39,10 +56,10 @@ const url = (p: string) => `http://localhost:5181/${p}`;
 try {
   for (const name of values.browsers.split(',')) {
     const type = BROWSERS[name]!;
-    const browser = await type.launch({ headless: true });
+    const browser = await type.launch(launchOptions(name));
     try {
       // 1. API complète depuis le paquet construit.
-      const ctx = await browser.newContext();
+      const ctx = await newContext(name, browser);
       const page = await ctx.newPage();
       await page.goto(url('api.html'));
       await page.waitForFunction(() => (window as unknown as { __result?: unknown }).__result !== undefined, null, { timeout: 60_000 });
@@ -102,7 +119,7 @@ try {
       // Chromium : le « headless shell » par défaut refuse la mesure ; le nouveau mode sans affichage l'accepte.
       const mbrowser = name === 'chromium' ? await chromium.launch({ headless: true, channel: 'chromium' }) : browser;
       for (const cache of [16, 64]) {
-        const mctx = await mbrowser.newContext();
+        const mctx = await newContext(name, mbrowser);
         const mp = await mctx.newPage();
         await mp.goto(url(`memory.html?cache=${cache}&edges=${values['memory-edges']}&fiches=${values['memory-fiches']}`));
         await mp.waitForFunction(() => (window as unknown as { __result?: unknown }).__result !== undefined, null, { timeout: 1_800_000, polling: 1000 });

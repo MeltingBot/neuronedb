@@ -174,6 +174,7 @@ npm run build         # paquet : dist/index.js, Worker, types (dist/types)
 npm run typecheck     # tsc --noEmit
 npm run test          # vitest (unitaires, Node) ; charge rust/neuronedb-crypto/neuronedb_crypto.wasm
 npm run test:browser  # paquet construit, onglets, coupures courtes, mémoire du Worker (Chromium), dans Chromium et Firefox (sans intervention ; -- --memory-out <fichier> garde les mesures)
+# WebKit : --browsers chromium,firefox,webkit (bibliothèque système libavif16 ; lancé sans les variables du snap VS Code, profil persistant)
 npx tsx tests/fixtures/make-fixture.ts  # fige une base au format courant (tests/fixtures/format-<n>/), une fois par changement de format
 npm run generate      # génération des jeux de données simulés
 npm run bench         # bancs de mesure, résultats dans bench/results/ (--size, --engines, --browsers, --label, --cache, --block, --cleanup)

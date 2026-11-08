@@ -384,7 +384,7 @@ Limites assumées du moteur à la fin de la P1, relevées par une revue critique
 | Ordre des chaînes : unités UTF-16 ; repli (`fold`) partiel (NFD, minuscules ; ligatures non décomposées) ; une chaîne contenant NUL peut échapper à une borne stricte (résultats revérifiés, donc justes) | documenté dans `src/indexes/fields.ts` | — |
 | Mémoire mesurée dans Chromium seulement (`measureUserAgentSpecificMemory`, page isolée, nouveau mode sans affichage) ; Firefox : non mesurée | Worker ≈ 4,5 Mio plus le cache alloué ; borne vérifiée pour un cache de 16 Mio, pas encore pour 64 Mio sur une base plus grande que le cache | P2 (mesure sur le jeu large, avec les bancs d'un jalon) |
 | Intégrité sans clé : un CRC-32 détecte la corruption, pas une altération volontaire | avec clé, chaque bloc est authentifié (AES-GCM) | — (décision 13) |
-| Tests navigateur : OPFS, onglets, coupures | automatisés par `npm run test:browser` (paquet construit, onglets, coupures courtes) ; les bancs complets restent manuels | — |
+| Tests navigateur : OPFS, onglets, coupures | `npm run test:browser` dans Chromium, Firefox et WebKit (`--browsers chromium,firefox,webkit` ; WebKit 27.2 de Playwright, profil persistant : en contexte éphémère, comme en navigation privée, WebKit n'a pas d'OPFS) ; Safari lui-même non essayé ; les bancs complets restent manuels | — |
 
 Hors du moteur : `rust/neuronedb-crypto` (XChaCha20, clé globale par `nd_set_key`, pointeurs bruts) et SQLite3MultipleCiphers (`vendor/`) ne servent qu'aux bancs ; ni l'un ni l'autre n'est un chemin de production.
 

@@ -25,7 +25,12 @@ const { NeuroneDB } = await import('neuronedb'); // rien n'est chargé avant ; l
   moteur est un fichier à part (`dist/assets/index-*.js`), chargé par
   `new Worker(new URL(…, import.meta.url), { type: 'module' })`, que Vite sait suivre.
 - Aucun WASM, aucune dépendance au chargement.
-- Navigateurs essayés : Chromium et Firefox (`npm run test:browser`). Safari : non essayé.
+- Navigateurs essayés (`npm run test:browser -- --browsers chromium,firefox,webkit`) : Chromium 156,
+  Firefox 157 et WebKit 27.2 (le moteur de Safari, version WPE de Playwright) : toute l'API, avec clé,
+  onglets, réouvertures. Safari lui-même : non essayé.
+- **Navigation privée sous Safari (WebKit)** : OPFS y est indisponible (`getDirectory` échoue,
+  « UnknownError »), donc NeuroneDB aussi ; `open` échoue (aujourd'hui en `INTERNAL`, faute d'un code
+  dédié). L'hôte doit le prévoir (repli sur son stockage actuel, ou message à l'utilisateur).
 
 ## 3. Ouvrir une base
 
