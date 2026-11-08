@@ -370,19 +370,34 @@ L'onglet des données importées et la promotion restent en place en attendant, 
 ## Suggestions et doublons
 
 Calculés aujourd'hui en mémoire sur tout le dossier (fonctions pures de ZN) ; à servir par NeuroneDB,
-chacun comparé à son résultat actuel avant de basculer (demande de l'utilisateur, 2026-11-08).
+chacun comparé à son résultat actuel avant de basculer (demande de l'utilisateur, 2026-11-08). Principe :
+le moteur rend des candidats ou des regroupements exacts sur des clés que ZN lui donne ; ZN garde la
+décision (normalisations, score, seuils, foules, rejets). Trois niveaux : N0 sans changement de format,
+N1 champs dérivés écrits par ZN dans ses lignes (format des lignes 3, comme `asDate`), N2 format du
+moteur.
 
-- [ ] **Doublons** (`services/dedup`, `findMergeCandidates`) : valeurs normalisées (téléphone, e-mail…),
-  phonétique, Jaro-Winkler, en paires d'éléments. Candidats par un index (valeur normalisée, clé
-  phonétique, trigrammes du libellé), puis le score de ZN sur ces seules paires.
-- [ ] **Suggestions de liens** (`services/linkSuggestions`) :
-  - [ ] même valeur sous la même clé (`sharedValue`) : l'index par clé des propriétés, groupé par valeur ;
-  - [ ] même source ou même pièce jointe (`sharedSource`) ;
-  - [ ] position dans la zone d'un autre élément (`inZone`) : index de points, puis le polygone ;
-  - [ ] points proches (`nearby`, rayon choisi) : index de points (carte), sans tout comparer deux à deux ;
-  - [ ] rencontre au même lieu et au même moment (`meeting`) : points et dates ensemble (la co-présence
-    prévue du moteur, `coPresence`).
-- [ ] **Analyses du dossier** (`insightsService` : chemins, cycles…) : voir ci-dessous.
+- [ ] **Préalable, à accepter par l'utilisateur** : trier les entrées par id dans `findMergeCandidates`,
+  `analyzeLinkSuggestions` et les deux `buildGraph`. Aujourd'hui l'ordre du Y.Map change le résultat lui-
+  même (fenêtre de voisins des doublons, forme affichée d'une valeur, départage des égalités, cycles) ;
+  trié, il devient reproductible et le moteur le suit par l'ordre des ids. Test : f(mélange(x)) = f(x).
+- [ ] **Rencontres** (`meeting`), N0 : le moteur donne les seuls éléments qui ont une présence possible
+  (point et date, événements situés et datés), `findMeetings` inchangée sur ce sous-ensemble.
+- [ ] **Dans une zone** (`inZone`) et **proches** (`nearby`), N0 : points par l'index géographique ;
+  primitives `inBox` avec curseur et `pairsWithin` (paires à moins de r, avec leurs coordonnées) ; ZN
+  refait sa règle de cases, sa distance (en mètres, `asin`) et ses foules sur ces candidats.
+- [ ] **Analyses** (`insightsService`), N0 : la topologie sans relire les lignes (`edgesAmong` avec les
+  extrémités, liens parallèles distincts), graphology construit dans l'ordre des ids ; puis `degrees`.
+- [ ] **Sources partagées**, N0 pour les pièces jointes (`groups` : valeurs d'un index partagées par 2
+  documents ou plus), N1 pour les liens écrits dans `source`.
+- [ ] **Valeurs partagées** (`sharedValue`) et **doublons**, N1 : les clés de ZN (`normalizeValue`,
+  `foldKey`, identifiants IBAN et téléphones normalisés, Phonex) ne s'expriment pas dans le moteur ; ZN
+  les écrit dans la ligne, le moteur les regroupe (`groups`, `windowPairs`).
+- [ ] **Rencontres servies par le moteur**, N2 : index espace-temps à plusieurs entrées par document et
+  `coPresence`, la case et la tranche données par l'appelant.
+- Défaut existant relevé : la grille de `nearby` prend 111 320 m par degré (un degré fait 111 195 m avec
+  le rayon de 6 371 km) ; de rares paires à moins du rayon sont manquées. À corriger à part.
+- Une seule base pour tous les dossiers dans certains chemins : toute primitive de regroupement prend une
+  restriction `among` (ensemble d'ids), sinon une valeur partagée entre deux dossiers fuit.
 
 ## Analyses de graphe
 
