@@ -15,7 +15,12 @@ Décisions prises :
 - Y.js reste la référence des données éditées et de la collaboration ;
 - le format courant s'appelle format 3 (DESIGN, décision 16) ;
 - ordre de travail : palier 1, puis palier 2 (gros volumes), puis le moteur de requêtes, puis les analyses
-  de graphe, puis le classement de la recherche.
+  de graphe, puis le classement de la recherche ;
+- **NeuroneDB par défaut, sans retour vers Dexie** (2026-11-08) : plus de réglage ; Dexie ne garde que
+  les données communes et ne sert de source qu'une fois, au passage d'une ancienne installation ;
+- **API des plugins vers NeuroneDB** (2026-11-08) : `api.storage`, lecture des tables de chaque dossier
+  et requêtes du moteur ; les écritures restent des actions de ZN (Y.Doc) ; `api.db` garde les tables
+  communes, assets et pluginData.
 
 ## Fait avant le palier 1 (2026-11-08)
 
@@ -93,11 +98,15 @@ Opérations :
   (`storage().using`).
 - [x] Contrôle de purge étendu : les tables du dossier comptées par l'interface, quel que soit le moteur.
 - [x] Bascules Dexie ↔ NeuroneDB et rechiffrement, dossier par dossier (ZN `7b3619b`).
-- [ ] **API des plugins** : les dépôts gardent leurs anciennes signatures pour les plugins (API et
-  mode workspace), appliquées au dossier ouvert. Reste `api.db`, qui donne la base Dexie brute. Décision à prendre (compatibilité ou API
+- [x] Dépôts des plugins : anciennes signatures (API et mode workspace), le dossier retrouvé d'après l'id
+  comme Dexie le faisait (import ForeNeurone sans dossier ouvert) (ZN `30c58eb`).
+- [ ] NeuroneDB par défaut : réglage et retour vers Dexie retirés ; suite e2e sous NeuroneDB seulement.
+- [ ] `api.storage` pour les plugins : lecture des tables de chaque dossier, requêtes (voisinage, chemin,
+  recherche) ; documentation des plugins ; `api.db` déclarée dépréciée pour les tables des dossiers.
+- [ ] Vérifier si les écritures d'un plugin par les dépôts contournent le Y.Doc. Décision à prendre (compatibilité ou API
   neutre). Vérifier si les écritures d'un plugin par les repositories contournent le Y.Doc.
-- [ ] Passage d'une installation existante (Dexie → NeuroneDB) à l'ouverture de ZN v3, retour arrière
-  possible.
+- [ ] Passage d'une installation existante (Dexie → NeuroneDB) à l'ouverture de ZN v3, avec l'accord de
+  l'utilisateur, sans retour (aujourd'hui : automatique, dossier par dossier, à sa première utilisation).
 - [x] Suite e2e verte sous Dexie et sous NeuroneDB, sauf `canvas-link-multiplicity` (intermittent, aussi
   sous Dexie) ; test de deux onglets sur deux dossiers (ZN `7b3619b`).
 - [ ] Mesures dans le navigateur : ouverture d'un dossier, accueil, suppression.
