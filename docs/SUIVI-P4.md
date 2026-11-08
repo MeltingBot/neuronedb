@@ -332,10 +332,16 @@ L'onglet des données importées et la promotion restent en place en attendant, 
     et des liens : `CONTAINS` 1 083 → 9 ms, `ENDS` 843 → 10 ms à 100 000 éléments ; écriture des
     250 000 lignes 15,5 → 18,6 s ; banc de stockage à 5 000 éléments : import 2,71 s, accueil 552 ms,
     ouverture 667 ms.
-  - [ ] Restent à environ 1 s (contre 60 à 260 ms en mémoire) : `MATCHES` (littéraux obligatoires du
-    motif), `LIKE` (règle des q-grammes qui ne manque aucun résultat), `NOT` (complément par les ids).
-    Décision à prendre : les faire entrer dans le moteur, ou basculer le panneau avec un repli sur ZN
-    en mémoire pour ces trois-là.
+  - [x] `MATCHES` par les littéraux que le motif impose : 946 → 137 ms ; `NOT` d'une réponse exacte par
+    complément des ids : 879 → 192 ms (100 000 éléments ; ZN en mémoire : ~100 ms).
+  - [ ] `LIKE` non servi (1,35 s, ZN en mémoire 263 ms) : le seuil des trigrammes (distincts − 3 par
+    faute) est nul sur les mots de moins de 7 caractères environ, la plupart des saisies. Piste : le
+    vocabulaire (mots distincts, découpage identique à celui de `LIKE`) de chaque segment gardé en
+    mémoire, chaque mot de la requête comparé aux mots du vocabulaire (début ou fautes admises), puis
+    les documents de ces mots ; plus les valeurs qui contiennent la requête entière (trigrammes). À
+    trancher : l'index plein texte actuel n'a que les valeurs texte (un libellé nombre, converti en
+    texte par ZN, lui échapperait) et n'existe pas sur les liens ; sinon un index de mots sur une
+    expression (format 6).
   - [ ] Bascule du panneau (la dernière frappe gagne, réponse du moteur si exacte, repli sur ZN).
   - [x] Lecture d'une plage d'index bornée à sa fin (dichotomie) : une plage étroite décodait jusqu'à
     100 000 clés par segment. Requêtes par un index, à 100 000 éléments : libellé 91 → 6 ms,
