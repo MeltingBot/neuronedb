@@ -114,8 +114,13 @@ Opérations :
   (ZN `e1dfef7`).
 - [x] Base principale laissée en **schéma v15** : `storageBases` et `pendingRows` vivent dans une base à
   part (`zeroneurone-storage`), si bien qu'un ZN antérieur ouvre encore la base (ZN `e1dfef7`).
-- [ ] Vérifier ce qu'un ZN antérieur montre d'un dossier passé (contenu du Y.Doc, copie vide) : la fenêtre
-  dit « pourraient apparaître incomplets », sans plus de précision.
+- [x] Ce qu'un ZN antérieur montre, vérifié avec ZN 2.92.2 sur les mêmes données (même adresse, même profil,
+  aucune erreur de page) : la base s'ouvre ; un dossier passé s'ouvre avec tout son contenu (Y.Doc), y
+  compris ce que la nouvelle version a ajouté ; un dossier créé par la nouvelle version s'ouvre aussi ;
+  seul l'accueil affiche 0 élément (copie Dexie vide). Texte de la fenêtre précisé (ZN `9458421`).
+  Non vérifié : un dossier jamais ouvert depuis son import (Y.Doc vide) pourrait y apparaître vide.
+  Et une modification faite dans l'ancien ZN n'atteint la base NeuroneDB qu'à la réouverture dans la
+  nouvelle version (le Y.Doc reste la référence).
 - [x] Suite e2e verte sous Dexie et sous NeuroneDB, sauf `canvas-link-multiplicity` (intermittent, aussi
   sous Dexie) ; test de deux onglets sur deux dossiers (ZN `7b3619b`).
 - [x] Mesures dans le navigateur (Chromium, sans chiffrement, médianes de 3 passages ; ZN `5b2a830`,
