@@ -122,6 +122,9 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   (documents relus pendant la fusion des lots, sur total), `mergeIndex` (index fusionnés, n sur total).
 - Le vidage du journal en segment et la compaction par niveaux sont automatiques. `compact(c)` réunit
   tout en un segment : à lancer au repos, car la base ne répond pas pendant sa durée.
+- `dropCollection(c)` supprime une collection entière, ses index et ses fichiers, sans relire ses
+  documents (le journal est vidé d'abord) ; irréversible, rend `false` si elle n'existait pas. Les
+  abonnements qui la lisent reçoivent une erreur `INVALID`.
 - La place des suppressions et des réécritures revient d'elle-même : le journal est vidé dès que ses
   lignes mortes (documents réécrits ou supprimés depuis) dépassent les vivantes et 512 lignes ; un
   segment dont au moins la moitié des lignes (et 512) sont supprimées est réécrit sans elles, dans

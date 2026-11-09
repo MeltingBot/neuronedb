@@ -68,6 +68,7 @@ await db.writeMany([{ collection: 'liens', delete: ids }, { collection: 'fiches'
 await db.get('calls', id); await db.getMany('calls', ids);
 await db.flush();                                   // sinon automatique au-delà de deltaMaxRows (50 000)
 await db.compact('calls');                          // un seul segment, à lancer au repos ; après un vidage, compaction par niveaux (maxSegments, 8)
+await db.dropCollection('calls');                   // supprime la collection, ses index et ses fichiers (irréversible) ; false si absente
 await db.ensureIndex('fiches', 'pays');             // index de champ (chemin pointé), requis par find
 await db.ensureIndex('fiches', 'nom', { fold: true }); // textes sans accents ni majuscules (« Émilie » = « emilie ») ; fold: 'case' : sans les majuscules seulement
 await db.ensureIndex('fiches', 'date', { fallback: ['periode.debut'], cast: ['instant'] }); // index sur une expression ; keyed: 'k' : par clé d'une liste d'objets

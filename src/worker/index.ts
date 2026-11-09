@@ -122,6 +122,8 @@ async function handle(req: Request, id: number): Promise<unknown> {
       return need().flush();
     case 'compact':
       return need().compact(req.collection);
+    case 'dropCollection':
+      return need().dropCollection(req.collection);
     case 'ensureIndex':
       return need().ensureIndex(req.collection, req.path, { fold: req.fold, ...req.expr });
     case 'ensureGeoIndex':

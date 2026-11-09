@@ -739,6 +739,26 @@ export class Engine {
     this.colls.set(collection, new Collection(meta));
   }
 
+  /**
+   * Supprime une collection, ses documents et ses index : le delta est vidé d'abord (ses lignes vont
+   * dans les segments), puis un manifeste sans elle est publié et ses segments retirés (leurs fichiers
+   * supprimés, ou à la libération des images figées qui les gardent). Rend faux si elle n'existait pas.
+   * Irréversible. Les abonnements qui la lisent reçoivent une erreur (INVALID).
+   */
+  async dropCollection(collection: string): Promise<boolean> {
+    this.check();
+    const c = this.colls.get(collection);
+    if (c === undefined) return false;
+    if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
+    if (this.deltaRows > 0) await this.flush();
+    const { [collection]: _dropped, ...rest } = this.body.collections;
+    await this.publish({ ...this.body, collections: rest });
+    this.colls.delete(collection);
+    for (const seg of c.segments) await this.retire(seg);
+    this.touch(collection);
+    return true;
+  }
+
   // ---------- chargement en masse ----------
 
   /**

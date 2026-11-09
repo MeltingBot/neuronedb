@@ -386,6 +386,14 @@ export class NeuroneDB {
     return this.call({ op: 'compact', collection });
   }
 
+  /**
+   * Supprime une collection, ses documents et ses index (irréversible) ; faux si elle n'existait pas.
+   * Ses fichiers sont supprimés du disque. Les abonnements qui la lisent reçoivent une erreur.
+   */
+  dropCollection(collection: string): Promise<boolean> {
+    return this.call({ op: 'dropCollection', collection });
+  }
+
   /** Vide le delta en segments (sinon fait automatiquement au-delà de `deltaMaxRows`). */
   flush(): Promise<void> {
     return this.call({ op: 'flush' });

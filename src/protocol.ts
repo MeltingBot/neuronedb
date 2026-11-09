@@ -38,6 +38,7 @@ export type Request =
   | { op: 'deleteMany'; collection: string; ids: string[] }
   | { op: 'flush' }
   | { op: 'compact'; collection: string }
+  | { op: 'dropCollection'; collection: string }
   | { op: 'ensureIndex'; collection: string; path: string; fold?: boolean | 'case'; expr?: IndexExpr }
   | { op: 'dropIndex'; collection: string; path: string; kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text'; expr?: IndexExpr }
   | { op: 'ensureNgramIndex'; collection: string; path: string; fold?: boolean | 'case'; expr?: IndexExpr }
