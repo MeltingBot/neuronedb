@@ -629,6 +629,10 @@ moteur.
 
 - [ ] Reporter l'étape « éléments et liens derrière une interface » dans le ZN de production (décision
   de l'utilisateur).
+- [ ] Corrections faites dans la copie, à reporter en production (session sur ZN) : plafond « Max » de
+  l'import annoncé (`c7b02dd`) ; « +33… » lu comme un nombre, le + perdu (`c8aad8e`, `numericText.ts`) ;
+  ouverture d'un gros CSV (`61df2e3`, `csv.ts`) ; petits nombres pris pour des références (`5a9fe97`,
+  `jsonMapping.ts`).
 - [ ] Échec intermittent de `canvas-link-multiplicity` (aussi sous Dexie, sans lien avec le stockage) :
   à signaler côté ZN.
 
@@ -676,14 +680,41 @@ moteur.
     de l'élément seul, erreur de lecture affichée.
   - [x] « +33612345678 » détecté comme nombre (le + perdu, sur le canevas comme en masse ; aussi en
     production) : un + suivi de six chiffres ou plus, sans décimale, reste du texte (`c8aad8e`).
-  - [ ] **À trancher** : la masse est pensée pour des fadettes (liens, correspondants). Un référentiel
-    (sites, abonnés) a d'autres besoins : points sur la **carte** quand il a des coordonnées (aujourd'hui
-    lat/lng gardés en propriétés seulement, grille sans sens sur le canevas : un carré gris uniforme) ;
-    **recherche sur d'autres champs que le libellé** (ici le libellé est l'opérateur, identique sur des
-    lignes entières : la recherche ne sert à rien) ; avertir dans le formulaire quand le libellé choisi
-    se répète ; propriétés recopiées à l'ajout au graphe (seul le libellé l'est), coordonnées comprises ;
-    sur le canevas, l'indication « Double-clic : créer un élément » et les compteurs 0/0 par-dessus la
-    masse.
+  - [x] **Référentiels** (choix de l'utilisateur, 2026-11-09 : sites sur la carte, recherche dans
+    d'autres champs ; copie `feffd7e`) : coordonnées (lat et lng, ou « lat , lng ») → position `geo` de
+    l'élément importé, index de points `geo` ; la carte lit la masse par zone (points un par un jusqu'à
+    4000, densité au-delà), un point cliqué s'ouvre dans le panneau. Recherche : libellé et champs qui
+    distinguent les enregistrements (échantillon de 5000 réparti sur la table : au moins 50 valeurs et
+    une sur 50 différente ; écartés : dates, coordonnées, listes de nombres, décimaux) ; un identifiant
+    numérique gardé en texte ; l'index est élargi (et reconstruit sur la masse déjà là) quand un import
+    apporte de nouveaux champs (moteur : `dropIndex(c, nom, { kind: 'text' })`, `25568d4`). Formulaire :
+    champs cherchables, coordonnées, libellé qui se répète. Ajout au graphe : propriétés et position
+    recopiées. Mesuré sur 200 000 lignes réelles (Node, chiffré) : base 146 Mo avec le libellé seul,
+    196 Mo avec les champs retenus, 225 Mo avec tous les champs texte (CSV : 44 Mo) ; recherche ≈ 5 ms.
+    Laissé pour l'onglet « DataLake » : placement des sites sur le canevas (toujours en grille).
+    **Essai réel dans Chromium** (fichier ANFR entier, profil persistant, depuis l'accueil, 2026-11-09,
+    après `5a9fe97`) : formulaire en 5,4 s (tas 1,7 Go) ; import en masse en 80 s ; 823 982 éléments,
+    tous sur la carte, aucun lien ; carte dessinée en 1,7 s (densité) ; recherche d'un numéro de support
+    en 0,6 s ; stockage du navigateur 1 059 Mo (contre 523 Mo avec le libellé seul). Avant la correction
+    des références : 150 s et 1 326 Mo. Dans un profil éphémère (Playwright par défaut), le quota est
+    atteint, et l'erreur remonte brute (`QuotaExceededError`) au lieu de `QUOTA` : origine non trouvée.
+  - [x] Ouverture d'un gros CSV (copie `61df2e3`, diagnostic mesuré sous Node) : le fichier entier était
+    analysé 3 fois depuis l'accueil (2 depuis un dossier), environ 4 à 5 s chacune, sans rendre la main.
+    `isNativeCSV` et le séparateur lisent l'entête seule (3,9 s → 0,4 ms) ; une seule table : plus de
+    lecture des identifiants de chaque ligne ; ids relus seulement quand le champ id change. Navigateur
+    (Chromium, accueil, fichier ANFR) : formulaire en 5,1 s, tas de 1,7 Go. Restent (proposés, non faits) :
+    analyse CSV plus rapide (prototype 5,4 → 2,6 s), formulaire ouvert sur un échantillon et analyse
+    complète par lots avec progression ou dans un Worker, lignes en tableaux plutôt qu'en objets.
+  - [x] Au-delà de 100 000 lignes, « En masse » coché par défaut (le canevas reste au choix, plafonné ;
+    copie `5a9fe97`).
+  - [x] **Références absurdes** (copie `5a9fe97`, aussi en production) : avec des ids numéros de ligne,
+    toute colonne de petits entiers était prise pour une référence à la table (hauteur du support,
+    nature, département : 823 982 liens « émetteur → émetteur n° 20 » sur la base ANFR). Avec de tels ids,
+    il faut un nom qui dit le lien (parent, ref, responsable…).
+  - [ ] Libellé proposé par défaut : le premier champ texte (ici l'opérateur, 12 valeurs pour 2000
+    lignes) ; le formulaire avertit maintenant. Choisir un champ qui distingue les lignes : non fait.
+  - [ ] **Onglet « DataLake »** (proposition de l'utilisateur, 2026-11-09) : la masse dans un onglet du
+    canevas à elle, hors du graphe de travail. À préciser avec lui (voir plus bas).
   - [ ] **Taille : base de 523 Mo pour un CSV de 194 Mo** (2,7 fois). Mesuré sur 200 000 lignes de
     fadette simulées : 3,1 fois le CSV ; le JSON des documents fait 2,5 fois le CSV (noms de colonnes
     répétés à chaque ligne, id, libellé, position), les index ajoutent environ 23 %. Les corps compressés
