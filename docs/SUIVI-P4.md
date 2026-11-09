@@ -662,6 +662,12 @@ moteur.
     liens d'une table de liens en UUID (un réimport les double) ; seuils comptés en enregistrements ;
     dates des propriétés en texte ISO ; tag gardé en `kind` sans famille de tags ; boucle gardée (le
     canevas en fait un événement).
+  - Corrigé après relecture (2026-11-09) : le choix « En masse » dépendait du nombre après le plafond
+    « Max » (2000 par défaut : jamais proposé pour un gros fichier sans mettre Max à 0) ; il dépend
+    maintenant de la taille du fichier, et le plafond ne s'applique pas en masse. Depuis l'accueil, le
+    dossier créé pour l'import était **supprimé** après un import en masse (graphe de travail vide, pris
+    pour un abandon) : gardé désormais. e2e `import-mass.spec.ts` : 30 000 enregistrements depuis
+    l'accueil, Max par défaut, tous écrits, dossier gardé.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
@@ -688,3 +694,5 @@ moteur.
   - Restent : grosses modifications locales en direct (un import) encore en un message ; N pairs
     répondent chacun à un arrivant ; salle de clients anciens sans point de reprise ; affichage de
     `relayNotKeeping` ; un seul processus relais par Redis ; épingler `yjs` à `~13.6` ?
+  - Compatibilité figée : `relay/legacy/index-3.js` (relais d'avant) et
+    `legacyRelay.integration.test.ts` (nouveau client face à lui).
