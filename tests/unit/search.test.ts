@@ -122,4 +122,27 @@ describe('search', () => {
     expect((await db.search('c', 'texte', 'frequent unique', { prefix: false })).docs.map((d) => d.id)).toEqual(['f00', 'f01', 'f02']); // le plus rare mène
     db.close();
   });
+  it('dropIndex retire un index plein texte ; redéclaré sur d\'autres champs, il répond sur eux, segments et delta, après réouverture', async () => {
+    const dir = new MemoryDir();
+    let db = await Engine.open(dir, { deltaMaxRows: 1000 });
+    await db.ensureCollection('c');
+    await db.ensureTextIndex('c', 'texte', ['label']);
+    await db.putMany('c', [{ id: 'a', label: 'Site A', p: { commune: 'Vendat' } }, { id: 'b', label: 'Site B', p: { commune: 'Rennes' } }]);
+    await db.flush();
+    await db.putMany('c', [{ id: 'c', label: 'Site C', p: { commune: 'Vendat' } }]);
+    expect((await db.search('c', 'texte', 'vendat')).docs).toEqual([]);
+    await expect(db.ensureTextIndex('c', 'texte', ['label', 'p.commune'])).rejects.toMatchObject({ code: 'INVALID' });
+    const before = (await dir.list()).length;
+    expect(await db.dropIndex('c', 'texte', { kind: 'text' })).toBe(true);
+    expect(await db.dropIndex('c', 'texte', { kind: 'text' })).toBe(false);
+    expect((await dir.list()).length).toBeLessThan(before);
+    await expect(db.search('c', 'texte', 'site')).rejects.toMatchObject({ code: 'INVALID' });
+    await db.ensureTextIndex('c', 'texte', ['label', 'p.commune']);
+    expect((await db.search('c', 'texte', 'vendat')).docs.map((d) => d.id)).toEqual(['a', 'c']);
+    expect((await db.search('c', 'texte', 'site b')).docs.map((d) => d.id)).toEqual(['b']);
+    db.close();
+    db = await Engine.open(dir);
+    expect((await db.search('c', 'texte', 'vend')).docs.map((d) => d.id)).toEqual(['a', 'c']);
+    db.close();
+  });
 });

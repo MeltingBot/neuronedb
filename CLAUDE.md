@@ -71,7 +71,7 @@ await db.compact('calls');                          // un seul segment, à lance
 await db.ensureIndex('fiches', 'pays');             // index de champ (chemin pointé), requis par find
 await db.ensureIndex('fiches', 'nom', { fold: true }); // textes sans accents ni majuscules (« Émilie » = « emilie ») ; fold: 'case' : sans les majuscules seulement
 await db.ensureIndex('fiches', 'date', { fallback: ['periode.debut'], cast: ['instant'] }); // index sur une expression ; keyed: 'k' : par clé d'une liste d'objets
-await db.dropIndex('fiches', 'nom');                  // retire un index de champ (pour changer son pliage)
+await db.dropIndex('fiches', 'nom');                  // retire un index de champ (pour changer son pliage) ; { kind: 'text' } : index plein texte, par son nom
 await db.ensureNgramIndex('fiches', 'nom', { fold: true }); // trigrammes : query contains / starts / ends / regex / fuzzy (fold: true) par l'index
 await db.ensureWordIndex('fiches', 'nom');           // mots : fuzzy par le vocabulaire (avec les trigrammes fold: true)
 await db.ensureGeoIndex('fiches', 'geo', { fallback: ['zone.centre'] }); // points : near exact par l'index

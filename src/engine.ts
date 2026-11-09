@@ -1809,14 +1809,15 @@ export class Engine {
   /**
    * Retire l'index de champ (ou de morceaux de mots, `kind: 'ngram'`) de ce chemin et de cette
    * expression, quel que soit son pliage : sa déclaration, puis ses fichiers. Sans effet s'il n'existe
-   * pas. Pour changer le pliage d'un index : le retirer, puis le déclarer à nouveau.
+   * pas. Pour changer le pliage d'un index : le retirer, puis le déclarer à nouveau. `kind: 'text'` :
+   * l'index plein texte de ce nom (`path` est alors son nom), pour le redéclarer sur d'autres champs.
    */
-  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' } = {}): Promise<boolean> {
+  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' } = {}): Promise<boolean> {
     const c = this.existing(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     const { fallback, pick, cast, keyed } = opts;
-    if (opts.kind !== undefined && !['field', 'ngram', 'words', 'geo'].includes(opts.kind)) throw new NeuroneDBError('INVALID', "dropIndex : kind 'field', 'ngram', 'words' ou 'geo'");
-    const probe = {
+    if (opts.kind !== undefined && !['field', 'ngram', 'words', 'geo', 'text'].includes(opts.kind)) throw new NeuroneDBError('INVALID', "dropIndex : kind 'field', 'ngram', 'words', 'geo' ou 'text'");
+    const probe = opts.kind === 'text' ? ({ kind: 'text', name: path, paths: [] } as IndexSpec) : {
       kind: opts.kind ?? 'field',
       path,
       fold: false,

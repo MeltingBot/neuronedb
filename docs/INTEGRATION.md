@@ -92,7 +92,8 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   déclaration (un index replié sert aussi les comparaisons exactes, en revérifiant les candidats). Pour
   changer le pliage : `dropIndex(c, chemin, { fallback?, pick?, cast?, keyed?, kind? })` (`kind: 'ngram'`,
   `'words'` ou `'geo'` pour un index de morceaux de mots, de mots ou géographique ; déclaration et fichiers retirés ; faux s'il n'existait pas), puis
-  la déclaration à nouveau.
+  la déclaration à nouveau. Un index plein texte se retire par son nom (`dropIndex(c, nom, { kind: 'text' })`),
+  pour le redéclarer sur d'autres champs : il est reconstruit sur toute la collection à la déclaration.
 
 ## 6. Écrire
 

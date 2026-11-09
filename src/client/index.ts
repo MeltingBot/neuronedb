@@ -409,8 +409,9 @@ export class NeuroneDB {
   /**
    * Retire l'index de champ de ce chemin et de cette expression (quel que soit son pliage) et ses
    * fichiers ; faux s'il n'existait pas. Pour changer le pliage d'un index : le retirer, le redéclarer.
+   * `kind: 'text'` : l'index plein texte de ce nom (`path`), pour le redéclarer sur d'autres champs.
    */
-  dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' } = {}): Promise<boolean> {
+  dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' } = {}): Promise<boolean> {
     const { kind, ...expr } = opts;
     return this.call({ op: 'dropIndex', collection, path, ...(kind ? { kind } : {}), ...(Object.keys(expr).length > 0 ? { expr } : {}) });
   }
