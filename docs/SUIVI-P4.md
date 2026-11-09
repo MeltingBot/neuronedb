@@ -668,6 +668,30 @@ moteur.
     dossier créé pour l'import était **supprimé** après un import en masse (graphe de travail vide, pris
     pour un abandon) : gardé désormais. e2e `import-mass.spec.ts` : 30 000 enregistrements depuis
     l'accueil, Max par défaut, tous écrits, dossier gardé.
+- [ ] **Premier import en masse réel : la base ANFR des sites radioélectriques** (823 982 lignes, CSV
+  de 194 Mo, 2026-11-09). Écrit en entier, onglet tenu. « Pas très intuitif » :
+  - [x] Panneau vide : sans lien importé, la collection des liens n'existe pas, et correspondants,
+    histogramme et ajout au graphe la demandaient (erreur `INVALID` avalée). Corrigé dans la copie
+    (`c8aad8e`) : l'élément ouvert montre ses propriétés, sans lien ni période ni correspondants, ajout
+    de l'élément seul, erreur de lecture affichée.
+  - [x] « +33612345678 » détecté comme nombre (le + perdu, sur le canevas comme en masse ; aussi en
+    production) : un + suivi de six chiffres ou plus, sans décimale, reste du texte (`c8aad8e`).
+  - [ ] **À trancher** : la masse est pensée pour des fadettes (liens, correspondants). Un référentiel
+    (sites, abonnés) a d'autres besoins : points sur la **carte** quand il a des coordonnées (aujourd'hui
+    lat/lng gardés en propriétés seulement, grille sans sens sur le canevas : un carré gris uniforme) ;
+    **recherche sur d'autres champs que le libellé** (ici le libellé est l'opérateur, identique sur des
+    lignes entières : la recherche ne sert à rien) ; avertir dans le formulaire quand le libellé choisi
+    se répète ; propriétés recopiées à l'ajout au graphe (seul le libellé l'est), coordonnées comprises ;
+    sur le canevas, l'indication « Double-clic : créer un élément » et les compteurs 0/0 par-dessus la
+    masse.
+  - [ ] **Taille : base de 523 Mo pour un CSV de 194 Mo** (2,7 fois). Mesuré sur 200 000 lignes de
+    fadette simulées : 3,1 fois le CSV ; le JSON des documents fait 2,5 fois le CSV (noms de colonnes
+    répétés à chaque ligne, id, libellé, position), les index ajoutent environ 23 %. Les corps compressés
+    (deflate) par blocs de 64 Kio passent de 76 à 11,7 Mo. Piste moteur : compresser chaque bloc avant de
+    le chiffrer (format 9, décision de conception). À faire d'abord, si accord : un banc sur la couche
+    des blocs (chiffré seul contre compressé puis chiffré, lectures au hasard à froid ; référence
+    `getMany` de 2000 documents au hasard : 11 ms). Coût de la décompression : non mesuré. Autre voie :
+    encoder les noms de propriétés (dictionnaire, colonnes).
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
