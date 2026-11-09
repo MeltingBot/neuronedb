@@ -40,7 +40,7 @@ export type Request =
   | { op: 'compact'; collection: string }
   | { op: 'dropCollection'; collection: string }
   | { op: 'ensureIndex'; collection: string; path: string; fold?: boolean | 'case'; expr?: IndexExpr }
-  | { op: 'dropIndex'; collection: string; path: string; kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text'; expr?: IndexExpr }
+  | { op: 'dropIndex'; collection: string; path: string; kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point'; expr?: IndexExpr }
   | { op: 'ensureNgramIndex'; collection: string; path: string; fold?: boolean | 'case'; expr?: IndexExpr }
   | { op: 'ensureWordIndex'; collection: string; path: string; expr?: IndexExpr }
   | { op: 'ensureGeoIndex'; collection: string; path: string; expr?: IndexExpr }
@@ -52,7 +52,7 @@ export type Request =
   | { op: 'snapshot.scan'; snapshot: number; limit?: number; after?: string | null }
   | { op: 'snapshot.release'; snapshot: number }
   | { op: 'collections' }
-  | { op: 'ensurePointIndex'; collection: string; name: string; x: string; y: string }
+  | { op: 'ensurePointIndex'; collection: string; name: string; x: string; y: string; where?: { path: string; equals: string } }
   | { op: 'ensureIntervalIndex'; collection: string; name: string; start: string; end?: string; expr?: IntervalExpr }
   | { op: 'inBox'; collection: string; name: string; rect: Rect; limit?: number }
   | { op: 'gridCount'; collection: string; name: string; rect: Rect; cols: number; rows: number }

@@ -151,7 +151,7 @@ async function handle(req: Request, id: number): Promise<unknown> {
     case 'collections':
       return need().collections();
     case 'ensurePointIndex':
-      return need().ensurePointIndex(req.collection, req.name, { x: req.x, y: req.y });
+      return need().ensurePointIndex(req.collection, req.name, { x: req.x, y: req.y, ...(req.where ? { where: req.where } : {}) });
     case 'ensureIntervalIndex':
       return need().ensureIntervalIndex(req.collection, req.name, { start: req.start, ...(req.end === undefined ? {} : { end: req.end }), ...req.expr });
     case 'inBox':

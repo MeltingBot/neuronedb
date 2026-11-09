@@ -34,8 +34,16 @@ export interface Migration {
  */
 export const OLDEST_MIGRATABLE = 9;
 
-/** Étapes du format, dans l'ordre : aucune depuis le format 9. */
-export const MIGRATIONS: readonly Migration[] = [];
+/** Étapes du format, dans l'ordre. */
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    // Les index de points peuvent porter un filtre (`where`) : un moteur du format 9 l'ignorerait et
+    // écrirait des index faux. Rien à réécrire : le numéro seul le tient à l'écart.
+    from: 9,
+    describe: 'index de points filtrés (where) : numéro de format seul',
+    run: async (body) => body,
+  },
+];
 
 /** Étapes de `found` à `current`, ou null s'il en manque une. */
 export function migrationPath(found: number, current: number, list: readonly Migration[], oldest = OLDEST_MIGRATABLE): Migration[] | null {

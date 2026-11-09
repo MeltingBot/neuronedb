@@ -441,7 +441,7 @@ export class NeuroneDB {
    * fichiers ; faux s'il n'existait pas. Pour changer le pliage d'un index : le retirer, le redéclarer.
    * `kind: 'text'` : l'index plein texte de ce nom (`path`), pour le redéclarer sur d'autres champs.
    */
-  dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' } = {}): Promise<boolean> {
+  dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' } = {}): Promise<boolean> {
     const { kind, ...expr } = opts;
     return this.call({ op: 'dropIndex', collection, path, ...(kind ? { kind } : {}), ...(Object.keys(expr).length > 0 ? { expr } : {}) });
   }
@@ -514,8 +514,9 @@ export class NeuroneDB {
    * Index de points `name` sur deux chemins de coordonnées (canevas : `position.x`/`position.y` ; carte :
    * `geo.lng`/`geo.lat`), requis par `inBox`. Un document sans deux nombres finis n'y est pas.
    */
-  ensurePointIndex(collection: string, name: string, fields: { x: string; y: string }): Promise<void> {
-    return this.call({ op: 'ensurePointIndex', collection, name, x: fields.x, y: fields.y });
+  /** `where` : seulement les documents dont le champ `path` vaut le texte `equals` (un index par tag, par exemple). */
+  ensurePointIndex(collection: string, name: string, fields: { x: string; y: string; where?: { path: string; equals: string } }): Promise<void> {
+    return this.call({ op: 'ensurePointIndex', collection, name, x: fields.x, y: fields.y, ...(fields.where ? { where: { path: fields.where.path, equals: fields.where.equals } } : {}) });
   }
 
   /**

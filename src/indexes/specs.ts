@@ -7,7 +7,7 @@
 
 import type { Doc } from '../engine';
 import { NeuroneDBError } from '../errors';
-import { encodeValue, foldScalar, foldText, keysOf, numberAt, parsePath, valuesAt, type Fold, type Scalar } from './fields';
+import { encodeValue, foldScalar, foldText, keysOf, numberAt, parsePath, valueAt, valuesAt, type Fold, type Scalar } from './fields';
 import { compileValue, extract, extractKeyed, pointsOf, type Cast, type CompiledValue, type ValuePick } from '../planner/values';
 import { tokenize } from './fulltext/tokenize';
 import { gramsOf } from './ngrams';
@@ -38,7 +38,8 @@ export type IndexSpec =
    * la liste à ce chemin (début et fin lus dans chaque objet).
    */
   | { kind: 'interval'; name: string; start: string; end?: string; expr?: IntervalExpr }
-  | { kind: 'point'; name: string; x: string; y: string }
+  /** Points (x, y) ; `where` : seulement les documents dont ce champ vaut ce texte (format 10). */
+  | { kind: 'point'; name: string; x: string; y: string; where?: PointWhere }
   | { kind: 'text'; name: string; paths: string[] }
   /** Morceaux de mots (trigrammes) des valeurs texte d'un chemin ou d'une expression (sans `keyed`). */
   | { kind: 'ngram'; path: string; fold: Fold; expr?: IndexExpr }
@@ -227,11 +228,11 @@ export class IndexBuilder {
     } else if (s.kind === 'text') {
       for (const w of wordsOf(doc, this.texts)) this.keys.push(w + '\u0000' + doc.id);
     } else {
-      const x = numberAt(doc, this.a);
-      const y = numberAt(doc, this.b!);
-      if (x === undefined || y === undefined) return;
-      this.xs.push(x);
-      this.ys.push(y);
+      // Points : la même lecture que les requêtes (pointOf, filtre compris)
+      const p = pointOf(doc, s);
+      if (p === null) return;
+      this.xs.push(p.x);
+      this.ys.push(p.y);
       this.rows.push(row);
     }
   }
@@ -301,7 +302,15 @@ function listAt(doc: Doc, path: string): Doc[] {
 }
 
 /** Coordonnées d'un document pour un index de points (null si l'une manque ou n'est pas un nombre fini). */
+/** Filtre d'un index de points : le champ `path` d'un document vaut exactement le texte `equals`. */
+export interface PointWhere {
+  path: string;
+  equals: string;
+}
+
+/** Position d'un document dans un index de points ; null sans coordonnées, ou s'il ne passe pas le filtre. */
 export function pointOf(doc: Doc, spec: Extract<IndexSpec, { kind: 'point' }>): { x: number; y: number } | null {
+  if (spec.where !== undefined && valueAt(doc, parsePath(spec.where.path)) !== spec.where.equals) return null;
   const x = numberAt(doc, parsePath(spec.x));
   const y = numberAt(doc, parsePath(spec.y));
   return x === undefined || y === undefined ? null : { x, y };

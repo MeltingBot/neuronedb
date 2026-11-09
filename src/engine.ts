@@ -19,7 +19,7 @@ import { setBlockCompression } from './storage/writer';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, type Condition, type Scalar } from './indexes/fields';
-import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr } from './indexes/specs';
+import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr, type PointWhere } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
 import { NgramIndex, writeNgramIndex } from './storage/ngrams';
@@ -1842,12 +1842,13 @@ export class Engine {
    * pas. Pour changer le pliage d'un index : le retirer, puis le déclarer à nouveau. `kind: 'text'` :
    * l'index plein texte de ce nom (`path` est alors son nom), pour le redéclarer sur d'autres champs.
    */
-  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' } = {}): Promise<boolean> {
+  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' } = {}): Promise<boolean> {
     const c = this.existing(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     const { fallback, pick, cast, keyed } = opts;
-    if (opts.kind !== undefined && !['field', 'ngram', 'words', 'geo', 'text'].includes(opts.kind)) throw new NeuroneDBError('INVALID', "dropIndex : kind 'field', 'ngram', 'words', 'geo' ou 'text'");
-    const probe = opts.kind === 'text' ? ({ kind: 'text', name: path, paths: [] } as IndexSpec) : {
+    if (opts.kind !== undefined && !['field', 'ngram', 'words', 'geo', 'text', 'point'].includes(opts.kind)) throw new NeuroneDBError('INVALID', "dropIndex : kind 'field', 'ngram', 'words', 'geo', 'text' ou 'point'");
+    // Index texte et de points : désignés par leur nom
+    const probe = opts.kind === 'text' ? ({ kind: 'text', name: path, paths: [] } as IndexSpec) : opts.kind === 'point' ? ({ kind: 'point', name: path, x: '', y: '' } as IndexSpec) : {
       kind: opts.kind ?? 'field',
       path,
       fold: false,
@@ -1925,14 +1926,19 @@ export class Engine {
    * `geo.lng`/`geo.lat`), requis par `inBox`. Un document sans deux nombres finis n'y est pas. Les
    * coordonnées ne peuvent pas être des champs d'arête.
    */
-  async ensurePointIndex(collection: string, name: string, fields: { x: string; y: string }): Promise<void> {
+  async ensurePointIndex(collection: string, name: string, fields: { x: string; y: string; where?: PointWhere }): Promise<void> {
     checkName(name);
     parsePath(fields?.x);
     parsePath(fields.y);
+    const where = fields.where;
+    if (where !== undefined) {
+      if (typeof where !== 'object' || where === null || typeof where.equals !== 'string') throw new NeuroneDBError('INVALID', "Filtre d'un index de points : { path, equals } (texte) attendu");
+      parsePath(where.path);
+    }
     const c = this.existing(collection);
     const e = c.edges;
     if (e !== null && [e.from, e.to, e.at].some((f) => f === fields.x || f === fields.y)) throw new NeuroneDBError('INVALID', "Coordonnées d'un index de points : pas un champ d'arête");
-    await this.declareIndex(collection, { kind: 'point', name, x: fields.x, y: fields.y });
+    await this.declareIndex(collection, { kind: 'point', name, x: fields.x, y: fields.y, ...(where !== undefined ? { where: { path: where.path, equals: where.equals } } : {}) });
   }
 
   /**

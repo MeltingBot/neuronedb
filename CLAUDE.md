@@ -79,7 +79,7 @@ await db.ensureGeoIndex('fiches', 'geo', { fallback: ['zone.centre'] }); // poin
 await db.find('fiches', { where: { pays: 'FR' }, limit, after });   // ou { pays: { in: ['FR', 'BE'] } }, { date: { gte, lt } } ; rend { docs, next }
 await db.findIds('fiches', { where: { pays: 'FR' }, limit, after }); // ids seuls, sans relire les documents (égalité ou in) ; { ids, next }
 await db.count('fiches', { where: { pays: { in: ['FR', 'BE'] } } }); // nombre, sans relire les documents (égalité ou in)
-await db.ensurePointIndex('elements', 'canevas', { x: 'position.x', y: 'position.y' });
+await db.ensurePointIndex('elements', 'canevas', { x: 'position.x', y: 'position.y' }); // + where: { path: 'kind', equals: 'Relais' } : filtré (format 10)
 await db.inBox('elements', 'canevas', { minX, minY, maxX, maxY }, { limit }); // { docs, truncated }
 await db.ensureIntervalIndex('elements', 'chrono', { start: 'debut', end: 'fin' }); // + fallback, cast: ['instant'], each: 'evenements'
 await db.inWindow('elements', 'chrono', [t0, t1], { limit, after });       // chevauchement ; { docs, next }

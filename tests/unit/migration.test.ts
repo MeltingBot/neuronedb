@@ -112,6 +112,18 @@ describe('Format et migrations', () => {
     });
   }
 
+  for (const variant of ['clair', 'cle'] as const) {
+    it(`${variant} : la base figée au format 9, migrée au format 10 par les vraies étapes (rien réécrit), identique`, async () => {
+      const key = variant === 'cle' ? FIXTURE_KEY : null;
+      const dir = await fixture(9, variant);
+      await expect(Engine.open(dir, { ...FIXTURE_OPTS, key })).rejects.toMatchObject({ code: 'FORMAT', info: { found: 9, current: FORMAT_VERSION, upgradable: true } });
+      const db = await Engine.open(dir, { ...FIXTURE_OPTS, key, upgrade: true });
+      expect(await queryAll(db)).toEqual(await expected(9));
+      db.close();
+      expect((await Manifest.open<Body>(dir, key, FORMAT_VERSION))!.formatVersion).toBe(FORMAT_VERSION);
+    });
+  }
+
   it('une base d’un format d’avant le 9 (non diffusé) : refusée, sans migration possible', async () => {
     for (const old of [3, 8]) {
       const dir = new MemoryDir();
