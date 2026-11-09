@@ -828,10 +828,28 @@ moteur.
     session sur la copie, est resté bloqué après l'ouverture du formulaire (cause non établie).
     Constats sur ce fichier : 33 champs cherchables retenus (dont `historique`, textes longs) ;
     libellé par défaut `reference` (premier champ texte, point déjà ouvert) au lieu de
-    `titre_editorial_de_la_notice` ; `reference` est unique mais n'est pas pris pour id (seul `id`
-    l'est) : un réimport double les éléments sans le choisir à la main ; la Timeline date par
+    `titre_editorial_de_la_notice` ; `reference` est unique mais n'était pas pris pour id (seul `id`
+    l'était) : un réimport doublait les éléments (corrigé, entrée suivante) ; la Timeline date par
     `date_de_la_derniere_mise_a_jour` (mise à jour de la notice, pas l'édifice). Le GeoJSON est
     lu d'un seul texte (`JSON.parse`), comme un gros JSON : tenu à 213 Mo, non mesuré au-delà.
+  - [x] **Réimport d'une nouvelle version** (demande de l'utilisateur, 2026-11-09 ; copie `721c504`).
+    À défaut d'un champ `id`, un champ nommé `reference`, `ref`, `référence`, `identifiant` ou
+    `identifier`, renseigné et différent sur chaque enregistrement (vérifié sur tous, pas sur
+    l'échantillon), est proposé comme id (`guessIdField`). C'est le nom qui décide : une `commune`
+    unique par hasard ne l'est jamais. Une référence prise pour id reste une propriété, cherchée
+    dans la masse, sur le canevas comme dans la masse ; un autre champ choisi pour id à la main
+    reste l'id seul, comme avant. Import en masse : case « Remplacer les éléments déjà présents
+    (même id) », décochée par défaut. Elle n'apparaît que si le DataLake a déjà des éléments et
+    qu'une table a un id. Un élément retrouvé est alors réécrit à partir de l'enregistrement, à sa
+    place sur le canevas : texte, carte et recherche suivent. Sans la case, la règle reste « jamais
+    réécrit ». Tests : 4 unitaires (`jsonMappingTables.test.ts`), 3 (`massImport.test.ts`, dont une
+    base réelle : contenu, carte et recherche mis à jour, place gardée, rien doublé), e2e
+    `import-geojson-mass` (second import du même fichier modifié, case cochée).
+    **Limites** : l'id d'un élément contient le nom de la table, tiré du nom du fichier. Une
+    nouvelle version renommée (avec une date, par exemple) ne retrouve rien et double tout. Un
+    monument retiré de la liste reste dans le DataLake. Les valeurs de facettes d'une ancienne
+    notice restent proposées (`saveFacets` fusionne). Les liens n'ont pas d'id stable : une table
+    de liens réimportée les double, avec ou sans la case.
   - [x] Retours de l'utilisateur sur ANFR (2026-11-09 ; copie, `a81106c` et `b457e6f`) : textes
     raccourcis et doublons du compteur retirés (panneau latéral renommé DataLake) ; éditeur de requête
     alimenté par les propriétés du DataLake, condition sans champ ignorée, résultats en une barre ;
