@@ -697,7 +697,8 @@ moteur.
     tous sur la carte, aucun lien ; carte dessinée en 1,7 s (densité) ; recherche d'un numéro de support
     en 0,6 s ; stockage du navigateur 1 059 Mo (contre 523 Mo avec le libellé seul). Avant la correction
     des références : 150 s et 1 326 Mo. Dans un profil éphémère (Playwright par défaut), le quota est
-    atteint, et l'erreur remonte brute (`QuotaExceededError`) au lieu de `QUOTA` : origine non trouvée.
+    atteint, et l'erreur remontait brute (`QuotaExceededError`, en `INTERNAL`) : la création d'un fichier OPFS
+    ne la traduisait pas. Corrigé dans le moteur (`QUOTA`, test sous Node avec un faux dossier OPFS).
   - [x] Ouverture d'un gros CSV (copie `61df2e3`, diagnostic mesuré sous Node) : le fichier entier était
     analysé 3 fois depuis l'accueil (2 depuis un dossier), environ 4 à 5 s chacune, sans rendre la main.
     `isNativeCSV` et le séparateur lisent l'entête seule (3,9 s → 0,4 ms) ; une seule table : plus de
