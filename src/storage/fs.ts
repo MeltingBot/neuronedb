@@ -216,13 +216,14 @@ export class OpfsDir implements Dir {
       fh = await this.dir.getFileHandle(name, { create });
     } catch (err) {
       if ((err as Error).name === 'NotFoundError') throw new FileNotFoundError(name);
-      throw err;
+      // Créer un fichier quand le stockage est plein : QUOTA comme une écriture
+      throw quota(err, name);
     }
     try {
       return new OpfsFile(name, await fh.createSyncAccessHandle());
     } catch (err) {
       if ((err as Error).name === 'NoModificationAllowedError') throw new FileBusyError(name);
-      throw err;
+      throw quota(err, name);
     }
   }
 

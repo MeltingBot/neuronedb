@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
 import { DEFAULT_EDGE_FIELDS, Engine, type Doc, type EngineOptions, type WriteOp } from '../../src/engine';
 import { NeuroneDBError } from '../../src/errors';
-import { MemoryDir } from '../../src/storage/fs';
+import { MemoryDir, OpfsDir } from '../../src/storage/fs';
 import { Manifest } from '../../src/storage/manifest';
 import { indexFileNames, type SegmentMeta } from '../../src/storage/segment';
 
@@ -126,4 +126,14 @@ describe('Stockage plein (QUOTA)', () => {
       expect(committedAfter).toBeGreaterThanOrEqual(0);
     }, 120_000);
   }
+  it('OPFS : créer ou ouvrir un fichier quand le stockage est plein donne QUOTA, pas INTERNAL', async () => {
+    const full = () => Object.assign(new Error('The operation failed because it would cause the application to exceed its storage quota.'), { name: 'QuotaExceededError' });
+    const refusing = { getFileHandle: async () => { throw full(); } } as unknown as FileSystemDirectoryHandle;
+    await expect(new OpfsDir(refusing).open('seg-1', true)).rejects.toMatchObject({ code: 'QUOTA' });
+    const noHandle = { getFileHandle: async () => ({ createSyncAccessHandle: async () => { throw full(); } }) } as unknown as FileSystemDirectoryHandle;
+    await expect(new OpfsDir(noHandle).open('seg-1', true)).rejects.toMatchObject({ code: 'QUOTA' });
+    // Les autres erreurs restent ce qu'elles sont
+    const missing = { getFileHandle: async () => { throw Object.assign(new Error('absent'), { name: 'NotFoundError' }); } } as unknown as FileSystemDirectoryHandle;
+    await expect(new OpfsDir(missing).open('seg-1', false)).rejects.toMatchObject({ name: 'FileNotFoundError' });
+  });
 });
