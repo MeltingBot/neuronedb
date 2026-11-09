@@ -167,7 +167,8 @@ describe('Compaction', () => {
       docs.map((d) => d.id),
     );
     await db.compact('s');
-    expect(db.stats().collections['s']).toMatchObject({ segments: 1, docs: 0 });
+    // Plus rien de vivant : aucun segment
+    expect(db.stats().collections['s']).toMatchObject({ segments: 0, docs: 0, masks: 0 });
     db.close();
     db = await Engine.open(dir, opts);
     expect(await db.get('s', 'd4')).toBeNull();

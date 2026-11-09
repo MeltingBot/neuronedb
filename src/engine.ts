@@ -987,10 +987,13 @@ export class Engine {
     return this.journalRows - live >= Math.max(RECLAIM_ROWS, live);
   }
 
-  /** Un segment dont au moins la moitié des lignes (et `RECLAIM_ROWS`) sont masquées : à réécrire. */
+  /**
+   * Un segment dont au moins la moitié des lignes (et `RECLAIM_ROWS`) sont masquées, ou toutes : à
+   * réécrire. Un segment de masques seuls (sans document) n'en fait pas partie.
+   */
   private reclaimable(c: Collection, seg: Segment): boolean {
     const dead = c.masks.get(seg.meta.id)?.size ?? 0;
-    return dead >= RECLAIM_ROWS && dead * 2 >= seg.meta.docs;
+    return seg.meta.docs > 0 && dead * 2 >= seg.meta.docs && (dead >= RECLAIM_ROWS || dead >= seg.meta.docs);
   }
 
   private hasReclaimable(c: Collection): boolean {
@@ -1127,19 +1130,32 @@ export class Engine {
       .filter((m) => !ids.has(m.seg) && alive.has(m.seg) && !seen.has(m.seg + '\u0000' + m.id) && seen.add(m.seg + '\u0000' + m.id));
     const sources = members.map((seg) => ({ seg, masks: c.masks.get(seg.meta.id) }));
     const meta = await mergeSegments(this.dir, this.manifest.ring, this.body.blockBytes, sources, { edges: c.edges !== null, indexes: c.meta.indexes, carryMasks: carry, ...(onProgress ? { onProgress } : {}) });
+    // Rien de vivant ni aucun masque à porter : pas de segment, ses fichiers à peine écrits supprimés
+    const empty = meta.docs === 0 && carry.length === 0;
+    if (empty) for (const f of Engine.segmentFiles(meta)) this.unpublished.add(f);
     const newest = members.reduce((a, x) => Math.max(a, c.segments.indexOf(x)), -1);
     const order: (Segment | null)[] = [];
     c.segments.forEach((x, i) => {
-      if (i === newest) order.push(null); // place du segment fusionné
-      else if (!ids.has(x.meta.id)) order.push(x);
+      if (i === newest) {
+        if (!empty) order.push(null); // place du segment fusionné
+      } else if (!ids.has(x.meta.id)) order.push(x);
     });
     const metas = order.map((x) => (x === null ? meta : x.meta));
     const cm: CollectionMeta = { ...c.meta, segments: metas };
-    await this.publish({ ...this.body, collections: { ...this.body.collections, [name]: cm } });
-    const merged = await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
-    merged.masks = carry.slice();
+    try {
+      await this.publish({ ...this.body, collections: { ...this.body.collections, [name]: cm } });
+    } finally {
+      if (empty) {
+        for (const f of Engine.segmentFiles(meta)) {
+          this.unpublished.delete(f);
+          await this.dir.remove(f).catch(() => {});
+        }
+      }
+    }
+    const merged = empty ? null : await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
+    if (merged !== null) merged.masks = carry.slice();
     c.meta = cm;
-    c.segments = order.map((x) => x ?? merged);
+    c.segments = order.map((x) => x ?? merged!);
     for (const id of ids) c.masks.delete(id);
     for (const seg of members) await this.retire(seg);
   }

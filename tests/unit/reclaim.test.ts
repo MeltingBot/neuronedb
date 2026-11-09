@@ -93,6 +93,32 @@ describe('place des suppressions', () => {
     db.close();
   });
 
+  it('tous supprimés, même peu nombreux : la collection reste, sans aucun segment ni fichier', async () => {
+    const dir = new MemoryDir();
+    let db = await open(dir);
+    const empty = (await dir.list()).length;
+    // Peu de documents (sous le seuil de réécriture), vidés en deux segments
+    await db.putMany('c', docs(100));
+    await db.flush();
+    await db.putMany('c', docs(50, 100));
+    await db.flush();
+    expect((await dir.list()).length).toBeGreaterThan(empty + 20);
+    await db.deleteMany('c', docs(150).map((d) => d.id));
+    await db.flush();
+    expect(db.stats().collections['c']).toMatchObject({ segments: 0, docs: 0, masks: 0 });
+    expect((await dir.list()).length).toBe(empty);
+    db.close();
+    // Rouverte : vide, rien à nettoyer, réutilisable
+    db = await open(dir);
+    expect((await dir.list()).length).toBe(empty);
+    expect((await db.scan('c', { limit: 10 })).docs).toEqual([]);
+    expect((await db.find('c', { where: { label: 'Nœud 3' } })).docs).toEqual([]);
+    await db.putMany('c', docs(3));
+    await db.flush();
+    expect((await db.find('c', { where: { label: 'Nœud 2' } })).docs.map((d) => d.id)).toEqual([id(2)]);
+    db.close();
+  });
+
   it('écritures et suppressions au hasard, graphe compris : les lectures suivent le modèle', async () => {
     const rng = createRng('reclaim', 'graphe');
     const dir = new MemoryDir();
