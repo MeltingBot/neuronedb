@@ -783,8 +783,10 @@ moteur.
     ainsi) ; valeurs répétées d'une colonne partagées ; valeurs gardées détachées du texte du fichier
     (qu'une seule d'entre elles retenait en entier, 366 Mo) ; la page lâche le texte une fois lu. Node :
     2 137 → 598 Mo retenus ; Chromium : pic 857 Mo (environ 1,7 Go avant), 371 Mo formulaire affiché,
-    52 Mo après l'import. Reste (non fait) : lire le fichier en octets sans construire le texte entier
-    (pic encore abaissé d'environ 366 Mo sur ce fichier, non mesuré), et la même chose pour un gros JSON.
+    52 Mo après l'import. Puis (copie `57c326b`) : un gros CSV lu en octets, ligne à ligne, jamais en un
+    seul texte ; la boîte d'import décide sur l'entête (64 Kio) et passe le fichier au formulaire. Pic de
+    l'onglet : **457 Mo** (857 Mo à l'étape précédente, environ 1,7 Go au départ) ; formulaire prêt en
+    8 s (6 s avant). Reste (non fait) : un gros JSON (lu par `JSON.parse` d'un seul texte).
   - [ ] Zone tracée sur la carte du DataLake ; ZNQuery sur le DataLake (demande de l'utilisateur,
     2026-11-09 ; deux agents en cours).
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
