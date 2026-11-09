@@ -714,8 +714,27 @@ moteur.
     il faut un nom qui dit le lien (parent, ref, responsable…).
   - [ ] Libellé proposé par défaut : le premier champ texte (ici l'opérateur, 12 valeurs pour 2000
     lignes) ; le formulaire avertit maintenant. Choisir un champ qui distingue les lignes : non fait.
-  - [ ] **Onglet « DataLake »** (proposition de l'utilisateur, 2026-11-09) : la masse dans un onglet du
-    canevas à elle, hors du graphe de travail. À préciser avec lui (voir plus bas).
+  - [x] **Onglet « DataLake »** (proposition de l'utilisateur, 2026-11-09 ; copie `77d63aa`, `3080e94`,
+    `13ea404`, `4d47021`, `2e3acea`). Choix de l'utilisateur : onglet créé tout seul, la masse et les
+    éléments portés au graphe en évidence, vues Canevas, Carte, Timeline et Matrice.
+    - Mode local à la session (`tabStore.dataLake`), jamais un onglet du Y.Doc (la masse n'est pas
+      partagée) ; icône de base de données ; tout onglet ou « Tout » le referme ; ouvert après un import
+      en masse. Hors DataLake, plus de masse sur le canevas ni sur la carte.
+    - Canevas : la masse, les éléments portés au graphe en accent à leur place dans la masse ; un point
+      cliqué s'ouvre dans le panneau ; rien ne se crée par double-clic. Carte : la masse et les éléments
+      portés. Les sites restent en grille sur le canevas (question posée une fois, sans réponse).
+    - Timeline : date des éléments au premier champ date qui varie (`t`), date des liens copiée dans `t`,
+      index de points sur (t, t) : histogramme par grille d'une ligne (500 000 liens : 14 à 36 ms, +9,7 Mo
+      d'index), éléments d'une période par boîte ; barres et plage glissée pour resserrer, liste d'au plus
+      2000, éléments portés marqués. Une masse importée avant n'a pas de dates : réimporter.
+    - Matrice (agent) : `scan` ou recherche, pages de 200, 2000 lignes gardées au plus, colonnes stables,
+      lignes portées marquées, ajout au graphe (500 au plus, en grille au centre de la vue, sans liens),
+      annulable. Ni tri ni filtre par colonne (il faudrait un index par colonne).
+    - Facettes : champs à peu de valeurs (64 au plus, texte) gardés dans `importedMeta/facets` ; un mot qui
+      en est une valeur filtre les résultats des autres mots (« rennes orange »), panneau et Matrice ; un
+      mot de chiffres reste un mot du texte. Si tous les mots sont des facettes : recherche en texte.
+    - Correction en route : une demande d'ouverture dans le panneau attend qu'il la prenne (le clic sur la
+      carte ou la Timeline n'ouvrait rien quand le panneau n'était pas sur cet onglet).
   - [ ] **Taille : base de 523 Mo pour un CSV de 194 Mo** (2,7 fois). Mesuré sur 200 000 lignes de
     fadette simulées : 3,1 fois le CSV ; le JSON des documents fait 2,5 fois le CSV (noms de colonnes
     répétés à chaque ligne, id, libellé, position), les index ajoutent environ 23 %. Les corps compressés
