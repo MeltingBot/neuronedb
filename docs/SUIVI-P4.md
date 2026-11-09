@@ -787,15 +787,21 @@ moteur.
     seul texte ; la boîte d'import décide sur l'entête (64 Kio) et passe le fichier au formulaire. Pic de
     l'onglet : **457 Mo** (857 Mo à l'étape précédente, environ 1,7 Go au départ) ; formulaire prêt en
     8 s (6 s avant). Reste (non fait) : un gros JSON (lu par `JSON.parse` d'un seul texte).
-  - [ ] Zone tracée sur la carte du DataLake ; ZNQuery sur le DataLake (demande de l'utilisateur,
-    2026-11-09 ; deux agents en cours, interrompus par le départ de l'utilisateur avec le PC).
-    **Reprise** : voir `git log` et `git status` de la copie. Zone : `src/services/dataLakeZone.ts`
-    (+ test), `src/services/importedZone.ts`, `src/components/map/useMapSelectionZone.ts`,
-    `src/components/panels/ImportedZoneSection.tsx`, retouches de `MapView.tsx`, `useMapMass.ts`,
-    `ImportedDataPanel.tsx`, `ContextMenu.tsx`. ZNQuery : `src/services/query/ndb/imported.ts`,
-    `importedRun.ts`, retouches de `ndb/rows.ts`, du panneau Requête et de `queryStore.ts`. Locales
-    `pages.json` et `panels.json` touchées par les deux. Relancer typage, tests unitaires, puis les e2e
-    (port dédié, jamais 5180), avant de commiter ce qui n'est pas commité.
+  - [x] Zone tracée sur la carte du DataLake (demande de l'utilisateur, 2026-11-09 ; copie, `e17a0a9`
+    et `c403fc6`) : compte exact des éléments de la masse dans le polygone (tuiles disjointes, seules
+    celles que traverse le bord sont lues), liste paginée dans le panneau « Données importées »,
+    filtrable par la recherche, ajout des cochés au graphe en une étape d'annulation ; une zone du
+    graphe (élément à géo polygone) ouvre la même liste depuis son menu contextuel. Ajout au graphe
+    en une seule écriture (`pasteElements`) : un par un, 168 éléments sur 400 étaient écrits au bout
+    de 5 s ; vaut aussi pour la Matrice (les plugins voient `element:created` avec `via: 'paste'`).
+    Tests unitaires et `e2e/datalake-zone.spec.ts` verts, ainsi que les e2e Matrice, Timeline et
+    données importées. Constat hors périmètre : ni l'annulation d'une création ni `deleteElements`
+    ne vident la sélection de ZN (sélection fantôme après un ajout ou un collage annulé).
+  - [ ] ZNQuery sur le DataLake (demande de l'utilisateur, 2026-11-09). Fait : traduction de l'AST
+    vers le moteur, index à la demande, parcours borné (copie, `89404fa`, test différentiel contre
+    l'évaluateur de ZN). En cours : branchement dans le panneau Requête (la requête porte sur la
+    masse quand l'onglet DataLake est ouvert ; exécution automatique seulement si les index présents
+    la servent, création d'index et parcours sur un clic) et `e2e/datalake-query.spec.ts`.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
