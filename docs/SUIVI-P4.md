@@ -832,6 +832,17 @@ moteur.
     l'est) : un réimport double les éléments sans le choisir à la main ; la Timeline date par
     `date_de_la_derniere_mise_a_jour` (mise à jour de la notice, pas l'édifice). Le GeoJSON est
     lu d'un seul texte (`JSON.parse`), comme un gros JSON : tenu à 213 Mo, non mesuré au-delà.
+  - [x] Retours de l'utilisateur sur ANFR (2026-11-09 ; copie, `a81106c` et `b457e6f`) : textes
+    raccourcis et doublons du compteur retirés (panneau latéral renommé DataLake) ; éditeur de requête
+    alimenté par les propriétés du DataLake, condition sans champ ignorée, résultats en une barre ;
+    clic sur des points empilés (antennes d'un support) : liste « À proximité » de tout ce qui est
+    sous le clic, lignes distinguées par les propriétés qui changent, sans zone dessinée ; disposition
+    géographique du canevas cadrée sur la fenêtre la plus dense quand l'étendue (outre-mer) ne tient pas
+    au zoom minimal ; avancement de l'écriture d'un lot et de la finalisation de l'import en masse
+    (moteur : `commit({ onProgress })` et `add(batch, { onProgress })`, relayés par le Worker ;
+    modifications du moteur non commitées, en attente de l'accord de l'utilisateur). Preuves : 10 e2e
+    DataLake et import en masse verts (dont sites outre-mer et clic sur un site seul), 376 tests
+    unitaires de ZN, 226 du moteur. Non fait : WITHIN refusé sur le DataLake ; `query:executed` non émis.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
