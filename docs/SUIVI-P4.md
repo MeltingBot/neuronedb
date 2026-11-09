@@ -722,8 +722,20 @@ moteur.
     (deflate) par blocs de 64 Kio passent de 76 à 11,7 Mo. Piste moteur : compresser chaque bloc avant de
     le chiffrer (format 9, décision de conception). À faire d'abord, si accord : un banc sur la couche
     des blocs (chiffré seul contre compressé puis chiffré, lectures au hasard à froid ; référence
-    `getMany` de 2000 documents au hasard : 11 ms). Coût de la décompression : non mesuré. Autre voie :
-    encoder les noms de propriétés (dictionnaire, colonnes).
+    `getMany` de 2000 documents au hasard : 11 ms). Autre voie : encoder les noms de propriétés
+    (dictionnaire, colonnes).
+    **Banc fait** (`bench/compress.ts`, résultats `bench/results/2026-11-09-compress-*.json`, 500 000
+    documents, Node 24 et Chromium 156, machine partagée : absolus Node bruités) : deflate-raw
+    (CompressionStream) par bloc de 64 Kio avant AES-GCM. Base / CSV : référentiel ANFR à ids UUID (forme
+    réelle de massImport) 3,37 → 0,92 ; à ids séquentiels 2,95 → 0,32 ; fadettes en éléments 4,75 → 1,33 ;
+    fadettes en arêtes 1,37 → 0,37. Lecture d'un bloc à froid (sans E/S) : Chromium 30 µs (AES) → 115 µs
+    (AES + décompression), Node 149 → 632 µs ; `getMany` de 2000 au hasard à froid : +250 ms environ dans
+    Chromium sur 150 à 330 ms. Le « 11 ms » est un chiffre à cache chaud : ces lectures touchent 1800 à 2000
+    blocs, plus que le cache de 64 Mio n'en tient (1024). Écriture : la compression double à peu près le
+    temps d'un chargement en masse. Brotli écarté (absent de Chromium, très lent). Conséquences : table
+    des positions de blocs (blocs de taille variable), AAD liant longueur et drapeau compressé, cache compté
+    en octets décompressés, décompression asynchrone dans la lecture ; les ids UUID pèsent le plus sur la
+    taille compressée (corps 50 contre 22 Mo). Décision (format 9) : à prendre par l'utilisateur.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
