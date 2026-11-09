@@ -861,6 +861,14 @@ moteur.
     modifications du moteur non commitées, en attente de l'accord de l'utilisateur). Preuves : 10 e2e
     DataLake et import en masse verts (dont sites outre-mer et clic sur un site seul), 376 tests
     unitaires de ZN, 226 du moteur. Non fait : WITHIN refusé sur le DataLake ; `query:executed` non émis.
+  - [x] Suite des retours sur le DataLake (2026-11-09 ; copie, `59b64b6` à `a8719a4`, moteur `7949bab`) :
+    WITHIN sur le DataLake (liens importés, plafond de 200 000 atteints) ; `query:executed` pour les
+    requêtes sur le DataLake (`target`, `complete`) ; index des requêtes créés seuls, les 5 derniers
+    utilisés gardés ; « Tout cocher » jusqu'à 500 ; Maj + glisser sur le canevas (sélection) ; libellés
+    du canevas sans chevauchement, un par lieu ; curseur main ; élément ouvert entouré (canevas, carte) ;
+    résultats de recherche en accordéon et cochables ; valeurs cliquables (éléments de même valeur) ;
+    Ajuster et Réinitialiser cadrent le DataLake, zoom jusqu'au monde entier ; ZN 2.92.3 fusionné
+    (séparateur CSV au choix, gros fichiers relus par octets). e2e DataLake, import et CSV verts.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
