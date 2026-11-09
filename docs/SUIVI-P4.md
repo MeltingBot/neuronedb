@@ -809,6 +809,29 @@ moteur.
     unitaires des requêtes et des stores verts. Non fait : autocomplétion des champs de la masse dans
     l'éditeur ; la carte ne surligne pas les résultats de la masse ; `query:executed` n'est pas émis
     pour une requête sur la masse.
+  - [x] **GeoJSON importé en masse** (demande de l'utilisateur, 2026-11-09 ; copie `f93e375`). Au-delà
+    de 20 000 objets (comptés dans le texte, sans l'analyser), un GeoJSON ouvre le formulaire de
+    correspondance au lieu de ses options : une ligne par objet, ses propriétés, plus `latitude` et
+    `longitude` lues de la géométrie (Point ; premier point d'un MultiPoint ; centre d'un polygone, dont
+    le contour reste proposé pour le canevas mais pas en masse) ; Lambert 93 converti ; objets sans
+    géométrie, LineString et autres gardés sans place (l'import GeoJSON du canevas les écarte) ; noms de
+    colonnes changés si une propriété les porte déjà. Un petit GeoJSON garde ses options. Tests :
+    15 unitaires (`geoJSONRecords.test.ts`), `e2e/import-geojson-mass.spec.ts` (25 000 objets depuis
+    l'accueil ; petit GeoJSON), e2e de l'import en masse verts, vitest de la copie vert sauf
+    `anbParser.test.ts` (pièce privée `doc_perso/` absente de la copie).
+    **Essai réel** (Chromium, profil éphémère, « Immeubles protégés au titre des Monuments
+    historiques », data.gouv.fr, GeoJSON du 27/08/2025 : 213 Mo, 46 714 objets, 44 310 points,
+    2 404 sans géométrie, 76 champs) : formulaire en 1,8 à 2,2 s, import en masse en 18 à 19 s,
+    46 714 éléments dont 44 310 sur la carte, pic du tas 400 Mo (291 Mo formulaire affiché, 208 Mo
+    après l'import, sans GC forcé), stockage du navigateur 105 Mo, recherche dans la base 3 à 18 ms,
+    carte en 0,8 s. Deux passages identiques ; un premier passage, lancé pendant les e2e d'une autre
+    session sur la copie, est resté bloqué après l'ouverture du formulaire (cause non établie).
+    Constats sur ce fichier : 33 champs cherchables retenus (dont `historique`, textes longs) ;
+    libellé par défaut `reference` (premier champ texte, point déjà ouvert) au lieu de
+    `titre_editorial_de_la_notice` ; `reference` est unique mais n'est pas pris pour id (seul `id`
+    l'est) : un réimport double les éléments sans le choisir à la main ; la Timeline date par
+    `date_de_la_derniere_mise_a_jour` (mise à jour de la notice, pas l'édifice). Le GeoJSON est
+    lu d'un seul texte (`JSON.parse`), comme un gros JSON : tenu à 213 Mo, non mesuré au-delà.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
