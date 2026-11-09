@@ -797,11 +797,17 @@ moteur.
     Tests unitaires et `e2e/datalake-zone.spec.ts` verts, ainsi que les e2e Matrice, Timeline et
     données importées. Constat hors périmètre : ni l'annulation d'une création ni `deleteElements`
     ne vident la sélection de ZN (sélection fantôme après un ajout ou un collage annulé).
-  - [ ] ZNQuery sur le DataLake (demande de l'utilisateur, 2026-11-09). Fait : traduction de l'AST
-    vers le moteur, index à la demande, parcours borné (copie, `89404fa`, test différentiel contre
-    l'évaluateur de ZN). En cours : branchement dans le panneau Requête (la requête porte sur la
-    masse quand l'onglet DataLake est ouvert ; exécution automatique seulement si les index présents
-    la servent, création d'index et parcours sur un clic) et `e2e/datalake-query.spec.ts`.
+  - [x] ZNQuery sur le DataLake (demande de l'utilisateur, 2026-11-09 ; copie, `89404fa` et `3ed45a2`).
+    Traduction de l'AST vers le moteur, index à la demande, parcours borné (test différentiel contre
+    l'évaluateur de ZN). Panneau Requête : dans le DataLake, la requête porte par défaut sur la masse,
+    avec une bascule « Graphe / Données importées » visible seulement là (choix de l'utilisateur) ;
+    la frappe planifie seulement, la requête part seule quand les index présents la servent, la
+    création d'un index et le parcours (par étapes de 50 000 éléments) attendent un clic ; conditions
+    sans objet sur la masse refusées. Résultats listés page par page avec la liste cochable de la zone
+    (`ImportedRowList`), ajout au graphe en une étape d'annulation. `e2e/datalake-query.spec.ts` vert,
+    ainsi que les e2e zone, Matrice, Timeline, données importées et filtres-requêtes ; 364 tests
+    unitaires des requêtes et des stores verts. Non fait : autocomplétion des champs de la masse dans
+    l'éditeur ; la carte ne surligne pas les résultats de la masse.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
