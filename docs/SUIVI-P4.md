@@ -807,7 +807,8 @@ moteur.
     (`ImportedRowList`), ajout au graphe en une étape d'annulation. `e2e/datalake-query.spec.ts` vert,
     ainsi que les e2e zone, Matrice, Timeline, données importées et filtres-requêtes ; 364 tests
     unitaires des requêtes et des stores verts. Non fait : autocomplétion des champs de la masse dans
-    l'éditeur ; la carte ne surligne pas les résultats de la masse.
+    l'éditeur ; la carte ne surligne pas les résultats de la masse ; `query:executed` n'est pas émis
+    pour une requête sur la masse.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
