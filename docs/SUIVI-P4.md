@@ -419,6 +419,16 @@ les vues pilotées par requête servent les trois.
   (après 120 ms d'arrêt, zone servie élargie, réponse dépassée jetée). Index à ajouter : `isGroup`,
   `visual.customWidth/Height`. Primitives qui manqueraient : degrés d'un ensemble d'ids, emprise d'un
   index de points.
+  - [x] (0) Ordre canonique dans le store (voir Chronologie ci-dessous).
+  - [x] (1) Fonctions pures `canvasMembership.ts` (fantômes, éléments affichés, liens dans la vue), le
+    canevas s'en sert, inchangé.
+  - [x] (2) `canvasGather.ts` : `gatherMemory` et `gatherEngine` rendent les mêmes ids (test différentiel
+    sur 150 zones de 6 dossiers au hasard : groupes imbriqués, enfants, grands éléments, onglets avec
+    exclusions, masqués ; cas difficiles comptés ; le test échoue si on retire la recherche des grands
+    éléments). « Dans la zone » est défini sur les données stockées : boîte grandie trois fois (degré),
+    enfants par leurs groupes, groupes au-dessus, autre extrémité des liens. Index ajoutés : `isGroup`,
+    `visual.customWidth/Height`. Temps de collecte : non mesuré.
+  - [ ] (3) Branchement derrière `zn:view:engine`.
 - [ ] **Chronologie par la période** : squelette compact de tous les items (rangs, total, bornes,
   densité, histogramme en heure locale) et lignes complètes pour les seuls items visibles, par
   `inWindow` (événements, `dateRange` des liens) avec une fenêtre élargie (précision des dates) et une
