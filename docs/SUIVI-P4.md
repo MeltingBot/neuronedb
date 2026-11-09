@@ -761,6 +761,22 @@ moteur.
     des positions de blocs (blocs de taille variable), AAD liant longueur et drapeau compressé, cache compté
     en octets décompressés, décompression asynchrone dans la lecture ; les ids UUID pèsent le plus sur la
     taille compressée (corps 50 contre 22 Mo). Décision (format 9) : à prendre par l'utilisateur.
+  - [x] **Format 9 : blocs compressés** (accord de l'utilisateur, 2026-11-09 ; moteur `e54b952`, copie
+    `acec783` ; DESIGN décision 18). Format scellé 3 : bloc compressé (deflate, `CompressionStream`), brut
+    sous 1 Kio ou sans gain, table des blocs scellée en fin de fichier et marque ; cache qui lit la table
+    et décompresse ; `open({ compress: false })`. **Anciens formats oubliés** (choix de l'utilisateur :
+    rien de diffusé) : plus de lecture du format scellé 2, aucune migration vers le 9, bases figées 3 à 8
+    retirées ; une base au format 8 est refusée (`FORMAT`, non migrable) : effacer les données du site
+    en développement. Mesures (Node, chiffré, 200 000 lignes ANFR par l'import de ZN) : base 204,8 →
+    35,5 Mo, écriture 9,6 → 13,9 s ; un test Node de 2^19 documents 43 → 121 s (`CompressionStream` lent
+    sous Node). Tests : moteur 225, navigateur (Chromium, Firefox, coupures), banc de crash 24 coupures
+    sur 24, copie 1669 unitaires et 25 e2e. `bench/compress.ts` lit encore le format scellé 2 : à
+    reprendre s'il est relancé.
+    **Essai réel dans Chromium** (fichier ANFR entier, profil persistant) : stockage du navigateur
+    102 Mo après l'import (1 059 Mo au format 8), import en masse 97 à 111 s (80 s au format 8),
+    formulaire 4,5 s, carte 1,4 s, première recherche 1,4 s.
+  - [x] DataLake vide (copie `e7a5989`, demande de l'utilisateur) : ni onglet ni panneau, un DataLake
+    ouvert se referme ; « pas encore lu » distingué de « aucune masse » pour ne rien refermer à tort.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
