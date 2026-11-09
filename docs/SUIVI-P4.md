@@ -788,7 +788,14 @@ moteur.
     l'onglet : **457 Mo** (857 Mo à l'étape précédente, environ 1,7 Go au départ) ; formulaire prêt en
     8 s (6 s avant). Reste (non fait) : un gros JSON (lu par `JSON.parse` d'un seul texte).
   - [ ] Zone tracée sur la carte du DataLake ; ZNQuery sur le DataLake (demande de l'utilisateur,
-    2026-11-09 ; deux agents en cours).
+    2026-11-09 ; deux agents en cours, interrompus par le départ de l'utilisateur avec le PC).
+    **Reprise** : voir `git log` et `git status` de la copie. Zone : `src/services/dataLakeZone.ts`
+    (+ test), `src/services/importedZone.ts`, `src/components/map/useMapSelectionZone.ts`,
+    `src/components/panels/ImportedZoneSection.tsx`, retouches de `MapView.tsx`, `useMapMass.ts`,
+    `ImportedDataPanel.tsx`, `ContextMenu.tsx`. ZNQuery : `src/services/query/ndb/imported.ts`,
+    `importedRun.ts`, retouches de `ndb/rows.ts`, du panneau Requête et de `queryStore.ts`. Locales
+    `pages.json` et `panels.json` touchées par les deux. Relancer typage, tests unitaires, puis les e2e
+    (port dédié, jamais 5180), avant de commiter ce qui n'est pas commité.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
