@@ -80,7 +80,7 @@ export class NgramIndex {
       for (const name of [files.starts, files.postings]) {
         const f = await dir.open(name, false);
         handles.push(f);
-        paged.push(cache.add(f, await fileCipher(ring, name), name));
+        paged.push(await cache.add(f, await fileCipher(ring, name), name));
       }
       const [starts, postings] = paged as [PagedFile, PagedFile];
       if (!Number.isSafeInteger(files.count) || files.count < 0 || starts.bytes !== 4 * (grams.count + 1) || postings.bytes !== 4 * files.count) {

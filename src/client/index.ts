@@ -27,6 +27,8 @@ export interface OpenOptions {
   bulkChunkDocs?: number;
   /** Compaction par niveaux après un vidage : fusion dès que `maxSegments` segments ont le même niveau de taille (8 par défaut). */
   maxSegments?: number;
+  /** Blocs compressés à l'écriture (vrai par défaut) ; faux : gardés bruts (bancs de comparaison). */
+  compress?: boolean;
   /**
    * Accord pour migrer une base d'un format plus ancien. Irréversible : une version plus ancienne de
    * NeuroneDB ne l'ouvrira plus ; `NeuroneDB.copy` d'abord pour en garder une copie. Sans cet accord,
@@ -268,7 +270,7 @@ export class NeuroneDB {
     const key = opts.key === undefined ? null : new Uint8Array(opts.key);
     try {
       await rpc.call(
-        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows, bulkChunkDocs: opts.bulkChunkDocs, maxSegments: opts.maxSegments, upgrade: opts.upgrade } },
+        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows, bulkChunkDocs: opts.bulkChunkDocs, maxSegments: opts.maxSegments, compress: opts.compress, upgrade: opts.upgrade } },
         key === null ? [] : [key.buffer],
       );
     } catch (err) {

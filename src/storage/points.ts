@@ -98,7 +98,7 @@ export class PointIndex {
       for (const name of [files.pts, files.pos, files.bounds]) {
         const f = await dir.open(name, false);
         handles.push(f);
-        paged.push(cache.add(f, await fileCipher(ring, name), name));
+        paged.push(await cache.add(f, await fileCipher(ring, name), name));
       }
       const [pts, pos, b] = paged as [PagedFile, PagedFile, PagedFile];
       const most = files.multi === true ? 2 ** 31 - 1 : docs;

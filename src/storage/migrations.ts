@@ -27,53 +27,15 @@ export interface Migration {
   run(body: unknown, ctx: MigrationContext): Promise<unknown>;
 }
 
-/** Format le plus ancien qu'une migration sait encore lire : le format 3 est le premier diffusé. */
-export const OLDEST_MIGRATABLE = 3;
+/**
+ * Format le plus ancien qu'une migration sait encore lire. Le format 9 (blocs compressés, format scellé 3)
+ * est le premier gardé : NeuroneDB n'était pas diffusé avant lui, aucune base des formats 3 à 8 n'est à
+ * préserver (décision de l'utilisateur, 2026-11-09) ; elles sont refusées (FORMAT, sans migration).
+ */
+export const OLDEST_MIGRATABLE = 9;
 
-/** Étapes du format, dans l'ordre. */
-export const MIGRATIONS: readonly Migration[] = [
-  {
-    // Le format 4 ajoute aux déclarations d'index de champ une expression (`expr` : repli, choix,
-    // conversions, index par clé) et le pliage sans les majuscules (`fold: 'case'`) : un moteur du
-    // format 3 les prendrait pour des index simples et les fausserait en écrivant. Une base au format 3
-    // n'en contient aucun : rien à convertir, seule la version change (le moteur du format 3 refuse
-    // alors la base).
-    from: 3,
-    describe: 'index sur expression, par clé, pliage sans les majuscules : déclarations nouvelles, rien à convertir',
-    run: async (body) => body,
-  },
-  {
-    // Le format 5 ajoute l'index de morceaux de mots (`kind: 'ngram'`, ses propres fichiers), qu'un
-    // moteur du format 4 ne saurait ni ouvrir ni garder (ses fichiers seraient purgés comme orphelins).
-    // Une base au format 4 n'en contient aucun : rien à convertir.
-    from: 4,
-    describe: 'index de morceaux de mots : sorte d’index nouvelle, rien à convertir',
-    run: async (body) => body,
-  },
-  {
-    // Le format 6 ajoute l'index de mots (`kind: 'words'`, les fichiers d'un index de morceaux de mots),
-    // qu'un moteur du format 5 ne saurait ni construire ni garder. Une base au format 5 n'en a aucun.
-    from: 5,
-    describe: 'index de mots : sorte d’index nouvelle, rien à convertir',
-    run: async (body) => body,
-  },
-  {
-    // Le format 7 ajoute l'index géographique (`kind: 'geo'`, un index de points à plusieurs points par
-    // document, `multi`) qu'un moteur du format 6 prendrait pour un autre index. Une base au format 6
-    // n'en a aucun.
-    from: 6,
-    describe: 'index géographique : sorte d’index nouvelle, rien à convertir',
-    run: async (body) => body,
-  },
-  {
-    // Le format 8 ajoute aux index d'intervalles une expression (repli du début, conversions, un
-    // intervalle par objet d'une liste) qu'un moteur du format 7 ignorerait (il lirait des nombres aux
-    // chemins bruts) et fausserait en écrivant. Une base au format 7 n'en a aucune.
-    from: 7,
-    describe: 'index d’intervalles sur expression : déclarations nouvelles, rien à convertir',
-    run: async (body) => body,
-  },
-];
+/** Étapes du format, dans l'ordre : aucune depuis le format 9. */
+export const MIGRATIONS: readonly Migration[] = [];
 
 /** Étapes de `found` à `current`, ou null s'il en manque une. */
 export function migrationPath(found: number, current: number, list: readonly Migration[], oldest = OLDEST_MIGRATABLE): Migration[] | null {

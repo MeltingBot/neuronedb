@@ -1,19 +1,30 @@
-// Écriture d'un fichier en flux, scellé bloc par bloc (format 2 des blocs : drapeau « dernier bloc »,
-// sans connaître la taille à l'avance). Même disposition qu'un fichier scellé d'un coup par
-// `sealFile` : il se relit par le cache de blocs. Sans clé, chaque bloc porte un CRC-32 (`CHECKSUM`).
+// Écriture d'un fichier en flux, au format scellé 3 (crypto/blocks.ts) : chaque bloc plein est
+// compressé (gardé brut quand la compression ne gagne rien), scellé et écrit aussitôt ; à la fermeture,
+// le dernier bloc, puis la table des blocs scellée et la fin. Le fichier se relit par le cache de blocs.
+// Sans clé, chaque bloc et la table portent un CRC-32 (`CHECKSUM`).
 
-import { blockAadFinal } from '../crypto/blocks';
+import { blockAadV3, deflateBlock, encodeFooter, encodeTable, tableAadV3, type BlockEntry } from '../crypto/blocks';
 import type { BlockCipher } from '../crypto/cipher';
 import { fileCipher, type KeyRing } from '../crypto/keys';
 import type { Dir, SyncFile } from './fs';
 
 const bytesOf = (v: ArrayBufferView) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
 
+/**
+ * Compression des blocs écrits, pour tout le processus (vraie par défaut). Les bancs et les tests de
+ * comparaison l'éteignent : les blocs sont alors gardés bruts, au format 3 quand même.
+ */
+let compressBlocks = true;
+export function setBlockCompression(on: boolean): void {
+  compressBlocks = on;
+}
+
 export class StreamWriter {
   private buf: Uint8Array;
   private fill = 0;
   private index = 0;
   private at = 0;
+  private readonly entries: BlockEntry[] = [];
   private plainBytes = 0;
   private closed = false;
 
@@ -40,8 +51,8 @@ export class StreamWriter {
   async write(data: Uint8Array): Promise<void> {
     let p = 0;
     while (p < data.length) {
-      // Bloc plein et données encore à écrire : ce n'est pas le dernier bloc.
-      if (this.fill === this.buf.length) await this.emit(false);
+      // Bloc plein et données encore à écrire : il part (le dernier attend la fermeture).
+      if (this.fill === this.buf.length) await this.emit();
       const n = Math.min(data.length - p, this.buf.length - this.fill);
       this.buf.set(data.subarray(p, p + n), this.fill);
       this.fill += n;
@@ -54,22 +65,31 @@ export class StreamWriter {
     return this.write(bytesOf(v));
   }
 
-  private async emit(final: boolean): Promise<void> {
-    const plain = this.buf.subarray(0, this.fill);
-    const out = await this.cipher.seal(plain, blockAadFinal(this.name, this.index, final));
+  private put(out: Uint8Array): void {
     let w = 0;
     while (w < out.length) w += this.file.write(out.subarray(w), this.at + w);
     this.at += out.length;
+  }
+
+  private async emit(): Promise<void> {
+    const plain = this.buf.subarray(0, this.fill);
+    const packed = compressBlocks ? await deflateBlock(plain) : null;
+    const out = await this.cipher.seal(packed ?? plain, blockAadV3(this.name, this.index, plain.length, packed !== null));
+    this.put(out);
+    this.entries.push({ sealedLen: out.length, plainLen: plain.length, compressed: packed !== null });
     this.index++;
     this.fill = 0;
   }
 
-  /** Scelle le dernier bloc (vide si le fichier l'est), force l'écriture et ferme. */
+  /** Écrit le dernier bloc (aucun si le fichier est vide), la table et la fin, force l'écriture et ferme. */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     try {
-      await this.emit(true);
+      if (this.fill > 0) await this.emit();
+      const table = await this.cipher.seal(encodeTable(this.buf.length, this.entries), tableAadV3(this.name, this.entries.length));
+      this.put(table);
+      this.put(encodeFooter(table.length));
       this.buf.fill(0);
       this.file.flush();
     } finally {

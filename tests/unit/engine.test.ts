@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
 import { aesGcm, CHECKSUM } from '../../src/crypto/cipher';
-import { sealFile } from '../../src/crypto/blocks';
+import { sealFileV3 } from '../../src/crypto/blocks';
 import { DEFAULT_EDGE_FIELDS, Engine, type EdgeInput } from '../../src/engine';
 import { NeuroneDBError, WrongKeyError } from '../../src/errors';
 import { buildSymmetricCsr, EdgeBuffer, lowerBound } from '../../src/indexes/adjacency/csr';
@@ -26,10 +26,10 @@ describe('BlockCache', () => {
       const plain = pattern(1037);
       const cipher = sealed ? await aesGcm(KEY) : CHECKSUM;
       const f = await dir.open('f', true);
-      const bytes = await sealFile(cipher, 'f', plain, B);
+      const bytes = await sealFileV3(cipher, 'f', plain, B);
       f.write(bytes, 0);
       const cache = new BlockCache(2 * B, B); // deux emplacements
-      const pf = cache.add(f, cipher, 'f');
+      const pf = await cache.add(f, cipher, 'f');
       expect(pf.bytes).toBe(plain.length);
       const rng = createRng('cache', String(sealed));
       for (let t = 0; t < 200; t++) {
@@ -54,10 +54,10 @@ describe('BlockCache', () => {
     const plain = pattern(300 * B + 17);
     const cipher = await aesGcm(KEY);
     const f = await dir.open('f', true);
-    f.write(await sealFile(cipher, 'f', plain, B), 0);
+    f.write(await sealFileV3(cipher, 'f', plain, B), 0);
     const budget = 64 * B; // 64 emplacements, bien moins que les 301 blocs du fichier
     const cache = new BlockCache(budget, B);
-    const pf = cache.add(f, cipher, 'f');
+    const pf = await cache.add(f, cipher, 'f');
     const out = new Uint8Array(plain.length);
     await cache.read([{ file: pf, from: 0, to: plain.length, out, outAt: 0 }]);
     expect(out).toEqual(plain);
@@ -75,11 +75,11 @@ describe('BlockCache', () => {
     const plain = pattern(300);
     const cipher = sealed ? await aesGcm(KEY) : CHECKSUM;
     const f = await dir.open('f', true);
-    const bytes = await sealFile(cipher, 'f', plain, B);
+    const bytes = await sealFileV3(cipher, 'f', plain, B);
     bytes[B + cipher.nonceBytes + cipher.tagBytes + 20]! ^= 1; // dans le bloc 1
     f.write(bytes, 0);
     const cache = new BlockCache(4 * B, B);
-    const pf = cache.add(f, cipher, 'f');
+    const pf = await cache.add(f, cipher, 'f');
     await expect(cache.read([{ file: pf, from: B, to: B + 10, out: new Uint8Array(10), outAt: 0 }])).rejects.toMatchObject({ code: 'CORRUPT' });
     const out = new Uint8Array(B);
     await cache.read([{ file: pf, from: 0, to: B, out, outAt: 0 }]);
@@ -128,10 +128,8 @@ describe('Manifest', () => {
   it('base vide : null ; format plus récent : FORMAT', async () => {
     const dir = new MemoryDir();
     expect(await Manifest.open(dir, null)).toBeNull();
-    await (await Manifest.create(dir, null)).publish({});
-    const raw = dir.bytes('manifest-1');
-    const text = new TextDecoder().decode(raw);
-    dir.store('manifest-1', new TextEncoder().encode(text.replace(`"formatVersion":${FORMAT_VERSION}`, '"formatVersion":9')));
+    // Une base écrite par un moteur plus récent
+    await (await Manifest.create(dir, null, FORMAT_VERSION + 1)).publish({});
     await expect(Manifest.open(dir, null)).rejects.toMatchObject({ code: 'FORMAT' });
   });
 });

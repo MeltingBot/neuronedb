@@ -63,6 +63,8 @@ describe('Stockage plein (QUOTA)', () => {
         const k = randInt(rng, 10);
         let op: () => Promise<void>;
         let onCommit: () => void = () => {};
+        /** Après un QUOTA non gardé : ce que le modèle doit en retenir. */
+        let onLost: () => Promise<void> = async () => {};
         if (k < 6) {
           const ops: WriteOp[] = [
             { collection: 'liens', put: Array.from({ length: randInt(rng, 8) }, () => ({ id: id('l'), from: `n${randInt(rng, 9)}`, to: `n${randInt(rng, 9)}`, at: 1000 * randInt(rng, 50), type: ['a', 'b'][randInt(rng, 2)]! })), delete: [id('l')] },
@@ -91,8 +93,12 @@ describe('Stockage plein (QUOTA)', () => {
               throw err;
             }
           };
-          model.set(name, new Map()); // déclarée vide même si le chargement échoue
+          model.set(name, new Map()); // déclarée vide même si le chargement échoue…
           onCommit = () => model.set(name, new Map(docs.map((d) => [d.id, d])));
+          // … sauf si le stockage était plein dès la déclaration
+          onLost = async () => {
+            if (!(await db.collections()).some((c) => c.name === name)) model.delete(name);
+          };
         } else op = () => db.ensureIndex('fiches', `champ${step}`);
         try {
           await op();
@@ -103,7 +109,7 @@ describe('Stockage plein (QUOTA)', () => {
           if ((err.info as { committed: boolean }).committed) {
             committedAfter++;
             onCommit();
-          }
+          } else await onLost();
         }
         dir.quotaBytes = null;
         expect(new Set(await dir.list()), `étape ${step} : fichiers en trop`).toEqual(await referenced(dir, key));

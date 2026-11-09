@@ -15,6 +15,7 @@ import { isQuota, NeuroneDBError, quotaAfterCommit } from './errors';
 import { BlockCache, type CacheStats } from './storage/cache';
 import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
+import { setBlockCompression } from './storage/writer';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, type Condition, type Scalar } from './indexes/fields';
@@ -90,6 +91,11 @@ export interface EngineOptions {
    * niveau de taille, eux seuls sont fusionnés. La compaction complète reste à `compact()`.
    */
   maxSegments?: number;
+  /**
+   * Blocs compressés à l'écriture (vrai par défaut). Faux : gardés bruts, au même format (bancs de
+   * comparaison). Réglage du processus (storage/writer.ts) : la dernière base ouverte le fixe.
+   */
+  compress?: boolean;
   /**
    * Accord pour migrer une base d'un format plus ancien (irréversible : une version plus ancienne de
    * NeuroneDB ne l'ouvrira plus). Sans lui, une telle base est refusée (FORMAT, `info.upgradable`).
@@ -602,6 +608,7 @@ export class Engine {
     const chunkBytes = opts.bulkChunkBytes ?? DEFAULT_BULK_CHUNK_BYTES;
     if (!Number.isInteger(chunk) || chunk < 1 || !Number.isInteger(chunkBytes) || chunkBytes < 1) throw new NeuroneDBError('INVALID', 'Taille de lot du chargement en masse invalide');
     const maxSegments = opts.maxSegments ?? DEFAULT_MAX_SEGMENTS;
+    setBlockCompression(opts.compress !== false);
     if (!(maxSegments >= 1)) throw new NeuroneDBError('INVALID', 'Nombre maximal de segments invalide');
     const engine = new Engine(dir, manifest, body, cache, cacheBytes, opts.nameCacheEntries ?? NAME_CACHE_ENTRIES, deltaMaxRows, opts.afterFlushPublish, { docs: chunk, bytes: chunkBytes }, maxSegments);
     try {

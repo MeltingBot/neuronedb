@@ -18,7 +18,7 @@
 // Collection sans arêtes : les fichiers du dictionnaire et du CSR sont vides.
 
 import { buildSymmetricCsr, type EdgeBuffer } from '../indexes/adjacency/csr';
-import { sealFile } from '../crypto/blocks';
+import { StreamWriter } from './writer';
 import { fileCipher, type KeyRing } from '../crypto/keys';
 import { NeuroneDBError } from '../errors';
 import { MAX_DATE, UNDATED } from '../shared';
@@ -26,7 +26,7 @@ import { BloomFilter } from './bloom';
 import { PointIndex, type PointFiles } from './points';
 import { NgramIndex, type NgramFiles } from './ngrams';
 import type { BlockCache, PagedFile } from './cache';
-import { writeAll, type Dir, type SyncFile } from './fs';
+import type { Dir, SyncFile } from './fs';
 
 /** Taille d'un groupe de l'index trié : une chaîne sur FENCE reste en mémoire. */
 export const FENCE = 64;
@@ -254,12 +254,14 @@ function stringBlock(values: readonly string[]): { bytes: Uint8Array; offsets: F
 /** Écrit un fichier à nom opaque, scellé sous sa propre sous-clé (son nom est son id) ; rend son nom. */
 async function writeSealed(dir: Dir, ring: KeyRing | null, blockBytes: number, plain: Uint8Array): Promise<string> {
   const name = opaqueName();
-  const data = await sealFile(await fileCipher(ring, name), name, plain, blockBytes);
-  const f = await dir.open(name, true);
+  // Au format scellé 3, comme les fichiers écrits en flux (blocs compressés, table, fin)
+  const w = await StreamWriter.create(dir, ring, blockBytes, name);
   try {
-    writeAll(f, data);
-  } finally {
-    f.close();
+    await w.write(plain);
+    await w.close();
+  } catch (err) {
+    w.abort();
+    throw err;
   }
   return name;
 }
@@ -320,7 +322,7 @@ export class SortedIndex {
       for (const name of [files.bytes, files.offsets, files.fence]) {
         const f = await dir.open(name, false);
         handles.push(f);
-        paged.push(cache.add(f, await fileCipher(ring, name), name));
+        paged.push(await cache.add(f, await fileCipher(ring, name), name));
       }
       const [bytes, offsets, fenceFile] = paged as [PagedFile, PagedFile, PagedFile];
       if (!Number.isInteger(files.count) || files.count < 0 || offsets.bytes !== (files.count + 1) * OFFSET_BYTES) throw new NeuroneDBError('CORRUPT', 'Index incohérent avec le manifeste');
@@ -505,7 +507,7 @@ export class Segment {
         const name = meta.files[role];
         const f = await dir.open(name, false);
         handles.push(f);
-        paged[role] = cache.add(f, await fileCipher(ring, name), name);
+        paged[role] = await cache.add(f, await fileCipher(ring, name), name);
       }
       const e = meta.edges;
       if (

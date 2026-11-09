@@ -135,5 +135,5 @@ describe('Images figées, arêtes par fenêtres', () => {
     expect(seen).toBe(n);
     await db.releaseSnapshot(snap);
     db.close();
-  }, 120_000);
+  }, 300_000); // blocs compressés : 121 s sous Node (43 s sans compression, mesuré le 2026-11-09)
 });

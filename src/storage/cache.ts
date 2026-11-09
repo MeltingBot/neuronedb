@@ -1,16 +1,20 @@
 // Cache borné de blocs déchiffrés, dans une arène de taille fixe (DESIGN §5 « Mémoire »).
 //
 // - L'arène compte `slots` emplacements de `blockBytes` octets, alloués une fois : la mémoire du cache
-//   ne dépend pas de la taille des fichiers. Une zone de travail de SCRATCH_BLOCKS blocs (environ 1 Mio)
-//   reçoit les blocs scellés lus, paquet par paquet : au total, au plus le budget plus cette zone.
+//   ne dépend pas de la taille des fichiers. Une zone de travail de 2 × SCRATCH_BLOCKS blocs (environ
+//   2 Mio) reçoit les blocs scellés lus, paquet par paquet, et le clair compressé des blocs du format 3 :
+//   au total, au plus le budget plus cette zone.
 // - On ne lit jamais directement dans l'arène : `read` copie des plages d'octets vers des tampons de
 //   l'appelant. Une plage est découpée en morceaux par bloc ; les morceaux sont traités par lots dont
 //   les blocs distincts tiennent dans l'arène : lecture et déchiffrement du lot (en parallèle), copie,
 //   puis désépinglage. Une plage peut donc franchir des limites de blocs, ou dépasser l'arène.
 // - Éviction LRU parmi les emplacements non épinglés ; un emplacement réutilisé est écrasé, et
 //   l'arène est remise à zéro à la fermeture.
+// - Fichiers au format scellé 3 (crypto/blocks.ts) : blocs compressés de taille variable, décrits par
+//   une table en fin de fichier. Les emplacements gardent des blocs de clair : le budget se compte en
+//   octets décompressés.
 
-import { blockAad, blockRange, sealedLayout, type SealedLayout } from '../crypto/blocks';
+import { blockAadV3, FOOTER_BYTES, footerTableLength, inflateBlock, layoutFromTable, tableAadV3, type SealedLayoutV3 } from '../crypto/blocks';
 import type { BlockCipher } from '../crypto/cipher';
 import { DecryptError } from '../crypto/cipher';
 import { NeuroneDBError } from '../errors';
@@ -29,7 +33,7 @@ interface Source extends PagedFile {
   cipher: BlockCipher;
   /** Identifiant authentifié dans les données associées de chaque bloc. */
   aadId: string;
-  layout: SealedLayout;
+  layout: SealedLayoutV3;
   /** Emplacement de chaque bloc présent, ou -1. */
   slotOf: Int32Array;
 }
@@ -102,9 +106,12 @@ export class BlockCache {
     for (let s = this.slots - 1; s >= 0; s--) this.free.push(s);
   }
 
-  /** Taille au plus de la zone de travail des blocs scellés, pour des blocs de `blockBytes` et un surcoût de chiffre `overhead`. */
+  /**
+   * Taille au plus de la zone de travail, pour des blocs de `blockBytes` et un surcoût de chiffre
+   * `overhead` : les blocs scellés d'un paquet, et autant pour le clair compressé des blocs du format 3.
+   */
   static scratchBytes(blockBytes: number, overhead: number): number {
-    return SCRATCH_BLOCKS * (blockBytes + overhead);
+    return 2 * SCRATCH_BLOCKS * (blockBytes + overhead);
   }
 
   /** Vue sur l'emplacement `s` (sa tranche est allouée à la première utilisation). */
@@ -126,11 +133,14 @@ export class BlockCache {
     return n;
   }
 
-  /** Enregistre un fichier paginé ; sans clé, `cipher` est le contrôle CRC-32 (`CHECKSUM`). */
-  add(file: SyncFile, cipher: BlockCipher, aadId: string): PagedFile {
-    let layout: SealedLayout;
+  /**
+   * Enregistre un fichier paginé ; sans clé, `cipher` est le contrôle CRC-32 (`CHECKSUM`). Le fichier se
+   * lit d'après sa table, ouverte ici : sans elle, ou refusée, le fichier l'est (CORRUPT).
+   */
+  async add(file: SyncFile, cipher: BlockCipher, aadId: string): Promise<PagedFile> {
+    let layout: SealedLayoutV3;
     try {
-      layout = sealedLayout(cipher, this.blockBytes, file.size());
+      layout = await readLayout(file, cipher, aadId, this.blockBytes);
     } catch (err) {
       if (err instanceof DecryptError) throw new NeuroneDBError('CORRUPT', `${aadId} : ${err.message}`);
       throw err;
@@ -243,23 +253,32 @@ export class BlockCache {
     let t0 = performance.now();
     let sealedAt = 0;
     const need = part.reduce((n, m) => n + this.blockBytes + m.src.layout.overhead, 0);
-    if (this.sealed.length < need) this.sealed = new Uint8Array(need);
-    const pending: { m: (typeof part)[number]; sealed: Uint8Array; out: Uint8Array }[] = [];
+    // Zone des blocs scellés, et autant pour le clair compressé des blocs du format 3
+    if (this.sealed.length < 2 * need) this.sealed = new Uint8Array(2 * need);
+    const pending: { m: (typeof part)[number]; sealed: Uint8Array; out: Uint8Array; packed: Uint8Array | null; aad: Uint8Array }[] = [];
     for (const m of part) {
       const at = m.block * this.blockBytes;
       const plainLen = Math.min(this.blockBytes, m.src.bytes - at);
       const out = this.slotView(m.slot).subarray(0, plainLen);
-      const r = blockRange(m.src.layout, m.block);
+      const l = m.src.layout;
+      const r = { at: l.at[m.block]!, sealedLen: l.sealedLen[m.block]! };
+      const compressed = l.compressed[m.block] === 1;
+      const packed = compressed ? this.sealed.subarray(need + sealedAt, need + sealedAt + r.sealedLen - l.overhead) : null;
+      const aad = blockAadV3(m.src.aadId, m.block, l.plainLen[m.block]!, compressed);
       const sealed = this.sealed.subarray(sealedAt, sealedAt + r.sealedLen);
       sealedAt += r.sealedLen;
       if (m.src.file.read(sealed, r.at) !== r.sealedLen) throw new NeuroneDBError('CORRUPT', `Bloc ${m.block} illisible`);
-      pending.push({ m, sealed, out });
+      pending.push({ m, sealed, out, packed, aad });
     }
     this.stats.readMs += performance.now() - t0;
     this.stats.blocksRead += part.length;
     t0 = performance.now();
     // Rien d'à moitié déchiffré n'est publié : les emplacements ne sont attribués qu'après le paquet entier.
-    await Promise.all(pending.map((p) => p.m.src.cipher.open(p.sealed, blockAad(p.m.src.aadId, p.m.block, p.m.src.layout.count), p.out)));
+    await Promise.all(pending.map(async (p) => {
+      if (p.packed === null) return p.m.src.cipher.open(p.sealed, p.aad, p.out);
+      await p.m.src.cipher.open(p.sealed, p.aad, p.packed);
+      await inflateBlock(p.packed, p.out);
+    }));
     this.stats.decryptMs += performance.now() - t0;
     for (const m of part) {
       m.src.slotOf[m.block] = m.slot;
@@ -307,4 +326,23 @@ export class BlockCache {
     this.sealed.fill(0);
     this.sources = [];
   }
+}
+
+/** Disposition d'un fichier scellé, d'après sa table ; lève DecryptError sans elle ou si elle est refusée. */
+async function readLayout(file: SyncFile, cipher: BlockCipher, aadId: string, blockBytes: number): Promise<SealedLayoutV3> {
+  const size = file.size();
+  if (size < FOOTER_BYTES) throw new DecryptError('Fichier sans table de blocs');
+  const tail = new Uint8Array(FOOTER_BYTES);
+  if (file.read(tail, size - FOOTER_BYTES) !== FOOTER_BYTES) throw new DecryptError('Fin de fichier illisible');
+  const tableSealedLen = footerTableLength(tail);
+  if (tableSealedLen === null) throw new DecryptError('Fichier sans table de blocs');
+  const overhead = cipher.nonceBytes + cipher.tagBytes;
+  if (tableSealedLen < overhead + 12 || tableSealedLen > size - FOOTER_BYTES) throw new DecryptError('Table de blocs : longueur incohérente');
+  const sealed = new Uint8Array(tableSealedLen);
+  if (file.read(sealed, size - FOOTER_BYTES - tableSealedLen) !== tableSealedLen) throw new DecryptError('Table de blocs illisible');
+  const table = new Uint8Array(tableSealedLen - overhead);
+  const count = (tableSealedLen - overhead - 12) / 8;
+  if (!Number.isInteger(count)) throw new DecryptError('Table de blocs : longueur incohérente');
+  await cipher.open(sealed, tableAadV3(aadId, count), table);
+  return layoutFromTable(table, cipher, blockBytes, size, tableSealedLen);
 }

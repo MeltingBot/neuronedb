@@ -3,7 +3,7 @@
 // lue et refusée, INTERNAL pour une erreur du moteur).
 
 import { describe, expect, it, vi } from 'vitest';
-import { openFile, sealFile } from '../../src/crypto/blocks';
+import { openFileV3, sealFileV3 } from '../../src/crypto/blocks';
 import { CHECKSUM } from '../../src/crypto/cipher';
 import { DEFAULT_SEGMENT_BLOCK_BYTES as BB, Engine } from '../../src/engine';
 import { NeuroneDBError, toShape } from '../../src/errors';
@@ -54,7 +54,7 @@ describe('Limites du format', () => {
     const files = segmentsOf(db, 'c')[0]!.files;
     const name = files.bodyOffsets;
     const clean = new Uint8Array(dir.bytes(name));
-    const plain = await openFile(CHECKSUM, name, clean, BB);
+    const plain = await openFileV3(CHECKSUM, name, clean, BB);
     expect(plain.length).toBe(101 * OFFSET_BYTES);
     const forged = new Float64Array(plain.buffer.slice(0));
     for (const [at, v] of [
@@ -64,7 +64,7 @@ describe('Limites du format', () => {
     ] as const) {
       const f = Float64Array.from(forged);
       f[at] = v;
-      dir.store(name, await sealFile(CHECKSUM, name, new Uint8Array(f.buffer), BB)); // bloc valide, valeur fausse
+      dir.store(name, await sealFileV3(CHECKSUM, name, new Uint8Array(f.buffer), BB)); // bloc valide, valeur fausse
       const fresh = await Engine.open(dir); // cache vide : l'offset altéré est relu
       await expect(fresh.get('c', 'd005')).rejects.toMatchObject({ code: 'CORRUPT' });
       fresh.close();
@@ -85,10 +85,10 @@ describe('Limites du format', () => {
     const files = segmentsOf(db, 'c')[0]!.files;
     db.close();
     const body = new Uint8Array(dir.bytes(files.bodyBytes));
-    const at = new TextDecoder().decode(body).indexOf('Dupont 7"');
-    expect(at).toBeGreaterThan(0);
+    // Le corps est compressé : un octet altéré dans son premier bloc (celui de « Dupont 7 »)
+    expect(new TextDecoder().decode(await openFileV3(CHECKSUM, files.bodyBytes, body, BB)).indexOf('Dupont 7"')).toBeGreaterThan(0);
     const cases: [string, Uint8Array][] = [
-      [files.bodyBytes, Uint8Array.from(body, (b, i) => (i === at + 7 ? b ^ 0x01 : b))], // « 7 » devient « 6 »
+      [files.bodyBytes, Uint8Array.from(body, (b, i) => (i === 3 ? b ^ 0x01 : b))],
       [files.bodyBytes, body.subarray(0, body.length - 1)],
       [files.bodyBytes, dir.bytes(files.docBytes)], // contenu d'un autre fichier
     ];

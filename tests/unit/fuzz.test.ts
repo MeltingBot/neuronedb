@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
-import { openFile, sealFile } from '../../src/crypto/blocks';
+import { openFileV3, sealFileV3 } from '../../src/crypto/blocks';
 import { CHECKSUM } from '../../src/crypto/cipher';
 import { DEFAULT_EDGE_FIELDS, Engine, type Doc, type EngineOptions } from '../../src/engine';
 import { NeuroneDBError } from '../../src/errors';
@@ -265,11 +265,11 @@ describe('Fuzzing des décodeurs', () => {
       } else {
         const name = files[randInt(rng, files.length)]!;
         const other = files[randInt(rng, files.length)]!;
-        const plain = await openFile(CHECKSUM, name, dir.bytes(name), body.blockBytes);
-        const otherPlain = await openFile(CHECKSUM, other, dir.bytes(other), body.blockBytes);
+        const plain = await openFileV3(CHECKSUM, name, dir.bytes(name), body.blockBytes);
+        const otherPlain = await openFileV3(CHECKSUM, other, dir.bytes(other), body.blockBytes);
         const m = mutate(rng, plain, otherPlain);
         what = `${name} : ${m.what}`;
-        dir.store(name, await sealFile(CHECKSUM, name, m.out, body.blockBytes));
+        dir.store(name, await sealFileV3(CHECKSUM, name, m.out, body.blockBytes));
       }
       const r = await exercise(dir);
       corrupt += r.corrupt;

@@ -4,7 +4,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openFile, sealFile } from '../../src/crypto/blocks';
+import { openFileV3, sealFileV3 } from '../../src/crypto/blocks';
 import { fileCipher } from '../../src/crypto/keys';
 import { Engine, type EngineOptions } from '../../src/engine';
 import { fromShape, toShape, NeuroneDBError } from '../../src/errors';
@@ -59,10 +59,10 @@ function rewriteMasks(from: number, opts: { failAfter?: number } = {}): Migratio
         for (const s of c.segments) {
           if (opts.failAfter !== undefined && written === opts.failAfter) throw new Error('panne simulée pendant la migration');
           const old = s.files.masks;
-          const plain = await openFile(await fileCipher(ring, old), old, (dir as MemoryDir).bytes(old), body.blockBytes);
+          const plain = await openFileV3(await fileCipher(ring, old), old, (dir as MemoryDir).bytes(old), body.blockBytes);
           const name = opaqueName();
           const f = await dir.open(name, true);
-          f.write(await sealFile(await fileCipher(ring, name), name, plain, body.blockBytes), 0);
+          f.write(await sealFileV3(await fileCipher(ring, name), name, plain, body.blockBytes), 0);
           f.flush();
           f.close();
           s.files.masks = name;
@@ -112,22 +112,13 @@ describe('Format et migrations', () => {
     });
   }
 
-  for (const old of [3, 4, 5, 6, 7]) {
-    for (const variant of ['clair', 'cle'] as const) {
-      it(`${variant} : la base figée au format ${old}, migrée par les étapes réelles, se relit à l'identique et prend les index récents`, async () => {
-        const key = variant === 'cle' ? FIXTURE_KEY : null;
-        const dir = await fixture(old, variant);
-        await expect(Engine.open(dir, { ...FIXTURE_OPTS, key })).rejects.toMatchObject({ code: 'FORMAT', info: { found: old, current: F, upgradable: true } });
-        const db = await Engine.open(dir, { ...FIXTURE_OPTS, key, upgrade: true });
-        expect(await queryAll(db, old)).toEqual(await expected(old));
-        await db.ensureIndex('fiches', 'notes', { fold: 'case', cast: ['text'] });
-        await db.ensureNgramIndex('fiches', 'notes', { fold: true });
-        expect((await db.query('fiches', { path: 'notes', op: 'contains', value: 'vehic', fold: 'all' }, { limit: 1000 })).ids.length).toBeGreaterThan(0);
-        db.close();
-        expect((await Manifest.open<Body>(dir, key, F))!.formatVersion).toBe(F);
-      });
+  it('une base d’un format d’avant le 9 (non diffusé) : refusée, sans migration possible', async () => {
+    for (const old of [3, 8]) {
+      const dir = new MemoryDir();
+      await (await Manifest.create(dir, null, old)).publish({ blockBytes: 65536, journal: null, collections: {} });
+      await expect(Engine.open(dir, { ...FIXTURE_OPTS, upgrade: true })).rejects.toMatchObject({ code: 'FORMAT', info: { found: old, current: F, upgradable: false } });
     }
-  }
+  });
 
   it('panne pendant une étape : la base reste au format de départ, encore migrable, sans fichier en trop', async () => {
     const dir = await fixture(F, 'clair');

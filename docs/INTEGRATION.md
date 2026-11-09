@@ -224,11 +224,15 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
 - `NeuroneDB.copy(nom, copie)` : copie brute d'une base **fermée**, quel que soit son format ; la copie
   s'ouvre avec la même clé. Elle prend autant de place que la base (espace vérifié avant, sinon
   `QUOTA`) ; une copie qui échoue ne laisse rien.
-- Format courant : **8**. Le format 4 a ajouté les index sur expression, par clé et le pliage `'case'`,
-  le format 5 l'index de morceaux de mots, le format 6 l'index de mots, le format 7 l'index géographique, le format 8 les intervalles sur expression. Les étapes depuis le format 3 ne
-  convertissent rien (une base
-  plus ancienne n'a aucun de ces index) : seule la version change, et un moteur plus ancien refuse
-  ensuite la base.
+- Format courant : **9** (blocs compressés avant d'être scellés, DESIGN décision 18). C'est le premier
+  format gardé : une base d'un format antérieur (jamais diffusé) est refusée par `FORMAT` avec
+  `upgradable: false` ; l'hôte la supprime (`NeuroneDB.delete`) et réimporte. Les migrations à venir
+  suivront le mécanisme ci-dessus.
+- **Compression** : chaque bloc de 64 Kio est compressé (deflate, `CompressionStream`) puis chiffré ;
+  mesuré sur un référentiel réel, la base passe de 4,6 à 0,8 fois la taille du CSV. L'écriture coûte
+  environ 45 % de plus, une lecture à froid un peu plus (décompression de chaque bloc lu).
+  `open({ compress: false })` garde les blocs bruts (bancs). Le budget du cache (`cacheBytes`) compte
+  des octets décompressés.
 
 ## 11. Stockage
 

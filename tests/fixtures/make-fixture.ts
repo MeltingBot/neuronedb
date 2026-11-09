@@ -1,7 +1,8 @@
 // Fige une base de référence au format courant : npx tsx tests/fixtures/make-fixture.ts
 // Écrit tests/fixtures/format-<n>/{clair,cle}/ (les fichiers de la base, tels quels) et expected.json
 // (résultats de queryAll). À lancer une fois par format, au moment où il change : les bases figées des
-// formats précédents ne sont jamais régénérées, elles servent à vérifier leur lecture et leur migration.
+// formats précédents ne sont jamais régénérées, elles servent à vérifier leur lecture et leur migration
+// (le format 9 est le premier gardé : src/storage/migrations.ts).
 
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';

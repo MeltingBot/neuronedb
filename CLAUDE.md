@@ -17,7 +17,7 @@ Il tourne dans un Worker, stocke ses données sur OPFS et les chiffre avec une c
 - **Premier consommateur prévu** : ZeroNeurone (ZN), où il remplacera Dexie à terme, sans changer l'usage de ZN.
 - **Licence envisagée** : MIT.
 
-**v0 = option B** (DESIGN §4, §5) : **segments immuables en colonnes**, écrits une fois puis publiés par un manifeste, et lus à travers un **cache borné de blocs déchiffrés** (64 Mio par défaut, réglable) ; chiffrement **AES-256-GCM via WebCrypto**, par blocs de 64 Kio ; un petit **delta**, journal chiffré en ajout seul (notre code), rejoué en mémoire à l'ouverture, fusionné à la lecture puis vidé en segment. NeuroneDB est défini par **son API, pas par son stockage** : le format est versionné et peut évoluer derrière l'API.
+**v0 = option B** (DESIGN §4, §5) : **segments immuables en colonnes**, écrits une fois puis publiés par un manifeste, et lus à travers un **cache borné de blocs déchiffrés** (64 Mio par défaut, réglable) ; chiffrement **AES-256-GCM via WebCrypto**, par blocs de 64 Kio **compressés avant d'être scellés** (format 9, DESIGN décision 18) ; un petit **delta**, journal chiffré en ajout seul (notre code), rejoué en mémoire à l'ouverture, fusionné à la lecture puis vidé en segment. NeuroneDB est défini par **son API, pas par son stockage** : le format est versionné et peut évoluer derrière l'API.
 
 **Document de conception** : [docs/DESIGN.md](docs/DESIGN.md). Il contient les décisions, les requêtes de référence Q1 à Q8, l'architecture v0 (option B), les index, les phases P0 à P6, les critères (avec les mesures du prototype) et les risques. [docs/BIGDATA.md](docs/BIGDATA.md) garde le raisonnement et le détail des bancs. Il fait foi pour le moteur : on le tient à jour à chaque décision. [docs/INTEGRATION.md](docs/INTEGRATION.md) est la notice d'usage pour l'hôte (ZN) : à tenir à jour avec l'API.
 
@@ -55,7 +55,7 @@ Ces contraintes viennent de l'architecture actuelle de ZN, et il faut les respec
 API publique **implémentée** (P1, `src/index.ts`) :
 
 ```ts
-const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs?, deltaMaxRows?, bulkChunkDocs?, maxSegments?, upgrade? });
+const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs?, deltaMaxRows?, bulkChunkDocs?, maxSegments?, compress?, upgrade? });
 await NeuroneDB.copy(name, copie);                   // copie brute d'une base fermée, quel que soit son format (avant une migration)
 await NeuroneDB.list(); await NeuroneDB.delete(name); // bases présentes [{ name, bytes }] ; suppression d'une base fermée (irréversible)
 await db.ensureCollection('liens', { edges: { from: 'source', to: 'cible', at: 'date' } }); // avant la 1re écriture
