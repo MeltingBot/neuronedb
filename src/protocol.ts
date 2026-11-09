@@ -25,8 +25,8 @@ export type Request =
   | { op: 'copy'; from: string; to: string }
   | { op: 'ensureCollection'; collection: string; edges: EdgeFields | null }
   | { op: 'bulkLoad.begin'; collection: string; edges: EdgeFields | null }
-  | { op: 'bulkLoad.add'; loader: number; batch: Doc[] }
-  | { op: 'bulkLoad.commit'; loader: number }
+  | { op: 'bulkLoad.add'; loader: number; batch: Doc[]; progress?: true }
+  | { op: 'bulkLoad.commit'; loader: number; progress?: true }
   | { op: 'bulkLoad.abort'; loader: number }
   | { op: 'adjacent'; collection: string; ids: string[]; window?: TimeWindow }
   | { op: 'get'; collection: string; id: string }
@@ -69,6 +69,9 @@ export type Request =
   | { op: 'close' };
 
 export type Reply = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: ErrorShape };
+
+/** Avancement d'une requête en cours (`progress` : son id), envoyé par le Worker quand elle l'a demandé. */
+export type ProgressEvent = { progress: number; step: string; done: number; total: number };
 
 /** Message du Worker sans requête : nouveau résultat (ou erreur) d'un abonnement. */
 export type LiveEvent = { live: number; result: unknown } | { live: number; error: ErrorShape };

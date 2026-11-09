@@ -756,12 +756,14 @@ export class Engine {
   }
 
   /** @internal Écrit (sans le publier) un segment d'un chargement en masse, et l'ouvre. */
-  async writeBulkSegment(names: string[], edges: EdgeBuffer, ids: readonly string[], bodies: readonly string[], builders: readonly IndexBuilder[]): Promise<Segment> {
+  async writeBulkSegment(names: string[], edges: EdgeBuffer, ids: readonly string[], bodies: readonly string[], builders: readonly IndexBuilder[], onProgress?: ProgressFn): Promise<Segment> {
     this.check();
     try {
       let positionOf: ArrayLike<number> = [];
+      onProgress?.({ step: 'write', done: 0, total: 1 });
       const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names, edges, docIds: ids, bodies, onPositions: (p) => (positionOf = p) });
-      meta.indexes = await this.writeIndexes(builders, (r) => positionOf[r]!);
+      onProgress?.({ step: 'write', done: 1, total: 1 });
+      meta.indexes = await this.writeIndexes(builders, (r) => positionOf[r]!, onProgress);
       const seg = await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
       for (const f of Engine.segmentFiles(meta)) this.unpublished.add(f);
       return seg;
@@ -1096,7 +1098,7 @@ export class Engine {
    * sont écartées ; les masques qu'ils portent sur d'autres segments encore présents passent au
    * segment fusionné.
    */
-  private async mergeMembers(name: string, c: Collection, members: Segment[]): Promise<void> {
+  private async mergeMembers(name: string, c: Collection, members: Segment[], onProgress?: ProgressFn): Promise<void> {
     const ids = new Set(members.map((x) => x.meta.id));
     const alive = new Set(c.segments.map((x) => x.meta.id));
     const seen = new Set<string>();
@@ -1104,7 +1106,7 @@ export class Engine {
       .flatMap((x) => x.masks)
       .filter((m) => !ids.has(m.seg) && alive.has(m.seg) && !seen.has(m.seg + '\u0000' + m.id) && seen.add(m.seg + '\u0000' + m.id));
     const sources = members.map((seg) => ({ seg, masks: c.masks.get(seg.meta.id) }));
-    const meta = await mergeSegments(this.dir, this.manifest.ring, this.body.blockBytes, sources, { edges: c.edges !== null, indexes: c.meta.indexes, carryMasks: carry });
+    const meta = await mergeSegments(this.dir, this.manifest.ring, this.body.blockBytes, sources, { edges: c.edges !== null, indexes: c.meta.indexes, carryMasks: carry, ...(onProgress ? { onProgress } : {}) });
     const newest = members.reduce((a, x) => Math.max(a, c.segments.indexOf(x)), -1);
     const order: (Segment | null)[] = [];
     c.segments.forEach((x, i) => {
@@ -1128,13 +1130,13 @@ export class Engine {
    * nœud et par segment) ; durée proportionnelle à la taille de la collection. Un crash avant la
    * publication laisse des fichiers orphelins, purgés à l'ouverture.
    */
-  async compact(collection: string): Promise<void> {
+  async compact(collection: string, opts: { onProgress?: ProgressFn } = {}): Promise<void> {
     const c = this.existing(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     if (this.deltaRows > 0) await this.flush();
     if (c.segments.length <= 1 && c.maskCount === 0) return;
     try {
-      await this.mergeMembers(collection, c, [...c.segments]);
+      await this.mergeMembers(collection, c, [...c.segments], opts.onProgress);
     } catch (err) {
       await this.sweep();
       throw err;
@@ -1671,9 +1673,10 @@ export class Engine {
   }
 
   /** Écrit les index annexes d'un segment ; `positionOf` : ligne d'ajout → position du document dans le segment. */
-  private async writeIndexes(builders: readonly IndexBuilder[], positionOf: (row: number) => number): Promise<Record<string, SegmentIndexFiles>> {
+  private async writeIndexes(builders: readonly IndexBuilder[], positionOf: (row: number) => number, onProgress?: ProgressFn): Promise<Record<string, SegmentIndexFiles>> {
     const out: Record<string, SegmentIndexFiles> = {};
-    for (const b of builders) {
+    for (const [i, b] of builders.entries()) {
+      onProgress?.({ step: 'index', done: i, total: builders.length });
       const key = specKey(b.spec);
       if (b.spec.kind === 'point' || b.spec.kind === 'geo') {
         out[key] = await writePointIndex(this.dir, this.manifest.ring, this.body.blockBytes, b.xs, b.ys, b.rows.map(positionOf), b.spec.kind === 'geo');
@@ -3169,6 +3172,20 @@ async function bidirectional<T>(a: T, b: T, maxDepth: number, cost: (frontier: T
   return null;
 }
 
+/**
+ * Avancement d'une validation de chargement en masse (`commit({ onProgress })`) : `write`, le
+ * dernier lot écrit en segment ; `index`, ses index (n sur total) ; `merge`, la fusion des lots en un
+ * segment (documents relus sur total, versions masquées comprises) ; `mergeIndex`, les index du
+ * segment fusionné (n sur total).
+ */
+export interface CommitProgress {
+  step: 'write' | 'index' | 'merge' | 'mergeIndex';
+  done: number;
+  total: number;
+}
+
+export type ProgressFn = (p: CommitProgress) => void;
+
 export class BulkLoader {
   private names = new Dictionary();
   private edges = new EdgeBuffer();
@@ -3193,8 +3210,12 @@ export class BulkLoader {
     this.builders = indexes.map((spec) => new IndexBuilder(spec));
   }
 
-  /** Ajoute un lot de documents ; un lot invalide est refusé en entier. Un segment est écrit tous les `bulkChunkDocs` documents (ou `bulkChunkBytes` de texte). */
-  async add(batch: readonly Doc[]): Promise<void> {
+  /**
+   * Ajoute un lot de documents ; un lot invalide est refusé en entier. Un segment est écrit tous les
+   * `bulkChunkDocs` documents (ou `bulkChunkBytes` de texte) : `onProgress` en donne l'avancement
+   * (`write`, `index`), comme pour le dernier à la validation.
+   */
+  async add(batch: readonly Doc[], opts: { onProgress?: ProgressFn } = {}): Promise<void> {
     if (this.done) throw new NeuroneDBError('CLOSED', 'Chargement déjà terminé');
     for (const d of batch) checkDoc(d, this.fields);
     for (const d of batch) {
@@ -3208,7 +3229,7 @@ export class BulkLoader {
       for (const b of this.builders) b.add(d, this.ids.length - 1); // ligne du document dans le lot
       this.total++;
       this.chars += d.id.length + body.length;
-      if (this.ids.length >= this.chunk.docs || this.chars >= this.chunk.bytes) await this.spill();
+      if (this.ids.length >= this.chunk.docs || this.chars >= this.chunk.bytes) await this.spill(opts.onProgress);
     }
   }
 
@@ -3217,7 +3238,7 @@ export class BulkLoader {
   }
 
   /** Écrit le lot en cours comme un segment (non publié), après avoir vérifié ses ids contre les lots précédents. */
-  private async spill(): Promise<void> {
+  private async spill(onProgress?: ProgressFn): Promise<void> {
     const ids = this.ids;
     let min = ids[0] ?? '';
     let max = min;
@@ -3234,7 +3255,7 @@ export class BulkLoader {
       const dup = candidates.find((_, i) => pos[i]! >= 0);
       if (dup !== undefined) throw new NeuroneDBError('INVALID', `Id en double dans le chargement : ${dup}`);
     }
-    const seg = await this.engine.writeBulkSegment(this.names.values, this.edges, ids, this.bodies, this.builders);
+    const seg = await this.engine.writeBulkSegment(this.names.values, this.edges, ids, this.bodies, this.builders, onProgress);
     this.written.push({ seg, bloom: BloomFilter.build(ids), min, max });
     this.chars = 0;
     this.names = new Dictionary();
@@ -3249,11 +3270,12 @@ export class BulkLoader {
    * segments, et de nœuds (somme par segment : un nœud présent dans deux lots compte deux fois). Un id
    * en double est refusé (INVALID).
    */
-  async commit(): Promise<{ nodes: number; docs: number; segments: number }> {
+  async commit(opts: { onProgress?: ProgressFn } = {}): Promise<{ nodes: number; docs: number; segments: number }> {
     if (this.done) throw new NeuroneDBError('CLOSED', 'Chargement déjà terminé');
     this.done = true;
+    const onProgress = opts.onProgress;
     try {
-      if (this.ids.length > 0 || this.written.length === 0) await this.spill();
+      if (this.ids.length > 0 || this.written.length === 0) await this.spill(onProgress);
       await this.engine.publishBulk(
         this.collection,
         this.written.map((w) => w.seg),
@@ -3275,7 +3297,7 @@ export class BulkLoader {
     // un stockage plein ici le laisse en plusieurs segments (QUOTA, opération validée).
     if (chunks > 1) {
       try {
-        await this.engine.compact(this.collection);
+        await this.engine.compact(this.collection, { onProgress });
       } catch (err) {
         throw isQuota(err) ? quotaAfterCommit(err) : err;
       }

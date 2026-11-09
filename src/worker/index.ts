@@ -2,9 +2,9 @@
 // Point d'entrée du Worker : une base par Worker, sur OPFS (`neuronedb/<nom>/`). Toute erreur est
 // renvoyée au client sous forme typée ; aucune promesse n'est laissée sans gestionnaire.
 
-import { BulkLoader, Engine } from '../engine';
+import { BulkLoader, Engine, type ProgressFn } from '../engine';
 import { NeuroneDBError, toShape } from '../errors';
-import type { LiveEvent, Reply, Request } from '../protocol';
+import type { LiveEvent, ProgressEvent, Reply, Request } from '../protocol';
 import { copyBase } from '../storage/copy';
 import { OpfsDir } from '../storage/fs';
 import { isBaseName } from '../shared';
@@ -32,7 +32,21 @@ function checkName(name: unknown): asserts name is string {
   if (!isBaseName(name)) throw new NeuroneDBError('INVALID', `Nom de base invalide : ${String(name)}`);
 }
 
-async function handle(req: Request): Promise<unknown> {
+/** Rappel d'avancement d'une requête : relayé au client, au plus un message par 100 ms et par étape (la fin d'une étape toujours). */
+function progressTo(id: number): ProgressFn {
+  let last = 0;
+  let step = '';
+  return (p) => {
+    const now = Date.now();
+    if (p.step === step && p.done < p.total && now - last < 100) return;
+    last = now;
+    step = p.step;
+    const msg: ProgressEvent = { progress: id, step: p.step, done: p.done, total: p.total };
+    scope.postMessage(msg);
+  };
+}
+
+async function handle(req: Request, id: number): Promise<unknown> {
   switch (req.op) {
     case 'copy': {
       if (engine !== null) throw new NeuroneDBError('INVALID', 'Copie : une base est ouverte dans ce Worker');
@@ -62,12 +76,12 @@ async function handle(req: Request): Promise<unknown> {
       return id;
     }
     case 'bulkLoad.add':
-      await loader(req.loader).add(req.batch);
+      await loader(req.loader).add(req.batch, req.progress ? { onProgress: progressTo(id) } : {});
       return null;
     case 'bulkLoad.commit': {
       const l = loader(req.loader);
       loaders.delete(req.loader);
-      return l.commit();
+      return l.commit(req.progress ? { onProgress: progressTo(id) } : {});
     }
     case 'bulkLoad.abort':
       await loaders.get(req.loader)?.abort();
@@ -184,7 +198,7 @@ scope.onmessage = (ev: MessageEvent<{ id: number; req: Request }>) => {
   queue = queue.then(async () => {
     let reply: Reply;
     try {
-      reply = { id, ok: true, result: await handle(req) };
+      reply = { id, ok: true, result: await handle(req, id) };
     } catch (err) {
       reply = { id, ok: false, error: toShape(err) };
     }

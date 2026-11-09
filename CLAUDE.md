@@ -61,7 +61,7 @@ await NeuroneDB.list(); await NeuroneDB.delete(name); // bases présentes [{ nam
 await db.ensureCollection('liens', { edges: { from: 'source', to: 'cible', at: 'date' } }); // avant la 1re écriture
 const load = await db.bulkLoad('calls', { edges: DEFAULT_EDGE_FIELDS }); // collection neuve ; documents simples sans `edges`
 await load.add([{ id, from, to, at }]);             // documents JSON `{ id, ... }`, par lots
-await load.commit();                                // un segment par lot de bulkChunkDocs, publiés d'un coup puis compactés
+await load.commit({ onProgress });                  // un segment par lot de bulkChunkDocs, publiés d'un coup puis compactés ; avancement { step, done, total }
 await db.putMany('calls', docs);                    // une transaction du delta par appel (grouper les écritures)
 await db.deleteMany('calls', ids);
 await db.writeMany([{ collection: 'liens', delete: ids }, { collection: 'fiches', put: docs }]); // plusieurs collections, une transaction

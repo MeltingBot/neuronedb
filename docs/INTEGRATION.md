@@ -117,7 +117,9 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
 - **Imports massifs** (ForeNeurone) : `bulkLoad` sur une collection **neuve ou vide**, par lots de
   `add`, puis `commit` (tout est publié d'un coup ; `abort` abandonne). Les ajouts suivants passent par
   `writeMany`. Un `commit` de plusieurs lots réunit ensuite les segments : la base ne répond pas
-  pendant ce temps (§11).
+  pendant ce temps (§11). `commit({ onProgress })` en donne l'avancement (`CommitProgress`, au plus
+  tous les 100 ms par étape) : `write` (dernier lot écrit), `index` (ses index, n sur total), `merge`
+  (documents relus pendant la fusion des lots, sur total), `mergeIndex` (index fusionnés, n sur total).
 - Le vidage du journal en segment et la compaction par niveaux sont automatiques. `compact(c)` réunit
   tout en un segment : à lancer au repos, car la base ne répond pas pendant sa durée.
 - La place des suppressions et des réécritures revient d'elle-même : le journal est vidé dès que ses

@@ -208,6 +208,8 @@ export interface MergeOptions {
   indexes: readonly IndexSpec[];
   /** Masques que les segments fusionnés portent sur d'autres segments : le segment fusionné les porte à son tour. */
   carryMasks?: readonly SegmentMask[];
+  /** Avancement : documents relus (`merge`, tous les 4 096), puis index écrits (`mergeIndex`). */
+  onProgress?: (p: { step: 'merge' | 'mergeIndex'; done: number; total: number }) => void;
 }
 
 async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): Promise<SegmentMeta> {
@@ -393,6 +395,10 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   // sont pas des champs d'arête), en mémoire comme à l'écriture d'un segment.
   const points = opts.indexes.filter((x) => x.kind === 'point' || x.kind === 'ngram' || x.kind === 'words' || x.kind === 'geo').map((x) => new IndexBuilder(x));
   let docs = 0;
+  // Documents à relire (versions masquées comprises) : la borne de l'avancement
+  const toRead = sources.reduce((n, { seg }) => n + seg.meta.docs, 0);
+  let read = 0;
+  opts.onProgress?.({ step: 'merge', done: 0, total: toRead });
   for (;;) {
     await fillAll(cur);
     let min: string | undefined;
@@ -406,6 +412,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
       const h = cur[s]!.head;
       if (h === undefined || h.id !== min) continue;
       cur[s]!.next();
+      if (++read % 4096 === 0) opts.onProgress?.({ step: 'merge', done: read, total: toRead });
       if (sources[s]!.masks?.has(min)) continue;
       if (live !== null) throw new NeuroneDBError('CORRUPT', `Compaction : deux versions visibles de ${min}`);
       live = { s, body: h.body, pos: h.pos, at: h.at };
@@ -445,16 +452,23 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   }
   files.masks = await ws.whole(encoder.encode(JSON.stringify((opts.carryMasks ?? []).map((x) => [x.seg, x.id, x.u, x.v, x.at]))));
 
+  opts.onProgress?.({ step: 'merge', done: toRead, total: toRead });
+
   // ---------- 4. index : fusion des index triés de chaque segment, écriture des index de points ----------
   const indexes: Record<string, SegmentIndexFiles> = {};
+  const sortedSpecs = opts.indexes.filter((spec) => !(spec.kind === 'point' || spec.kind === 'ngram' || spec.kind === 'words' || spec.kind === 'geo'));
+  const indexTotal = points.length + sortedSpecs.length;
+  let indexDone = 0;
+  const indexStep = () => opts.onProgress?.({ step: 'mergeIndex', done: indexDone++, total: indexTotal });
   for (const b of points) {
+    indexStep();
     indexes[specKey(b.spec)] =
       b.spec.kind === 'ngram' || b.spec.kind === 'words'
         ? await writeNgramIndex(ws.dir, ws.ring, ws.blockBytes, b.grams)
         : await writePointIndex(ws.dir, ws.ring, ws.blockBytes, b.xs, b.ys, b.rows, b.spec.kind === 'geo');
   }
-  for (const spec of opts.indexes) {
-    if (spec.kind === 'point' || spec.kind === 'ngram' || spec.kind === 'words' || spec.kind === 'geo') continue;
+  for (const spec of sortedSpecs) {
+    indexStep();
     const key = specKey(spec);
     const out = await StringStream.open(ws);
     let maxSpan = 0;

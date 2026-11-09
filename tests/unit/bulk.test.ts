@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
-import { DEFAULT_EDGE_FIELDS, Engine, type Doc, type EdgeInput, type EngineOptions } from '../../src/engine';
+import { DEFAULT_EDGE_FIELDS, Engine, type CommitProgress, type Doc, type EdgeInput, type EngineOptions } from '../../src/engine';
 import { MemoryDir } from '../../src/storage/fs';
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 3 + 11) & 0xff);
@@ -87,6 +87,36 @@ describe('Chargement en masse par lots', () => {
       db.close();
     });
   }
+
+  it('avancement de la validation : dernier lot, ses index, fusion des lots, index fusionnés', async () => {
+    const dir = new MemoryDir();
+    const db = await Engine.open(dir, { key: KEY, blockBytes: 256, bulkChunkDocs: 5000 });
+    await db.ensureCollection('d');
+    await db.ensurePointIndex('d', 'pos', { x: 'x', y: 'y' });
+    await db.ensureIndex('d', 'ville');
+    const l = await db.bulkLoad('d');
+    const N = 12_000;
+    // Les lots complets écrits pendant l'ajout : leur avancement aussi
+    const adding: CommitProgress[] = [];
+    await l.add(Array.from({ length: N }, (_, i) => ({ id: `e${String(i).padStart(6, '0')}`, x: i % 100, y: Math.floor(i / 100), ville: ['Lyon', 'Lille'][i % 2]! })), { onProgress: (p) => adding.push({ ...p }) });
+    expect(adding.filter((p) => p.step === 'write' && p.done === 1)).toHaveLength(2);
+    expect(adding.filter((p) => p.step === 'index')).toHaveLength(4);
+    const seen: CommitProgress[] = [];
+    await l.commit({ onProgress: (p) => seen.push({ ...p }) });
+    const steps = [...new Set(seen.map((p) => p.step))];
+    expect(steps).toEqual(['write', 'index', 'merge', 'mergeIndex']);
+    // Chaque étape avance sans reculer, dans ses bornes ; la fusion relit les 12 000 documents des 3 lots
+    for (const step of steps) {
+      const of = seen.filter((p) => p.step === step);
+      for (let i = 1; i < of.length; i++) expect(of[i]!.done).toBeGreaterThanOrEqual(of[i - 1]!.done);
+      for (const p of of) expect(p.done).toBeLessThanOrEqual(p.total);
+    }
+    expect(seen.filter((p) => p.step === 'merge').at(-1)).toEqual({ step: 'merge', done: N, total: N });
+    expect(seen.filter((p) => p.step === 'merge').length).toBeGreaterThan(2);
+    expect(seen.find((p) => p.step === 'mergeIndex')!.total).toBe(2);
+    expect((await db.find('d', { where: { ville: 'Lyon' }, limit: 1 })).docs).toHaveLength(1);
+    db.close();
+  });
 
   it('panne pendant un lot, puis abandon : la base reste à la génération précédente', async () => {
     const dir = new MemoryDir();

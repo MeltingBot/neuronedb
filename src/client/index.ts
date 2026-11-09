@@ -1,14 +1,14 @@
 // Client du thread principal : proxy RPC vers le Worker de la base. Rien n'est chargé à l'import ;
 // le Worker est créé à `open()` et terminé à `close()`.
 
-import type { CollectionInfo, Contact, Doc, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
+import type { CollectionInfo, CommitProgress, Contact, Doc, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
 import type { Condition } from '../indexes/fields';
 import type { QueryExpr } from '../planner/query';
 import type { IndexExpr, IntervalExpr } from '../indexes/specs';
 import type { Rect } from '../storage/points';
 import { isBaseName, unpackAdjacent, type PackedAdjacent } from '../shared';
 import { fromShape, NeuroneDBError } from '../errors';
-import type { LiveEvent, Reply, Request } from '../protocol';
+import type { LiveEvent, ProgressEvent, Reply, Request } from '../protocol';
 
 export interface OpenOptions {
   /** Nom de la base (lettres, chiffres, « . », « _ », « - ») : un répertoire OPFS par base. */
@@ -39,12 +39,25 @@ export interface OpenOptions {
 
 class Rpc {
   private next = 1;
-  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; onProgress?: (p: CommitProgress) => void }>();
   /** Abonnements ouverts : rappels de l'hôte, par id d'abonnement. */
   readonly live = new Map<number, { onResult: (r: unknown) => void; onError?: (e: NeuroneDBError) => void }>();
 
   constructor(readonly worker: Worker) {
-    worker.onmessage = (ev: MessageEvent<Reply | LiveEvent>) => {
+    worker.onmessage = (ev: MessageEvent<Reply | LiveEvent | ProgressEvent>) => {
+      if ('progress' in ev.data) {
+        const { progress, step, done, total } = ev.data;
+        const p = this.pending.get(progress);
+        // Une exception du rappel de l'hôte ne casse pas le canal : elle est relancée hors du traitement.
+        try {
+          p?.onProgress?.({ step: step as CommitProgress['step'], done, total });
+        } catch (err) {
+          queueMicrotask(() => {
+            throw err;
+          });
+        }
+        return;
+      }
       if ('live' in ev.data) {
         const e = ev.data;
         const s = this.live.get(e.live);
@@ -73,10 +86,10 @@ class Rpc {
     };
   }
 
-  call<T>(req: Request, transfer: Transferable[] = []): Promise<T> {
+  call<T>(req: Request, transfer: Transferable[] = [], onProgress?: (p: CommitProgress) => void): Promise<T> {
     const id = this.next++;
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, ...(onProgress ? { onProgress } : {}) });
       this.worker.postMessage({ id, req }, transfer);
     });
   }
@@ -95,12 +108,19 @@ export class BulkLoad {
     private readonly id: number,
   ) {}
 
-  add(batch: Doc[]): Promise<void> {
-    return this.rpc.call({ op: 'bulkLoad.add', loader: this.id, batch });
+  /** Ajoute un lot ; quand il complète un segment, `onProgress` donne l'avancement de son écriture (`write`, `index`). */
+  add(batch: Doc[], opts: { onProgress?: (p: CommitProgress) => void } = {}): Promise<void> {
+    const { onProgress } = opts;
+    return this.rpc.call({ op: 'bulkLoad.add', loader: this.id, batch, ...(onProgress ? { progress: true as const } : {}) }, [], onProgress);
   }
 
-  commit(): Promise<{ nodes: number; docs: number; segments: number }> {
-    return this.rpc.call({ op: 'bulkLoad.commit', loader: this.id });
+  /**
+   * Écrit le dernier lot et publie le chargement ; plusieurs lots sont ensuite fusionnés en un seul
+   * segment. `onProgress` : avancement de ces étapes (CommitProgress), au plus tous les 100 ms.
+   */
+  commit(opts: { onProgress?: (p: CommitProgress) => void } = {}): Promise<{ nodes: number; docs: number; segments: number }> {
+    const { onProgress } = opts;
+    return this.rpc.call({ op: 'bulkLoad.commit', loader: this.id, ...(onProgress ? { progress: true as const } : {}) }, [], onProgress);
   }
 
   abort(): Promise<void> {
