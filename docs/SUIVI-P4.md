@@ -777,6 +777,16 @@ moteur.
     formulaire 4,5 s, carte 1,4 s, première recherche 1,4 s.
   - [x] DataLake vide (copie `e7a5989`, demande de l'utilisateur) : ni onglet ni panneau, un DataLake
     ouvert se referme ; « pas encore lu » distingué de « aucune masse » pour ne rien refermer à tort.
+  - [x] **Mémoire de l'onglet à la lecture d'un gros CSV** (copie `d7ffcaa`, demande de l'utilisateur) :
+    lignes créées en copiant un modèle à toutes les colonnes (créées vides puis remplies clé par clé, elles
+    prenaient la forme lente du moteur JavaScript : 1,3 Go pour 823 982 lignes de 23 colonnes, 0,2 Go
+    ainsi) ; valeurs répétées d'une colonne partagées ; valeurs gardées détachées du texte du fichier
+    (qu'une seule d'entre elles retenait en entier, 366 Mo) ; la page lâche le texte une fois lu. Node :
+    2 137 → 598 Mo retenus ; Chromium : pic 857 Mo (environ 1,7 Go avant), 371 Mo formulaire affiché,
+    52 Mo après l'import. Reste (non fait) : lire le fichier en octets sans construire le texte entier
+    (pic encore abaissé d'environ 366 Mo sur ce fichier, non mesuré), et la même chose pour un gros JSON.
+  - [ ] Zone tracée sur la carte du DataLake ; ZNQuery sur le DataLake (demande de l'utilisateur,
+    2026-11-09 ; deux agents en cours).
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
