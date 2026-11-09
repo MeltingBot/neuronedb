@@ -662,3 +662,29 @@ moteur.
     liens d'une table de liens en UUID (un réimport les double) ; seuils comptés en enregistrements ;
     dates des propriétés en texte ISO ; tag gardé en `kind` sans famille de tags ; boucle gardée (le
     canevas en fait un événement).
+- [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
+  fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
+  `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
+  - Curseur de reprise demandé par le client dans l'URL (`since=<époque>:<seq>`), trames en clair
+    (marqueur `0xE5 0x51`) envoyées aux seuls clients qui le demandent ; un client ancien reçoit les
+    messages tels quels. Le marqueur ne révèle que la nature « instantané », le nombre et la taille des
+    morceaux, le rythme et la séquence attribuée par le relais.
+  - Retrait des anciens messages seulement sous un point de reprise **complet** posé par un client à
+    jour ; sans point au-delà des limites : le relais cesse de garder (relayé en direct aux présents),
+    avertit l'émetteur (`SyncState.relayNotKeeping`, pas encore affiché).
+  - Réponse au SyncStep1 en morceaux d'au plus 1 Mio, un en vol, accusé par un SyncStep1 standard ;
+    réception sérialisée ; `waitForSync` attend tant que des morceaux arrivent ; `unshare()` et les
+    points de reprise par le même chemin.
+  - Tests : relais 21 (mémoire et Redis en conteneur jetable), vitest de la copie 1647, e2e de
+    collaboration et de stockage 11. Vérifié en plus : nouveau client face à l'**ancien relais**
+    (déployé aujourd'hui) : deux pairs se synchronisent, petit et gros dossier (6 Mo, découpé), salle
+    asynchrone ou non, sans fermeture 1009. Non vérifié : vrai déploiement (Traefik, Internet), Firefox
+    et Safari, vraie version ancienne de ZN face au nouveau relais (simulée par un client brut).
+  - **Réglages du serveur à changer au redéploiement** : `BUFFER_AGE_HOURS` change de sens (inactivité
+    au bout de laquelle une salle est supprimée en entier ; 720 h par exemple) ; `BUFFER_SIZE_MB` au moins
+    3 fois le plus gros dossier ; `BUFFER_MAX_MSGS` à monter (chaque présence, toutes les 15 s par client,
+    est gardée jusqu'au point suivant) ; `CHECKPOINT_AFTER_MB`, `CHECKPOINT_MIN_INTERVAL_S` ; `REDIS_URL`
+    fortement conseillé ; `MAX_MESSAGE_SIZE_MB` peut rester à 100 ; l'image copie maintenant `roomlog.js`.
+  - Restent : grosses modifications locales en direct (un import) encore en un message ; N pairs
+    répondent chacun à un arrivant ; salle de clients anciens sans point de reprise ; affichage de
+    `relayNotKeeping` ; un seul processus relais par Redis ; épingler `yjs` à `~13.6` ?
