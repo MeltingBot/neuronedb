@@ -427,7 +427,15 @@ les vues pilotées par requête servent les trois.
     exclusions, masqués ; cas difficiles comptés ; le test échoue si on retire la recherche des grands
     éléments). « Dans la zone » est défini sur les données stockées : boîte grandie trois fois (degré),
     enfants par leurs groupes, groupes au-dessus, autre extrémité des liens. Index ajoutés : `isGroup`,
-    `visual.customWidth/Height`. Temps de collecte : non mesuré.
+    `visual.customWidth/Height`.
+    Mesure (Node, moteur en mémoire chiffré, 100 000 éléments sur une grille, 150 000 liens au hasard,
+    base de 152 Mio ; indicatif, pas le navigateur) : zone d'un écran (2000 × 1200, ~440 éléments)
+    40 à 75 ms ; zone de 6000 × 3600 (~3200 éléments et leurs ~2400 liens) 340 à 700 ms, dont 0 à
+    200 ms de déchiffrement selon le cache (64 ou 512 Mio), le reste en lecture des documents et calcul
+    (~0,1 ms par élément à chaud). Les documents sont rangés par id dans les segments : une zone touche
+    des blocs dispersés (un bloc de 64 Kio déchiffré pour un document d'environ 700 octets). Piste,
+    non mesurée : ranger les corps par une clé de proximité. En pratique : collecte pour une vue
+    rapprochée, vue d'ensemble (densité) au-delà de quelques milliers d'éléments, comme aujourd'hui.
   - [ ] (3) Branchement derrière `zn:view:engine`.
 - [ ] **Chronologie par la période** : squelette compact de tous les items (rangs, total, bornes,
   densité, histogramme en heure locale) et lignes complètes pour les seuls items visibles, par
