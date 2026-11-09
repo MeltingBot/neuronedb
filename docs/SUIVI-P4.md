@@ -648,3 +648,17 @@ moteur.
   « les N seront tous importés ». Corrigé dans la copie : message juste, nombre écarté annoncé avant et
   après. Importer tout dans le Y.Doc ne tiendrait pas (≈ 5,8 Ko par élément, plusieurs Go) : la voie est
   la masse hors Y.Doc (étape 6), avec un import qui y écrit directement.
+- [x] **Import en masse depuis le formulaire d'import** (copie, `services/massImport.ts`, 2026-11-09) :
+  au-delà de 20 000 enregistrements, choix « Sur le canevas / En masse » (canevas par défaut) ; au-delà de
+  100 000, la masse seulement (placement de ce volume sur le canevas : non mesuré ; l'onglet a saturé à
+  823 982). Conversion et écriture par lots de 10 000 dans `importedElements` / `importedLinks`, sans
+  Element ZN ni Y.Doc ; `bulkLoad` si la collection est vide, sinon `putMany` ; nouveau bloc sur une
+  grille sous la masse existante ; ce que la masse ne porte pas (pivots, pièces jointes, zones, sous-
+  tableaux, événements…) est dit et désactivé. Tests Node (16) et e2e de la copie verts (29) ; navigateur
+  sur 800 000 lignes réelles : non mesuré. Limites : pas de synchronisation en collaboration, pas
+  d'annulation, un import interrompu peut laisser une partie écrite (le message le dit).
+  - À trancher : ids des tables à champ id `<chemin de table>#<id>` (renommer le fichier change le
+    préfixe) ; extrémités par valeur partagées entre tables et imports (le canevas les sépare par table) ;
+    liens d'une table de liens en UUID (un réimport les double) ; seuils comptés en enregistrements ;
+    dates des propriétés en texte ISO ; tag gardé en `kind` sans famille de tags ; boucle gardée (le
+    canevas en fait un événement).
