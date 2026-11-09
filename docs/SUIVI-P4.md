@@ -736,6 +736,9 @@ moteur.
     - Facettes : champs à peu de valeurs (64 au plus, texte) gardés dans `importedMeta/facets` ; un mot qui
       en est une valeur filtre les résultats des autres mots (« rennes orange »), panneau et Matrice ; un
       mot de chiffres reste un mot du texte. Si tous les mots sont des facettes : recherche en texte.
+      Corrigé (`5357bb0`) : un mot de facette porté par le libellé ou un champ cherchable garde son sens
+      de texte (« orange 84100 » : la commune, tous opérateurs) ; le panneau dit les filtres appliqués ;
+      les petits mots courants (« en », « de »…) ne filtrent jamais.
     - Correction en route : une demande d'ouverture dans le panneau attend qu'il la prenne (le clic sur la
       carte ou la Timeline n'ouvrait rien quand le panneau n'était pas sur cet onglet).
   - [ ] **Taille : base de 523 Mo pour un CSV de 194 Mo** (2,7 fois). Mesuré sur 200 000 lignes de
