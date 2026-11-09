@@ -722,7 +722,10 @@ moteur.
       en masse. Hors DataLake, plus de masse sur le canevas ni sur la carte.
     - Canevas : la masse, les éléments portés au graphe en accent à leur place dans la masse ; un point
       cliqué s'ouvre dans le panneau ; rien ne se crée par double-clic. Carte : la masse et les éléments
-      portés. Les sites restent en grille sur le canevas (question posée une fois, sans réponse).
+      portés. Canevas en disposition géographique, à l'essai (accord de l'utilisateur, « à voir si c'est
+      utile visuellement » ; copie `2738e31`) : sélecteur Grille / Géographique, Mercator à 10 000 unités
+      par degré, lu par l'index géographique, rien d'écrit. Corrigé en route : vue rapprochée d'une masse
+      sans liens (lecture des liens refusée, rien d'affiché).
     - Timeline : date des éléments au premier champ date qui varie (`t`), date des liens copiée dans `t`,
       index de points sur (t, t) : histogramme par grille d'une ligne (500 000 liens : 14 à 36 ms, +9,7 Mo
       d'index), éléments d'une période par boîte ; barres et plage glissée pour resserrer, liste d'au plus
