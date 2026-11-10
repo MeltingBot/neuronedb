@@ -163,6 +163,68 @@ describe('query', () => {
     indexed.close();
   });
 
+  it('un « et » d’une branche étroite et de branches larges : les larges ne sont pas lues, mêmes réponses ; leur négation reste servie par les index', async () => {
+    const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 2000 });
+    await db.ensureCollection('c');
+    for (const p of ['op', 'st', 'commune']) await db.ensureIndex('c', p);
+    const docOf = (i: number): Doc => ({ id: `d${String(i).padStart(5, '0')}`, op: `o${i % 4}`, st: i % 10 === 0 ? 'projet' : 'service', commune: `c${Math.floor(i / 20)}` });
+    const model = new Map<string, Doc>();
+    // Segments puis delta : 6 000 en segments, 500 dans le delta
+    for (let start = 0; start < 6500; start += 500) {
+      const docs = Array.from({ length: 500 }, (_, k) => docOf(start + k));
+      await db.putMany('c', docs);
+      for (const d of docs) model.set(d.id, d);
+    }
+    await db.deleteMany('c', ['d00041', 'd06402']);
+    model.delete('d00041');
+    model.delete('d06402');
+    const read = vi.spyOn(db as unknown as { findKeysBySpec: (...a: unknown[]) => unknown }, 'findKeysBySpec');
+    const want = (e: QueryExpr) => [...model.values()].filter((d) => matches(d, compileQuery(e))).map((d) => d.id).sort();
+    for (const commune of ['c2', 'c320', 'c999']) {
+      const e: QueryExpr = { and: [{ path: 'op', op: 'eq', value: 'o1' }, { path: 'st', op: 'eq', value: 'service' }, { path: 'commune', op: 'eq', value: commune }] };
+      read.mockClear();
+      expect(await all(db, e, 1000)).toEqual(want(e));
+      // La commune seule est lue dans l'index ; opérateur et statut, larges, sont revérifiés sur les documents
+      expect(read.mock.calls.map((c) => (c[2] as { path: string }).path)).toEqual(['commune']);
+      const not = { not: e };
+      const r = await db.query('c', not, { limit: 100_000, indexOnly: true });
+      expect(r.unplanned).toBeUndefined();
+      expect(r.ids).toEqual(want(not));
+    }
+    read.mockRestore();
+    db.close();
+  });
+
+  it('une requête lue page par page garde son plan, mais le refait après une écriture', async () => {
+    const db = await Engine.open(new MemoryDir());
+    await db.ensureCollection('c');
+    await db.ensureIndex('c', 'k');
+    const docs = Array.from({ length: 300 }, (_, i) => ({ id: `d${String(i).padStart(3, '0')}`, k: i % 3 }));
+    await db.putMany('c', docs);
+    const e: QueryExpr = { path: 'k', op: 'eq', value: 1 };
+    const plan = vi.spyOn(db as unknown as { planQuery: (...a: unknown[]) => unknown }, 'planQuery');
+    const first = await db.query('c', e, { limit: 40 });
+    const second = await db.query('c', e, { limit: 40, after: first.next });
+    expect(second.ids[0]).toBe('d121');
+    expect(plan).toHaveBeenCalledTimes(1);
+    // Une écriture entre deux pages : un document en sort, un autre y entre, la page suivante le voit
+    await db.putMany('c', [{ id: 'd163', k: 0 }, { id: 'd164', k: 1 }]);
+    const third = await db.query('c', e, { limit: 40, after: second.next });
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(third.ids.slice(0, 4)).toEqual(['d241', 'd244', 'd247', 'd250']);
+    expect(second.ids.at(-1)).toBe('d238');
+    const rest = await all(db, e, 1000);
+    expect(rest).toContain('d164');
+    expect(rest).not.toContain('d163');
+    // Une autre requête entre deux pages : le plan de la première n'est pas repris pour la seconde
+    const a = await db.query('c', e, { limit: 10 });
+    await db.query('c', { path: 'k', op: 'eq', value: 2 }, { limit: 10 });
+    const b = await db.query('c', e, { limit: 10, after: a.next });
+    expect(b.ids.every((id) => docs.find((d) => d.id === id)?.k === 1 || id === 'd164')).toBe(true);
+    plan.mockRestore();
+    db.close();
+  });
+
   it('le sens de chaque opérateur', () => {
     const docs: Doc[] = [
       { id: 'a', name: 'Émilie', tags: ['Rouge', 'vert'], n: 2, a: { b: null } },

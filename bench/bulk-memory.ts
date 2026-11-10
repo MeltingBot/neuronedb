@@ -9,12 +9,12 @@
 // Écrit bench/results/<date>-bulk-memory-node[-label].json.
 
 import { spawnSync } from 'node:child_process';
-import { closeSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, platform, release, tmpdir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { DEFAULT_BULK_CHUNK_BYTES, DEFAULT_BULK_CHUNK_DOCS, Engine } from '../src/engine';
-import { FileNotFoundError, type Dir, type SyncFile } from '../src/storage/fs';
+import { NodeDir } from './nodedir';
 
 const { values } = parseArgs({
   options: {
@@ -26,42 +26,6 @@ const { values } = parseArgs({
   },
 });
 const root = resolve(import.meta.dirname, '..');
-
-/** Répertoire sur disque, fichiers lus et écrits par position (comme OPFS dans le Worker). */
-class NodeDir implements Dir {
-  constructor(private readonly path: string) {
-    mkdirSync(path, { recursive: true });
-  }
-  async open(name: string, create: boolean): Promise<SyncFile> {
-    const p = join(this.path, name);
-    try {
-      closeSync(openSync(p, create ? 'a+' : 'r+'));
-    } catch (e) {
-      if ((e as { code?: string }).code === 'ENOENT') throw new FileNotFoundError(name);
-      throw e;
-    }
-    const fd = openSync(p, 'r+');
-    return {
-      name,
-      size: () => fstatSync(fd).size,
-      read: (b, at) => readSync(fd, b, 0, b.length, at),
-      write: (b, at) => writeSync(fd, b, 0, b.length, at),
-      truncate: (n) => ftruncateSync(fd, n),
-      flush: () => fsyncSync(fd),
-      close: () => closeSync(fd),
-    };
-  }
-  async remove(name: string): Promise<void> {
-    try {
-      unlinkSync(join(this.path, name));
-    } catch {
-      // déjà absent
-    }
-  }
-  async list(): Promise<string[]> {
-    return readdirSync(this.path);
-  }
-}
 
 interface Case {
   kind: 'elements' | 'links';

@@ -484,6 +484,13 @@ class Collection {
  * de quelques milliers d'ids d'extrémités) : 12 s par l'index, moins d'une demi-seconde en relisant.
  */
 const PLAN_IN_MAX = 1000;
+/**
+ * Une branche d'un « et » dont l'index compte plus de PLAN_SKIP_RATIO fois les candidats déjà trouvés
+ * n'est pas lue : ces candidats sont revérifiés sur leurs documents (au plus PLAN_VERIFY_MAX), moins cher
+ * que de parcourir sa plage (`bench/query-and.ts`).
+ */
+const PLAN_SKIP_RATIO = 32;
+const PLAN_VERIFY_MAX = 20_000;
 
 /** Mots du vocabulaire au plus qu'un mot d'un texte approché peut désigner pour restreindre les candidats. */
 const FUZZY_TERMS = 2000;
@@ -2170,16 +2177,42 @@ export class Engine {
     const limit = Engine.limitOf(opts.limit, 1000, 100_000, 'query');
     const after = opts.after ?? null;
     if (after !== null && typeof after !== 'string') throw new NeuroneDBError('INVALID', 'query : after doit être un id');
-    const plan = await this.planQuery(collection, c, compiled);
+    // La page suivante d'une même requête reprend les candidats de la précédente, tant que la collection
+    // n'a pas changé : le plan n'est pas refait à chaque page
+    const key = JSON.stringify(expr);
+    const stamp = this.stamps.get(collection) ?? 0;
+    const kept = this.keptPlan;
+    this.keptPlan = null;
+    let plan: { sorted: string[]; exact: boolean } | null;
+    if (after !== null && kept !== null && kept.collection === collection && kept.key === key && kept.stamp === stamp) plan = kept;
+    else {
+      const p = await this.planQuery(collection, c, compiled);
+      plan = p === null ? null : { sorted: [...p.ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), exact: p.exact };
+    }
     // Sans candidats des index, la collection serait relue : refusé si l'appelant le demande
     if (plan === null && opts.indexOnly === true) return { ids: [], next: null, unplanned: true };
     const out: string[] = [];
     if (plan !== null) {
-      const cands = [...plan.ids].filter((id) => after === null || id > after).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-      if (plan.exact) {
-        const page = cands.slice(0, limit);
-        return { ids: page, next: cands.length > limit ? page[page.length - 1]! : null };
+      const all = plan.sorted;
+      let from = 0;
+      if (after !== null) {
+        let hi = all.length;
+        while (from < hi) {
+          const mid = (from + hi) >> 1;
+          if (all[mid]! <= after) from = mid + 1;
+          else hi = mid;
+        }
       }
+      const keep = (next: string | null) => {
+        if (next !== null) this.keptPlan = { collection, key, stamp, sorted: all, exact: plan.exact };
+      };
+      if (plan.exact) {
+        const page = all.slice(from, from + limit);
+        const next = all.length - from > limit ? page[page.length - 1]! : null;
+        keep(next);
+        return { ids: page, next };
+      }
+      const cands = all.slice(from);
       for (let i = 0; i < cands.length && out.length <= limit; i += 1000) {
         const chunk = cands.slice(i, i + 1000);
         const docs = await this.getMany(collection, chunk);
@@ -2195,28 +2228,50 @@ export class Engine {
       }
     }
     const page = out.slice(0, limit);
-    return { ids: page, next: out.length > limit ? page[page.length - 1]! : null };
+    const next = out.length > limit ? page[page.length - 1]! : null;
+    if (plan !== null && next !== null) this.keptPlan = { collection, key, stamp, sorted: plan.sorted, exact: plan.exact };
+    return { ids: page, next };
   }
 
   /**
    * Candidats d'une requête par les index de champ : null si l'index n'en donne pas (le parcours
    * décide) ; `exact` si ces candidats sont exactement les réponses, sans revérification.
    */
-  private async planQuery(collection: string, c: Collection, q: Compiled): Promise<{ ids: Set<string>; exact: boolean } | null> {
+  private async planQuery(collection: string, c: Collection, q: Compiled, needExact = false): Promise<{ ids: Set<string>; exact: boolean } | null> {
     if (q.kind === 'and') {
-      // Une branche après l'autre : le cache ne sert qu'une lecture à la fois
-      const plans: ({ ids: Set<string>; exact: boolean } | null)[] = [];
-      for (const x of q.children) plans.push(await this.planQuery(collection, c, x));
-      const known = plans.filter((p): p is { ids: Set<string>; exact: boolean } => p !== null).sort((a, b) => a.ids.size - b.ids.size);
-      if (known.length === 0) return null;
-      let ids = known[0]!.ids;
-      for (const p of known.slice(1)) ids = new Set([...ids].filter((id) => p.ids.has(id)));
-      return { ids, exact: known.length === plans.length && known.every((p) => p.exact) };
+      // La branche la plus étroite d'abord, par le compte de son index (sans le lire) ; une branche bien
+      // plus large que les candidats trouvés n'est pas lue, ils sont revérifiés (sauf réponse exacte exigée).
+      // Une branche après l'autre : le cache ne sert qu'une lecture à la fois.
+      const sized: { x: Compiled; size: number | null }[] = [];
+      for (const x of q.children) sized.push({ x, size: await this.leafSize(c, x) });
+      sized.sort((a, b) => (a.size ?? Infinity) - (b.size ?? Infinity));
+      let ids: Set<string> | null = null;
+      let exact = true;
+      for (const { x, size } of sized) {
+        if (!needExact && ids !== null && size !== null && ids.size <= PLAN_VERIFY_MAX && size > PLAN_SKIP_RATIO * ids.size) {
+          exact = false;
+          continue;
+        }
+        const p = await this.planQuery(collection, c, x, needExact);
+        if (p === null) {
+          exact = false;
+          continue;
+        }
+        exact &&= p.exact;
+        if (ids === null) ids = p.ids;
+        else {
+          const [small, large]: [Set<string>, Set<string>] = ids.size <= p.ids.size ? [ids, p.ids] : [p.ids, ids];
+          const both = new Set<string>();
+          for (const id of small) if (large.has(id)) both.add(id);
+          ids = both;
+        }
+      }
+      return ids === null ? null : { ids, exact };
     }
     if (q.kind === 'or') {
       const plans: { ids: Set<string>; exact: boolean }[] = [];
       for (const x of q.children) {
-        const p = await this.planQuery(collection, c, x);
+        const p = await this.planQuery(collection, c, x, needExact);
         if (p === null) return null;
         plans.push(p);
       }
@@ -2226,7 +2281,7 @@ export class Engine {
     }
     if (q.kind === 'not') {
       // Le complément d'une réponse exacte : tous les ids vivants, sauf elle (sans relire les documents)
-      const p = await this.planQuery(collection, c, q.child);
+      const p = await this.planQuery(collection, c, q.child, true);
       if (p === null || !p.exact) return null;
       const ids = await this.liveIds(c);
       for (const id of p.ids) ids.delete(id);
@@ -2477,6 +2532,45 @@ export class Engine {
    * (`exact` seulement pour le pliage 'all', le sien) ; un index exact, une comparaison sans pliage.
    * null : aucun index ne sert.
    */
+  /**
+   * Entrées qu'un index de champ donnerait pour une condition, comptées sans les lire (position des
+   * bornes dans chaque segment, dichotomie dans le delta) : un majorant (versions masquées comprises) ;
+   * null si la condition ne passe pas par un index de champ.
+   */
+  private async leafSize(c: Collection, q: Compiled): Promise<number | null> {
+    if (q.kind !== 'leaf') return null;
+    const { leaf } = q;
+    if (leaf.path === 'id' && (leaf.op === 'eq' || leaf.op === 'in') && leaf.fold === undefined && q.expr.plain) return leaf.op === 'eq' ? 1 : (leaf.value as Scalar[]).length;
+    if (!['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'between'].includes(leaf.op)) return null;
+    if (leaf.op === 'in' && (leaf.value as Scalar[]).length > PLAN_IN_MAX) return null;
+    const found = this.indexFor(c, q);
+    if (found === null) return null;
+    const fold = foldsAtCompare(found.spec);
+    const ranges = rangesOf(fold !== false ? foldCondition(found.cond, fold) : found.cond);
+    const key = specKey(found.spec);
+    const delta = c.docs.size > 0 ? c.deltaKeysSorted(key, (d) => fieldKeys(d, found.spec)) : [];
+    const below = (k: string) => {
+      let lo = 0;
+      let hi = delta.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (delta[mid]! < k) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    let n = 0;
+    for (const { lo, hi } of ranges) {
+      if (lo >= hi) continue;
+      for (const seg of c.segments) {
+        const idx = seg.indexes.get(key);
+        if (idx instanceof SortedIndex) n += (await idx.lowerBound(hi)) - (await idx.lowerBound(lo));
+      }
+      n += below(hi) - below(lo);
+    }
+    return n;
+  }
+
   private indexFor(c: Collection, q: CompiledLeaf): { spec: Extract<IndexSpec, { kind: 'field' }>; cond: Condition; exact: boolean; numbers: boolean } | null {
     const { leaf } = q;
     const raw = leaf.value!;
@@ -2969,7 +3063,13 @@ export class Engine {
   }
 
   /** Note des changements (état final par id ; absent : tout peut avoir changé) pour la prochaine réévaluation. */
+  /** Changements de données par collection (`touch`) : un plan gardé n'est repris que sur le même compte. */
+  private stamps = new Map<string, number>();
+  /** Candidats triés de la dernière requête paginée, pour sa page suivante. */
+  private keptPlan: { collection: string; key: string; stamp: number; sorted: string[]; exact: boolean } | null = null;
+
   private touch(collection: string, changes?: readonly (readonly [string, Doc | null])[], before?: Map<string, Doc | null>): void {
+    this.stamps.set(collection, (this.stamps.get(collection) ?? 0) + 1);
     if (this.subs.size === 0) return;
     let ch = this.dirty.get(collection);
     if (ch === undefined) this.dirty.set(collection, (ch = { final: new Map(), before: new Map(), all: false }));
