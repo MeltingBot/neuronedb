@@ -894,6 +894,12 @@ moteur.
     compris) ; son pic RSS au-delà est du ramasse-miettes en retard ; laissée telle quelle. Limites : champs cherchables et
     facettes devinés sur l'échantillon ; filtres comptés à l'import seulement ; un Parquet reste borné
     par la taille de ses groupes de lignes (pyarrow : jusqu'à 1 M de lignes par groupe, sans index).
+  - [x] Requêtes « et » du DataLake (2026-11-10, après une revue externe ; moteur `4833a9b`, décision 22 ;
+    copie `3a551ec`) : la branche la plus étroite d'abord, comptée dans l'index sans le lire, les branches
+    bien plus larges revérifiées sur les candidats ; plan gardé entre les pages. 1 M de documents : un « et »
+    avec une condition étroite 636 → 0 ms, 250 000 résultats par pages 2 093 → 783 ms. Branches neuronedb
+    `feat/segments-graphe`, `feat/parquet` et `feat/bulk-memoire` fusionnées dans `main` (avance rapide,
+    non poussé).
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
