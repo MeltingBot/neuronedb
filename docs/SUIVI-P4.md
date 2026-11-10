@@ -935,6 +935,10 @@ moteur.
     DataLake (type le plus fréquent, « ×n ») ; icône DataLake sur la carte d'un dossier ; colonnes d'une
     table de liens proposées sur l'extrémité qu'elles suivent (code de la commune → « Vers »). Les champs
     de l'élu (prénom, date de naissance) restent à rattacher à la main : un nom recouvre plusieurs personnes.
+  - [x] Suite (2026-11-10, copie `01f63eb`, `18ce58a`, `02ac0a8`) : libellés écrits une fois et caviardés,
+    outils du graphe masqués en DataLake ; « Localiser dans le DataLake » ; ajout non proposé pour un élément
+    déjà dans le graphe ; nœud pivot à l'import en masse, rattaché à l'existant par libellé (même tag) ou
+    par propriété (élément unique), ambiguïtés et absences comptées.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
