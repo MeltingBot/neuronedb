@@ -888,7 +888,10 @@ moteur.
     disque, RSS au pic : 1,5 Go par lots de 500 000, 0,8 Go par 100 000, 0,77 Go par 50 000 (la fusion
     finale domine alors) ; limite en octets à 64 ou 32 Mio : 1,1 et 1,0 Go ; mêmes durées. La copie ouvre
     ses bases avec `bulkChunkDocs: 100_000` (`ef89be2`) : pic de l'import dans Chromium 2 561 → 1 362 Mo
-    (122 → 129 s). Reste : la fusion finale (environ 0,8 Go au pic), et le défaut du moteur. Limites : champs cherchables et
+    (122 → 129 s). Puis le moteur borne ses lots à 32 Mio de texte (`5a0d509`, décision 21, banc
+    `bench/bulk-memory.ts`) et la copie retire son réglage (`0722b85`) : pic **1 275 Mo, 106 s**. La fusion
+    finale retient 0,2 à 0,27 Go par million de documents (index de points reconstruits en mémoire, cache
+    compris) ; son pic RSS au-delà est du ramasse-miettes en retard ; laissée telle quelle. Limites : champs cherchables et
     facettes devinés sur l'échantillon ; filtres comptés à l'import seulement ; un Parquet reste borné
     par la taille de ses groupes de lignes (pyarrow : jusqu'à 1 M de lignes par groupe, sans index).
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
