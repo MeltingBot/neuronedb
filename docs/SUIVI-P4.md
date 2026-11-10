@@ -931,6 +931,10 @@ moteur.
   - [x] Suite (2026-11-10, copie `030cf49`, `0f4f9a6`, commit suivant) : liens dessinés tant que les
     points le sont (4 000 au lieu de 800 éléments) ; un lien cliqué ouvre une extrémité, ses liens avec
     l'autre dépliés ; champs placés sur les extrémités d'une table de liens cherchables (code INSEE).
+  - [x] Suite (2026-11-10, copie `6c45202` et commit suivant) : libellé des liens sur le canevas du
+    DataLake (type le plus fréquent, « ×n ») ; icône DataLake sur la carte d'un dossier ; colonnes d'une
+    table de liens proposées sur l'extrémité qu'elles suivent (code de la commune → « Vers »). Les champs
+    de l'élu (prénom, date de naissance) restent à rattacher à la main : un nom recouvre plusieurs personnes.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
