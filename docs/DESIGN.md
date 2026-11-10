@@ -34,6 +34,18 @@ Statut : version 0.0.0, non diffusée. P0, bancs de validation et **P1 terminés
 
 > 19. **Index de points filtrés : format 10** (2026-11-09, demande de l'utilisateur : la couleur du tag dominant dans les cases de densité du DataLake de ZN). `ensurePointIndex(c, nom, { x, y, where: { path, equals } })` : seuls les documents dont le champ `path` vaut exactement le texte `equals` entrent dans l'index (un index de positions par tag, compté par `gridCount`). Le filtre est lu au même endroit pour l'écriture des segments, la compaction et la fusion du delta (`pointOf`). Un moteur du format 9 ignorerait `where` et écrirait des index faux : le format passe à 10 ; l'étape 9 → 10 ne réécrit rien (numéro seul), testée sur la base figée du format 9 ; base figée du format 10 ajoutée. Coût non mesuré : chaque index filtré relit toute la collection à sa déclaration.
 >
+> 20. **Lecture Parquet, point d'entrée séparé `neuronedb/parquet`** (2026-11-10, demande de l'utilisateur, pour le DataLake de ZN ; `src/parquet/index.ts`).
+>     - **Rôle** : lecture seule. Le module rend le schéma et les lignes en documents JSON, par lots ; l'association des colonnes et l'écriture (`bulkLoad`) restent à l'hôte. Rien de propre à ZN.
+>     - **Paquet** : `dist/parquet.js`, 147 Ko (34 Ko compressé), qui embarque hyparquet 1.31.5 (lecteur), fflate 0.7.4 (gzip) et fzstd 0.1.1 (zstd). Tout est en JavaScript, sans WASM : hyparquet-compressors est écarté parce que son Snappy est en WASM. `dist/index.js` ne le charge jamais, ce que `test:browser` vérifie.
+>     - **Mémoire** : les colonnes d'un groupe sont décodées par `onChunk`, sans un objet par ligne, et les documents sont construits lot par lot. Un groupe de plus de 100 000 lignes qui a un index des pages est lu par tranches.
+>     - **Mesures** (Node, 2 M de lignes simulées, Snappy, 65 Mo, `bench/parquet.ts`, `bench/results/2026-11-09-parquet-node*.json`) :
+>       - groupes de 100 000 lignes : 780 000 lignes/s, pointe de 381 Mio pour le processus, contre 88 Mio sans rien lire ; 510 Mio à 6 M de lignes, la pointe est donc bornée ;
+>       - un seul groupe avec index des pages : 360 000 lignes/s, premier lot en 0,2 s, 693 Mio ; 657 Mio à 6 M de lignes ;
+>       - un seul groupe sans index des pages : 626 000 lignes/s, premier lot en 2,8 s, 986 Mio. **Non borné** : la pointe suit la taille du groupe.
+>     - **Avant** (objets ligne de tout le groupe, `parquetReadObjects`) : 1 258 Mio pour le seul groupe et 3,8 s au lieu de 2,5 s pour les groupes de 100 000.
+>     - **Non mesuré** : la lecture dans un navigateur (seulement vérifiée par `test:browser`), et un vrai fichier de données publiques.
+>     - **Limite** : un fichier à un seul grand groupe sans index des pages. La piste est la lecture colonne par colonne (`parquetScan`), à reprendre si un fichier réel le demande.
+>
 > Points ouverts, non mesurés : partitions et compaction, fusion du delta avec les segments à la lecture, vidage du delta en segment, hiérarchie de clés et noms de fichiers opaques, mémoire allouée bornée (§5), plusieurs clients sur une même base (§5).
 
 ## 1. Objectif

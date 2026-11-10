@@ -6,7 +6,7 @@
 // mesures de mémoire (bench/results/), sinon aucun résultat n'est écrit.
 
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { cpus, platform, release, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -42,6 +42,10 @@ const report = (name: string, ok: boolean, detail = '') => {
   if (!ok) failures++;
 };
 
+// Le point d'entrée principal ne charge jamais la lecture Parquet (elle n'est que dans dist/parquet.js).
+const mainEntry = await readFile(join(root, 'dist/index.js'), 'utf8');
+report('paquet : dist/index.js sans lecture Parquet', !/hyparquet|parquet\.js|fflate|fzstd/.test(mainEntry));
+
 // Pages servies depuis tests/browser/pages, le paquet depuis dist/.
 const server = await createServer({
   root: join(root, 'tests/browser/pages'),
@@ -50,6 +54,8 @@ const server = await createServer({
   // Isolement entre origines : requis par measureUserAgentSpecificMemory.
   server: { port: 5181, strictPort: true, fs: { allow: [root] }, headers: { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' } },
   resolve: { alias: { '/dist/': join(root, 'dist') + '/' } },
+  // Fichiers des tests servis tels quels (fetch), sous /parquet/…
+  publicDir: join(root, 'tests/fixtures'),
 });
 await server.listen();
 const url = (p: string) => `http://localhost:5181/${p}`;
@@ -65,6 +71,13 @@ try {
       await page.waitForFunction(() => (window as unknown as { __result?: unknown }).__result !== undefined, null, { timeout: 60_000 });
       const r = (await page.evaluate(() => (window as unknown as { __result: { ok: boolean; message?: string } }).__result))!;
       report(`${name} : API du paquet`, r.ok, r.message);
+      // 1 bis. Lecture Parquet depuis le paquet construit (dist/parquet.js).
+      const pq = await ctx.newPage();
+      await pq.goto(url('parquet.html'));
+      await pq.waitForFunction(() => (window as unknown as { __result?: unknown }).__result !== undefined, null, { timeout: 60_000 });
+      const rp = (await pq.evaluate(() => (window as unknown as { __result: { ok: boolean; message?: string } }).__result))!;
+      report(`${name} : lecture Parquet du paquet`, rp.ok, rp.message);
+      await pq.close();
       // 2. Un seul onglet par base.
       const tab = async (): Promise<Page> => {
         const p = await ctx.newPage();

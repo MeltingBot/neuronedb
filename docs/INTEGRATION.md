@@ -129,6 +129,45 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   lignes mortes (documents réécrits ou supprimés depuis) dépassent les vivantes et 512 lignes ; un
   segment dont au moins la moitié des lignes (et 512) sont supprimées est réécrit sans elles, dans
   l'écriture qui passe le seuil. En dessous, la place reste prise jusqu'à la compaction par niveaux.
+  Un segment dont toutes les lignes sont supprimées est retiré quel que soit leur nombre : une
+  collection vidée ne garde aucun fichier.
+
+### Lire un fichier Parquet (`neuronedb/parquet`)
+
+Point d'entrée à part, chargé seulement quand l'hôte l'importe (lecteur et décompresseurs embarqués,
+environ 147 Ko, 34 Ko compressé) ; `neuronedb` ne le charge jamais. Il lit le fichier, il n'écrit rien :
+l'hôte donne leur forme aux documents, puis les range (`bulkLoad`).
+
+```ts
+const { parquetInfo, parquetRows } = await import('neuronedb/parquet');
+const info = await parquetInfo(file);  // { columns: [{ name, type, nullable }], rows, rowGroups, codecs }
+for await (const { rows, done, total } of parquetRows(file, { batchRows: 5000, signal })) {
+  await load.add(rows.map(versDocument));  // l'association des colonnes reste à l'hôte
+}
+```
+
+- **Source** : un `File` (Blob), lu par tranches, jamais en entier ; ou des octets ; ou
+  `{ byteLength, slice }`. `parquetInfo` ne lit que le pied du fichier (au plus les 512 derniers Kio).
+- **Valeurs** :
+  - instants en ISO 8601 UTC, à la milliseconde ;
+  - dates en `AAAA-MM-JJ` ;
+  - entiers 64 bits en nombre s'ils sont exacts, sinon en chaîne ;
+  - nombres non finis en `null` ;
+  - binaire non annoté en texte s'il est de l'UTF-8 sans caractère de contrôle, sinon en base64 ;
+  - listes et structures gardées imbriquées ;
+  - géométries en GeoJSON.
+- **Compressions** : aucune, Snappy, gzip, zstd. Brotli, LZ4, LZO : `INVALID`, le codec nommé
+  (`info.codecs` permet de le dire avant de lire).
+- `columns` : seules ces colonnes sont décodées. `break` ou `signal` arrêtent la lecture
+  (`AbortError` au lot suivant).
+- **Mémoire** :
+  - un groupe de lignes est décodé en colonnes, et les documents sont construits lot par lot ;
+  - un grand groupe qui a un index des pages est lu par tranches de 100 000 lignes ;
+  - un grand groupe sans index des pages (défaut de pyarrow : jusqu'à environ 1 M de lignes par
+    groupe) est décodé d'un coup : environ 0,9 Gio pour 2 M de lignes en un seul groupe (DESIGN,
+    décision 20).
+- **Thread** : la lecture tourne là où l'hôte l'appelle. Pour ne pas figer l'interface, un Worker de
+  l'hôte est préférable (non mesuré dans un navigateur).
 
 ## 7. Lire
 
