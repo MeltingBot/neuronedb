@@ -69,6 +69,53 @@ async function build(n: number, path: string): Promise<void> {
   db.close();
 }
 
+/**
+ * Ventilation de ce que le moteur garde par structure (champs internes lus par réflexion) : octets des
+ * tableaux typés, chaînes comptées à 1 octet par caractère (identifiants ASCII) plus 16 d'en-tête et 8
+ * de case de tableau, entrées de Map comptées à 40 octets plus leurs chaînes. Estimation, à confronter
+ * à la mesure retenue (tas + ArrayBuffer) hors cache alloué.
+ */
+function breakdown(db: Engine): Record<string, number> {
+  const out: Record<string, number> = {};
+  const add = (k: string, b: number) => (out[k] = (out[k] ?? 0) + b);
+  const str = (s: string) => s.length + 24;
+  const strs = (a: readonly string[]) => a.reduce((n, s) => n + str(s), 16);
+  const f = (o: object, k: string) => (o as Record<string, unknown>)[k];
+  const collections = f(db, 'colls') as Map<string, object>;
+  for (const [name, c] of collections) {
+    for (const seg of f(c, 'segments') as object[]) {
+      add(`${name}.offsets (CSR)`, (f(seg, 'offsets') as Uint32Array).byteLength);
+      add(`${name}.fence (noms)`, strs(f(seg, 'fence') as string[]));
+      add(`${name}.docFence (ids)`, strs(f(seg, 'docFence') as string[]));
+      add(`${name}.bloom`, (f(f(seg, 'bloom') as object, 'bits') as Uint8Array).byteLength);
+      add(`${name}.cache de noms (anneau)`, (f(seg, 'order') as Int32Array).byteLength);
+      let names = 0;
+      for (const v of (f(seg, 'nameOf') as Map<number, string>).values()) names += 40 + str(v);
+      for (const k of (f(seg, 'idOf') as Map<string, number>).keys()) names += 40 + str(k);
+      add(`${name}.cache de noms (entrées)`, names);
+      for (const [key, idx] of f(seg, 'indexes') as Map<string, object>) {
+        const kind = idx.constructor.name;
+        const sorted = kind === 'NgramIndex' ? (f(idx, 'grams') as object) : idx;
+        let b = 0;
+        if (f(sorted, 'fence') !== undefined) b += strs(f(sorted, 'fence') as string[]);
+        if (f(idx, 'bounds') !== undefined) b += (f(idx, 'bounds') as Float64Array).byteLength;
+        if (f(idx, 'vocabulary') !== undefined && f(idx, 'vocabulary') !== null) b += strs(f(idx, 'vocabulary') as string[]);
+        add(`${name}.index ${kind} ${key.slice(0, 40)}`, b);
+      }
+    }
+    let delta = 0;
+    for (const [id, d] of f(c, 'docs') as Map<string, object>) delta += 40 + str(id) + 2 * JSON.stringify(d).length;
+    add(`${name}.miroir du delta (JSON ×2)`, delta);
+    let masks = 0;
+    for (const m of (f(c, 'masks') as Map<string, { byId: Map<string, unknown>; byNode: Map<number, Map<number, number[]>> }>).values()) {
+      for (const k of m.byId.keys()) masks += 40 + str(k) + 48;
+      for (const inner of m.byNode.values()) masks += 40 + inner.size * 72;
+    }
+    add(`${name}.masques`, masks);
+  }
+  return Object.fromEntries(Object.entries(out).filter(([, b]) => b >= 1 << 16).map(([k, b]) => [k, Math.round((b / 2 ** 20) * 10) / 10]));
+}
+
 async function measure(path: string): Promise<Record<string, unknown>> {
   const gc = (globalThis as { gc?: () => void }).gc!;
   const retained = () => {
@@ -83,6 +130,7 @@ async function measure(path: string): Promise<Record<string, unknown>> {
   const openMs = performance.now() - t;
   const opened = retained() - before;
   const st = db.stats();
+  const parts = breakdown(db);
   // Quelques lectures : recherche, requête, zone, voisinage (le cache se remplit)
   await db.search(EL, 'text', 'Commune 1234', { limit: 50 });
   await db.query(EL, { and: [{ path: 'properties.operateur', op: 'eq', value: 'SFR' }, { path: 'properties.statut', op: 'eq', value: 'En projet' }] }, { limit: 1000 });
@@ -91,7 +139,7 @@ async function measure(path: string): Promise<Record<string, unknown>> {
   const used = retained() - before;
   const segments = Object.fromEntries(Object.entries(st.collections).map(([k, v]) => [k, { segments: v.segments, docs: v.docs, deltaDocs: v.deltaDocs, masks: v.masks }]));
   db.close();
-  return { openMs: Math.round(openMs), retainedOpenMiB: MiB(opened), retainedAfterReadsMiB: MiB(used), engineResidentMiB: MiB(st.residentBytes), cacheAllocatedMiB: MiB(st.cacheAllocatedBytes), collections: segments };
+  return { openMs: Math.round(openMs), retainedOpenMiB: MiB(opened), retainedAfterReadsMiB: MiB(used), engineResidentMiB: MiB(st.residentBytes), cacheAllocatedMiB: MiB(st.cacheAllocatedBytes), retainedOpenOutsideCacheMiB: MiB(opened - st.cacheAllocatedBytes), breakdownMiB: parts, collections: segments };
 }
 
 if (values.case !== undefined) {
