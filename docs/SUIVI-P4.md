@@ -869,6 +869,15 @@ moteur.
     résultats de recherche en accordéon et cochables ; valeurs cliquables (éléments de même valeur) ;
     Ajuster et Réinitialiser cadrent le DataLake, zoom jusqu'au monde entier ; ZN 2.92.3 fusionné
     (séparateur CSV au choix, gros fichiers relus par octets). e2e DataLake, import et CSV verts.
+  - [x] Liens du DataLake copiés tels quels au graphe (2026-11-10 ; copie `0d3a0a3`, `de13140`, `3ec0d6d`) :
+    les liens d'un correspondant se déplient dans le panneau (sens, type, date, champs) ; chaque échange
+    devient un lien du graphe, sans lien de synthèse « ×n », depuis la fiche comme depuis une liste
+    (recherche, requête, zone, Matrice). Au plus 10 000 liens par ajout, les plus anciens d'abord, la note
+    le dit. Mesuré (`e2e/datalake-links-perf.spec.ts`, Chromium, i7-1365U, 12 cœurs, 31 Gio) : environ
+    1 Ko par lien dans l'état Y.js ; à 10 000 liens, 0,5 s de page figée au plus et réouverture en
+    1,2 s ; à 40 000, 1,8 à 2,9 s figées, 40 Mo, réouverture en 2,5 s ; déplacement du canevas fluide
+    jusqu'à 40 000 (500 numéros sur 5 000 paires ou 40 sur 20). Reste : le poids total d'un dossier
+    n'est pas borné (ajouts successifs), à rapporter aux réglages du relais.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
