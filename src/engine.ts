@@ -82,8 +82,9 @@ export interface EngineOptions {
    */
   bulkChunkDocs?: number;
   /**
-   * Volume au plus d'un lot du chargement en masse (256 Mio de texte JSON par défaut, en unités
-   * UTF-16) : un lot de gros documents est coupé avant `bulkChunkDocs`, pour que sa mémoire reste bornée.
+   * Volume au plus d'un lot du chargement en masse (32 Mio de texte JSON par défaut, en unités
+   * UTF-16) : un lot de gros documents est coupé avant `bulkChunkDocs`, pour que sa mémoire reste bornée
+   * (`bench/bulk-memory.ts`, 1 M d'éléments à onze champs : 442 Mio retenus par lots de 500 000, 125 ainsi).
    */
   bulkChunkBytes?: number;
   /**
@@ -111,7 +112,7 @@ export const DEFAULT_CACHE_BYTES = 64 * 2 ** 20;
 export const DEFAULT_SEGMENT_BLOCK_BYTES = DEFAULT_BLOCK_BYTES;
 export const DEFAULT_DELTA_MAX_ROWS = 50_000;
 export const DEFAULT_BULK_CHUNK_DOCS = 500_000;
-export const DEFAULT_BULK_CHUNK_BYTES = 256 * 2 ** 20;
+export const DEFAULT_BULK_CHUNK_BYTES = 32 * 2 ** 20;
 export const DEFAULT_MAX_SEGMENTS = 8;
 /** Lignes mortes à partir desquelles le journal ou un segment est récupéré (avec plus de morts que de vivants). */
 const RECLAIM_ROWS = 512;
