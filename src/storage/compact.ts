@@ -254,7 +254,8 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   const dict = await StringStream.open(ws);
   const sorted = await StringStream.open(ws);
   const sortedIds = new NumStream(await ws.open(), new Uint32Array(CHUNK));
-  const bloom = BloomFilter.empty(sources.reduce((n, { seg }) => n + seg.meta.n, 0));
+  // Taille finale inconnue (les sources partagent des nœuds) : puissance de deux, repliée à la fin
+  const bloom = BloomFilter.emptyPow2(sources.reduce((n, { seg }) => n + seg.meta.n, 0));
   let n = 0;
   if (opts.edges) {
     const cur = sources.map(
@@ -298,7 +299,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   [files.sortedBytes, files.sortedOffsets] = sorted.names;
   files.sortedIds = sortedIds.w.name;
   files.fence = await ws.whole(encoder.encode(JSON.stringify(sorted.fence)));
-  files.bloom = await ws.whole(bloom.encode());
+  files.bloom = await ws.whole(bloom.fold(n).encode());
 
   // ---------- 2. CSR : voisins de chaque nœud, fusionnés par horodatage, masques déduits ----------
   // entryMap[s][ancienne position] = nouvelle position (NONE : entrée masquée).

@@ -128,7 +128,7 @@ describe('find', () => {
       await db.flush();
       expect(await findAll(db, 'fiches', { pays: 'XX' }, 10)).toEqual([victim.id]);
       db.close();
-    });
+    }, 60_000); // blocs de 256 octets et petit cache, comme search : ~7 s seul, 30 s dépassées sous charge
   }
 
   it("collection d'arêtes : find sur une extrémité et sur une propriété", async () => {

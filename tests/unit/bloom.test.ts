@@ -19,4 +19,23 @@ describe('BloomFilter', () => {
     const f = BloomFilter.build(['nœud-é', '日本語', '😀']);
     for (const v of ['nœud-é', '日本語', '😀']) expect(f.mayContain(v)).toBe(true);
   });
+
+  it('repli (fusion) : exactement le filtre construit à la petite taille, sans faux négatif', () => {
+    const values = Array.from({ length: 5_000 }, (_, i) => `n${i * 31}`);
+    // Capacité surestimée six fois, comme une fusion de six lots qui partagent leurs nœuds
+    const big = BloomFilter.emptyPow2(6 * values.length);
+    for (const v of values) big.add(v);
+    const folded = big.fold(values.length);
+    const direct = BloomFilter.emptyPow2(values.length);
+    for (const v of values) direct.add(v);
+    expect(folded.bytes).toBe(direct.bytes);
+    expect(folded.bytes).toBeLessThan(big.bytes / 4);
+    expect(Array.from(folded.encode())).toEqual(Array.from(direct.encode()));
+    const back = BloomFilter.decode(folded.encode());
+    for (const v of values) expect(back.mayContain(v)).toBe(true);
+    let fp = 0;
+    for (let i = 0; i < 20_000; i++) if (back.mayContain(`autre-${i}`)) fp++;
+    expect(fp / 20_000).toBeLessThan(0.02);
+    expect(big.fold(6 * values.length)).toBe(big); // rien à replier
+  });
 });

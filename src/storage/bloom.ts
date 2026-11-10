@@ -9,6 +9,13 @@
 const BITS_PER_ITEM = 10;
 const K = 7;
 
+/** Bits d'un filtre en puissance de deux pour `capacity` valeurs (au moins 64). */
+function pow2Bits(capacity: number): number {
+  let m = 64;
+  while (m < capacity * BITS_PER_ITEM) m *= 2;
+  return m;
+}
+
 function hash2(s: string): [number, number] {
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193 ^ s.length;
@@ -39,6 +46,29 @@ export class BloomFilter {
   static empty(capacity: number): BloomFilter {
     const m = Math.max(64, Math.ceil((capacity * BITS_PER_ITEM) / 8) * 8);
     return new BloomFilter(new Uint8Array(m / 8), K);
+  }
+
+  /**
+   * Filtre vide de 2^j bits (au moins `capacity` × BITS_PER_ITEM), à replier ensuite par `fold` quand
+   * le nombre de valeurs n'est connu qu'à la fin (fusion de segments).
+   */
+  static emptyPow2(capacity: number): BloomFilter {
+    return new BloomFilter(new Uint8Array(pow2Bits(capacity) / 8), K);
+  }
+
+  /**
+   * Le même filtre replié sur 2^j bits pour `count` valeurs : un bit p devient p mod 2^j. Comme les
+   * positions sont `hash mod m`, le résultat est exactement le filtre construit directement à cette
+   * taille (m doit être une puissance de deux).
+   */
+  fold(count: number): BloomFilter {
+    const m = this.bits.length * 8;
+    const small = Math.min(m, pow2Bits(count));
+    if (small === m) return this;
+    if ((m & (m - 1)) !== 0) throw new RangeError('Repli d’un filtre dont la taille n’est pas une puissance de deux');
+    const out = new Uint8Array(small / 8);
+    for (let i = 0; i < this.bits.length; i++) out[i % out.length]! |= this.bits[i]!;
+    return new BloomFilter(out, this.k);
   }
 
   static decode(bytes: Uint8Array): BloomFilter {

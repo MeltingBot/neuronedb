@@ -128,7 +128,7 @@ describe('Index de points et d’intervalles', () => {
           .sort(),
       );
       db.close();
-    });
+    }, 60_000); // blocs de 256 octets et petit cache, comme search : ~7 s seul, 30 s dépassées sous charge
   }
 
   it("collection d'arêtes : intervalles sur le champ at déclaré (timeline des liens)", async () => {
