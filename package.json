@@ -2,7 +2,7 @@
   "name": "neuronedb",
   "version": "0.0.0",
   "private": true,
-  "description": "Moteur NoSQL embarqué dans le navigateur, chiffré, avec index graphe, 2D, temps et texte (vecteurs prévus en P3)",
+  "description": "Moteur NoSQL embarqué dans le navigateur, chiffré, avec index graphe, 2D, temps, texte et vecteurs",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
