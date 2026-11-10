@@ -189,6 +189,10 @@ Décisions (2026-11-08) :
   l'accueil (nouveau dossier) ; refusé si le dossier a déjà un DataLake (un DataLake vidé par
   suppressions est rempli). Tests : unitaires 5, e2e `datalake-archive.spec.ts` (Chromium, Firefox), e2e
   voisins verts. À ajouter au ZN de production avec le reste : la prod ne connaît pas ce format.
+  Suites (2026-11-10, copie `d61eafb`, `87e1f9a`) : progression « DataLake : n / total » à l'import (total
+  du manifeste), aussi pour un ZIP de dossier qui le porte ; fenêtre « Importer dans le dossier » bloquée
+  pendant un import, sauf Annuler, qui abandonne la lecture (rien n'est écrit avant le placement) ou
+  arrête le chargement d'un DataLake sans en laisser (aussi depuis l'accueil).
   Reste à décider : fusionner ou remplacer un DataLake existant à l'import. Volume non mesuré (à 5 M,
   le ZIP chiffré tient tout en mémoire).
 - [x] Annoncer dans l'interface que la recherche, les filtres, les requêtes et les analyses ne voient pas
@@ -813,7 +817,8 @@ moteur.
   - [x] ZNQuery sur le DataLake (demande de l'utilisateur, 2026-11-09 ; copie, `89404fa` et `3ed45a2`).
     Traduction de l'AST vers le moteur, index à la demande, parcours borné (test différentiel contre
     l'évaluateur de ZN). Panneau Requête : dans le DataLake, la requête porte par défaut sur la masse,
-    avec une bascule « Graphe / Données importées » visible seulement là (choix de l'utilisateur) ;
+    avec une bascule « Graphe / Données importées » visible seulement là (choix de l'utilisateur ;
+    bascule retirée le 2026-11-10, copie `6d31c79` : la vue décide, DataLake dans sa vue, graphe ailleurs) ;
     la frappe planifie seulement, la requête part seule quand les index présents la servent, la
     création d'un index et le parcours (par étapes de 50 000 éléments) attendent un clic ; conditions
     sans objet sur la masse refusées. Résultats listés page par page avec la liste cochable de la zone
