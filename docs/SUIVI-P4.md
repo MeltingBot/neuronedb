@@ -883,8 +883,12 @@ moteur.
     (Parquet ou CSV), le formulaire ne garde que les 2 000 premières, l'import en masse relit le fichier
     par lots (CSV par tranches de 8 Mio). Mesuré (Chromium, CSV simulé de 121 Mo, 1 M de lignes, RSS du
     processus de rendu, Worker compris) : formulaire 1 005 → 416 Mo et 6,3 → 1,2 s ; **pic de l'import
-    inchangé, 2,5 Go** (107 → 122 s) : il ne vient pas de la table. À chercher : le chargement en masse
-    du moteur (lots de 500 000 documents ou 256 Mio, puis fusion). Limites : champs cherchables et
+    inchangé, 2,5 Go** (107 → 122 s) : il ne vient pas de la table. Cause : les lots du chargement en
+    masse (500 000 documents par défaut, réglage pensé pour des liens). Node, 1 M de sites chiffrés sur
+    disque, RSS au pic : 1,5 Go par lots de 500 000, 0,8 Go par 100 000, 0,77 Go par 50 000 (la fusion
+    finale domine alors) ; limite en octets à 64 ou 32 Mio : 1,1 et 1,0 Go ; mêmes durées. La copie ouvre
+    ses bases avec `bulkChunkDocs: 100_000` (`ef89be2`) : pic de l'import dans Chromium 2 561 → 1 362 Mo
+    (122 → 129 s). Reste : la fusion finale (environ 0,8 Go au pic), et le défaut du moteur. Limites : champs cherchables et
     facettes devinés sur l'échantillon ; filtres comptés à l'import seulement ; un Parquet reste borné
     par la taille de ses groupes de lignes (pyarrow : jusqu'à 1 M de lignes par groupe, sans index).
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
