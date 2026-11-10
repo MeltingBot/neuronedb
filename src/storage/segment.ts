@@ -95,7 +95,8 @@ function checkMeta(meta: SegmentMeta): void {
     meta.files !== null &&
     FILE_ROLES.every((r) => typeof meta.files[r] === 'string') &&
     new Set(FILE_ROLES.map((r) => meta.files[r])).size === FILE_ROLES.length &&
-    (meta.indexes === undefined || (typeof meta.indexes === 'object' && meta.indexes !== null));
+    (meta.indexes === undefined || (typeof meta.indexes === 'object' && meta.indexes !== null)) &&
+    (meta.stripped === undefined || (Array.isArray(meta.stripped) && meta.stripped.every((p) => typeof p === 'string' && p !== '')));
   if (!ok) throw new NeuroneDBError('CORRUPT', 'Description de segment invalide dans le manifeste');
 }
 
@@ -159,6 +160,12 @@ export interface SegmentMeta {
   hasBodies: boolean;
   /** Index déclarés : fichiers annexes par clé interne (`field:…`, `interval:…`, `point:…`) ; le segment lui-même ne change pas. */
   indexes?: Record<string, SegmentIndexFiles>;
+  /**
+   * Chemins des vecteurs retirés des corps (format 12, décision 29) : leur index de vecteurs en garde la
+   * seule copie, recomposée à la lecture. Absent : corps complets (segments plus anciens, ou écrits
+   * avant la déclaration de l'index).
+   */
+  stripped?: string[];
   minKey: number;
   maxKey: number;
   files: Record<FileRole, string>;

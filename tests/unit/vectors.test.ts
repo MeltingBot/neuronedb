@@ -1,7 +1,8 @@
 // Index de vecteurs et `similar` : un faux fournisseur de plongements (trigrammes de caractères
 // projetés au hasard, graine fixe) rend des textes proches voisins ; les réponses sont celles d'un
-// calcul direct en flottants sur l'état courant (segments, delta, réécritures, suppressions), avant et
-// après compaction, après réouverture, avec les préfiltres `among` et `where`.
+// calcul direct sur l'état courant (segments, delta, réécritures, suppressions), avant et après
+// compaction, après réouverture, avec les préfiltres `among` et `where`. Le moteur ne garde que la
+// forme quantifiée du vecteur (décision 29) : le modèle aussi.
 
 import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
@@ -32,6 +33,13 @@ const cosine = (a: readonly number[], b: readonly number[]) => {
   for (let i = 0; i < a.length; i++) (d += a[i]! * b[i]!), (na += a[i]! ** 2), (nb += b[i]! ** 2);
   return d / Math.sqrt(na * nb);
 };
+
+/** Forme gardée par le moteur : direction normalisée, quantifiée sur 127 pas (inchangé si invalide). */
+function canon(v: unknown): unknown {
+  if (!Array.isArray(v) || v.length !== DIMS) return v;
+  const n = Math.sqrt(v.reduce((a: number, x: number) => a + x * x, 0));
+  return v.map((x: number) => Math.round((127 * x) / n) / 127 || 0); // -0 : 0, comme int8 et JSON
+}
 
 /** Les k plus proches, calculés directement sur les documents (ceux qui ont un vecteur valide). */
 function direct(model: Map<string, Doc>, q: number[], k: number, keep: (d: Doc) => boolean = () => true): string[] {
@@ -69,7 +77,7 @@ describe('vecteurs', () => {
         return { id, t, lot: randInt(rng, 4), vec };
       });
       await db.putMany('m', docs);
-      for (const d of docs) model.set(d.id, d);
+      for (const d of docs) model.set(d.id, { ...d, vec: canon(d.vec) as Doc['vec'] });
       const gone = Array.from({ length: 15 }, () => `m${String(randInt(rng, 700)).padStart(3, '0')}`);
       await db.deleteMany('m', gone);
       for (const id of gone) model.delete(id);
@@ -80,7 +88,7 @@ describe('vecteurs', () => {
       return { id: `m${String(i * 17).padStart(3, '0')}`, t, lot: i % 4, vec: embed(t) };
     });
     await db.putMany('m', late);
-    for (const d of late) model.set(d.id, d);
+    for (const d of late) model.set(d.id, { ...d, vec: canon(d.vec) as Doc['vec'] });
     expect(db.stats().collections.m!.segments).toBeGreaterThan(1);
     expect(db.stats().collections.m!.deltaDocs).toBeGreaterThan(0);
     const check = async () => {
@@ -89,6 +97,8 @@ describe('vecteurs', () => {
         const r = await db.similar('m', 'sens', q, { k: 10 });
         expect(r.ids).toEqual(direct(model, q, 10));
         expect(r.scores[0]!).toBeCloseTo(cosine(model.get(r.ids[0]!)!.vec as number[], q), 10);
+        // Le vecteur rendu : sa forme gardée, la même avant et après le vidage, la fusion, la réouverture
+        for (const id of r.ids.slice(0, 3)) expect(await db.get('m', id)).toEqual(model.get(id));
         const among = [...model.keys()].filter((_, i) => i % 3 === 0);
         expect((await db.similar('m', 'sens', q, { k: 5, among })).ids).toEqual(direct(model, q, 5, (d) => among.includes(d.id)));
         const where = { path: 'lot', op: 'eq' as const, value: 2 };

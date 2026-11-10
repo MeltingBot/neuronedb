@@ -41,7 +41,7 @@ export type Request =
   | { op: 'compact'; collection: string }
   | { op: 'dropCollection'; collection: string }
   | { op: 'ensureIndex'; collection: string; path: string; fold?: boolean | 'case'; expr?: IndexExpr }
-  | { op: 'dropIndex'; collection: string; path: string; kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' | 'vector'; expr?: IndexExpr }
+  | { op: 'dropIndex'; collection: string; path: string; kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' | 'vector'; discard?: boolean; expr?: IndexExpr }
   | { op: 'ensureNgramIndex'; collection: string; path: string; fold?: boolean | 'case'; expr?: IndexExpr }
   | { op: 'ensureWordIndex'; collection: string; path: string; expr?: IndexExpr }
   | { op: 'ensureGeoIndex'; collection: string; path: string; expr?: IndexExpr }

@@ -49,6 +49,14 @@ export const MIGRATIONS: readonly Migration[] = [
     describe: 'index de vecteurs : numéro de format seul',
     run: async (body) => body,
   },
+  {
+    // Vecteurs retirés des corps (`stripped`, décision 29) : un moteur du format 11 lirait des corps sans
+    // leur vecteur et, à la fusion, écrirait des colonnes vides. Rien à réécrire : les segments du format
+    // 11 gardent leurs corps complets, nettoyés à leur prochaine fusion.
+    from: 11,
+    describe: 'vecteurs gardés par leur seule colonne : numéro de format seul',
+    run: async (body) => body,
+  },
 ];
 
 /** Étapes de `found` à `current`, ou null s'il en manque une. */

@@ -1,7 +1,9 @@
 // Index de vecteurs d'un segment (`ensureVectorIndex`) : une ligne par document, dans l'ordre des
 // documents du segment. Ligne : un octet de présence (1 : vecteur, 0 : aucun), puis `dims` composantes
-// du vecteur normalisé, × 127, en int8. Le produit de deux lignes ÷ 127² approche le cosinus ; les
-// meilleurs candidats sont renotés en flottants sur leurs documents (src/engine.ts, `similar`).
+// k du vecteur normalisé, × 127, en int8. Le produit d'une ligne par la requête quantifiée classe les
+// candidats ; les meilleurs sont renotés par le cosinus exact de leur ligne (src/engine.ts, `similar`).
+// La colonne est la seule copie du vecteur (DESIGN, décision 29) : il est retiré du corps du document
+// et rendu sous sa forme canonique k / 127, qui se requantifie à l'identique.
 // Fichier : `rows` ((dims + 1) × documents octets), lu par le cache, jamais résident.
 
 import { fileCipher, type KeyRing } from '../crypto/keys';
@@ -32,8 +34,55 @@ export function quantize(v: unknown, dims: number, out: Int8Array, at: number): 
   const n = readVector(v, dims);
   if (n === null) return false;
   out[at] = 1;
-  for (let i = 0; i < dims; i++) out[at + 1 + i] = Math.round(n[i]! * 127);
+  const k = onGrid(v as ArrayLike<number>, dims);
+  if (k !== null) out.set(k, at + 1);
+  else for (let i = 0; i < dims; i++) out[at + 1 + i] = Math.round(n[i]! * 127);
   return true;
+}
+
+/**
+ * Les composantes k d'un vecteur déjà canonique (chaque composante vaut k / 127, k entier de -127 à
+ * 127, et la norme de k est celle d'un vecteur normalisé quantifié), ou null. Une forme canonique se
+ * requantifie ainsi à l'identique (export puis import, vidage, fusion).
+ */
+function onGrid(v: ArrayLike<number>, dims: number): Int8Array | null {
+  const k = new Int8Array(dims);
+  let sq = 0;
+  for (let i = 0; i < dims; i++) {
+    const x = v[i]! * 127;
+    const r = Math.round(x);
+    if (Math.abs(x - r) > 1e-9 || r < -127 || r > 127) return null;
+    k[i] = r;
+    sq += r * r;
+  }
+  // Arrondi de chaque composante d'au plus 1/2 : la norme reste à 0,5 × √dims de 127
+  return Math.abs(Math.sqrt(sq) - 127) <= 0.5 * Math.sqrt(dims) + 1e-9 ? k : null;
+}
+
+/** Forme canonique (k / 127) d'un vecteur valide, ou null s'il n'en est pas un. */
+export function canonical(v: unknown, dims: number): number[] | null {
+  const row = new Int8Array(dims + 1);
+  if (!quantize(v, dims, row, 0)) return null;
+  return rowValue(row, 0, dims);
+}
+
+/** Le vecteur d'une ligne présente, sous sa forme canonique (k / 127). */
+export function rowValue(rows: Int8Array, at: number, dims: number): number[] {
+  const out = new Array<number>(dims);
+  for (let i = 0; i < dims; i++) out[i] = rows[at + 1 + i]! / 127;
+  return out;
+}
+
+/** Cosinus exact entre la ligne `at` (présente) et la requête normalisée `q`. */
+export function cosineRow(rows: Int8Array, at: number, q: ArrayLike<number>, dims: number): number {
+  let dot = 0;
+  let sq = 0;
+  for (let i = 0; i < dims; i++) {
+    const k = rows[at + 1 + i]!;
+    dot += k * q[i]!;
+    sq += k * k;
+  }
+  return sq === 0 ? 0 : dot / Math.sqrt(sq);
 }
 
 /** Le vecteur `v` normalisé (norme 1), ou null s'il n'a pas `dims` nombres finis non tous nuls. */
@@ -97,6 +146,14 @@ export class VectorWriter {
   /** Une ligne pour le vecteur `v` (absente s'il n'en est pas un). */
   async add(v: unknown): Promise<void> {
     quantize(v, this.dims, this.buf, this.n);
+    this.n += this.dims + 1;
+    this.rows++;
+    if (this.n === this.buf.length) await this.flush();
+  }
+
+  /** Une ligne déjà quantifiée : `rows` à partir de `at` (dims + 1 octets ; fusion des segments). */
+  async addRow(rows: Int8Array, at: number): Promise<void> {
+    this.buf.set(rows.subarray(at, at + this.dims + 1), this.n);
     this.n += this.dims + 1;
     this.rows++;
     if (this.n === this.buf.length) await this.flush();
@@ -175,4 +232,43 @@ export class VectorIndex {
     for (const h of this.handles) h.close();
     this.handles.length = 0;
   }
+}
+
+/** Chemin d'un index de vecteurs, découpé, et ses dimensions. */
+export interface VectorPath {
+  parts: readonly string[];
+  dims: number;
+}
+
+/**
+ * Le document sans les vecteurs valides de ces chemins (la colonne en garde la seule copie). Les objets
+ * traversés sont copiés, jamais modifiés ; un objet parent resté vide est gardé, pour être recomposé à
+ * l'identique. Un vecteur invalide (non quantifiable) reste dans le corps.
+ */
+export function stripVectors(doc: Record<string, unknown>, paths: readonly VectorPath[]): Record<string, unknown> {
+  let out = doc;
+  for (const { parts, dims } of paths) {
+    let v: unknown = out;
+    for (const p of parts) v = v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>)[p] : undefined;
+    if (readVector(v, dims) === null) continue;
+    const copy = (o: Record<string, unknown>, i: number): Record<string, unknown> => {
+      const c = { ...o };
+      if (i === parts.length - 1) delete c[parts[i]!];
+      else c[parts[i]!] = copy(o[parts[i]!] as Record<string, unknown>, i + 1);
+      return c;
+    };
+    out = copy(out, 0);
+  }
+  return out;
+}
+
+/** Remet un vecteur à son chemin (document fraîchement relu : modifié sur place, parents créés au besoin). */
+export function setVector(doc: Record<string, unknown>, parts: readonly string[], value: number[]): void {
+  let o = doc;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const next = o[parts[i]!];
+    if (next === null || typeof next !== 'object' || Array.isArray(next)) o[parts[i]!] = {};
+    o = o[parts[i]!] as Record<string, unknown>;
+  }
+  o[parts[parts.length - 1]!] = value;
 }

@@ -13,7 +13,7 @@ import { idOfKey, parsePath, valueAt } from '../indexes/fields';
 import { IndexBuilder, LongIntervals, specKey, type IndexSpec } from '../indexes/specs';
 import { writePointIndex } from './points';
 import { writeNgramIndex } from './ngrams';
-import { VectorWriter } from './vectors';
+import { rowValue, setVector, stripVectors, VectorIndex, VectorWriter, type VectorPath } from './vectors';
 import { BloomFilter } from './bloom';
 import type { Dir } from './fs';
 import { checkRows, FENCE, parseBody, opaqueName, SortedIndex, type FileRole, type IndexFiles, type Segment, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './segment';
@@ -215,6 +215,11 @@ export interface MergeOptions {
   indexes: readonly IndexSpec[];
   /** Masques que les segments fusionnés portent sur d'autres segments : le segment fusionné les porte à son tour. */
   carryMasks?: readonly SegmentMask[];
+  /**
+   * Index de vecteurs retirés : leurs vecteurs, gardés par leur seule colonne dans les segments qui les
+   * avaient retirés des corps, y sont remis (`dropIndex`).
+   */
+  restore?: readonly (VectorPath & { path: string; key: string })[];
   /** Avancement : documents relus (`merge`, tous les 4 096), puis index écrits (`mergeIndex`). */
   onProgress?: (p: { step: 'merge' | 'mergeIndex'; done: number; total: number }) => void;
   /**
@@ -409,7 +414,13 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   files.offsets = await ws.whole(new Uint8Array(offsets.buffer));
 
   // ---------- 3. documents, par id (fusion), versions masquées écartées ----------
-  const hasBodies = sources.some(({ seg }) => seg.meta.hasBodies);
+  // Vecteurs : chaque colonne est recopiée ligne à ligne ; le segment fusionné retire des corps les
+  // vecteurs de ses index (décision 29), et remet dans les corps ceux des index retirés (`restore`).
+  const strip = opts.indexes.flatMap((x) => (x.kind === 'vector' ? [{ path: x.path, parts: parsePath(x.path), dims: x.dims, key: specKey(x) }] : []));
+  const restore = opts.restore ?? [];
+  const columns = [...strip, ...restore];
+  const restoring = restore.some((r) => sources.some(({ seg }) => seg.meta.stripped?.includes(r.path)));
+  const hasBodies = sources.some(({ seg }) => seg.meta.hasBodies) || restoring;
   const ids = await StringStream.open(ws);
   const bodies = hasBodies ? await StringStream.open(ws) : null;
   const docPos = new NumStream(await ws.open(), new Uint32Array(CHUNK));
@@ -419,7 +430,13 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
         const i = await seg.idsAt(a, b);
         const bo = await seg.bodiesAt(a, b);
         const pos = opts.edges ? await seg.docPosAt(a, b) : null;
-        return i.map((id, j) => ({ id, body: bo[j]!, pos: pos?.[j] ?? 0, at: a + j }));
+        // Lignes de chaque colonne de vecteurs du segment (null : il n'a pas cet index)
+        const rows: (Int8Array | null)[] = [];
+        for (const v of columns) {
+          const idx = seg.indexes.get(v.key);
+          rows.push(idx instanceof VectorIndex ? await idx.range(a, b) : null);
+        }
+        return i.map((id, j) => ({ id, body: bo[j]!, pos: pos?.[j] ?? 0, at: a + j, rows, j }));
       }),
   );
   // Index de points et de morceaux de mots : reconstruits sur les documents fusionnés (leurs valeurs ne
@@ -442,7 +459,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
       if (h !== undefined && (min === undefined || h.id < min)) min = h.id;
     }
     if (min === undefined) break;
-    let live: { s: number; body: string; pos: number; at: number } | null = null;
+    let live: { s: number; body: string; pos: number; at: number; rows: (Int8Array | null)[]; j: number } | null = null;
     for (let s = 0; s < k; s++) {
       const h = cur[s]!.head;
       if (h === undefined || h.id !== min) continue;
@@ -450,15 +467,39 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
       if (++read % 4096 === 0) opts.onProgress?.({ step: 'merge', done: read, total: toRead });
       if (sources[s]!.masks?.has(min)) continue;
       if (live !== null) throw new NeuroneDBError('CORRUPT', `Compaction : deux versions visibles de ${min}`);
-      live = { s, body: h.body, pos: h.pos, at: h.at };
+      live = { s, body: h.body, pos: h.pos, at: h.at, rows: h.rows, j: h.j };
     }
     if (live === null) continue;
     ids.push(min);
-    bodies?.push(live.body);
-    if (points.length > 0 || vectors.length > 0) {
-      const doc = { id: min, ...(live.body === '' ? {} : parseBody(live.body)) };
+    const gone = sources[live.s]!.seg.meta.stripped ?? [];
+    const toStrip = strip.filter((v) => !gone.includes(v.path));
+    const toRestore = restore.filter((r) => gone.includes(r.path));
+    const needDoc = points.length > 0 || toStrip.length > 0 || toRestore.length > 0 || strip.some((_, k) => live!.rows[k] === null);
+    let body = live.body;
+    const parsed = needDoc && body !== '' ? parseBody(body) : {};
+    if (toStrip.length > 0 || toRestore.length > 0) {
+      let rest: Record<string, unknown> = parsed;
+      for (const r of toRestore) {
+        const rows = live.rows[strip.length + restore.indexOf(r)];
+        if (rows === null || rows === undefined) throw new NeuroneDBError('CORRUPT', `Compaction : vecteurs ${r.path} retirés des corps sans leur index`);
+        const at = live.j * (r.dims + 1);
+        if (rows[at] === 1) {
+          rest = rest === parsed ? structuredClone(parsed) : rest;
+          setVector(rest, r.parts, rowValue(rows, at, r.dims));
+        }
+      }
+      if (toStrip.length > 0) rest = stripVectors(rest, toStrip);
+      body = Object.keys(rest).length === 0 ? '' : JSON.stringify(rest);
+    }
+    bodies?.push(body);
+    if (points.length > 0) {
+      const doc = { id: min, ...parsed };
       for (const b of points) b.add(doc, docs);
-      for (const v of vectors) await v.w.add(valueAt(doc, v.parts));
+    }
+    for (const [k, v] of vectors.entries()) {
+      const rows = live.rows[k];
+      if (rows !== null && rows !== undefined) await v.w.addRow(rows, live.j * (v.spec.dims + 1));
+      else await v.w.add(valueAt({ id: min, ...parsed }, v.parts)); // segment sans cet index : le vecteur est dans son corps
     }
     if (opts.edges) {
       let np = entryMap[live.s]![live.pos]!;
@@ -553,6 +594,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
     edges: opts.edges ? docs : 0,
     docs,
     hasBodies,
+    ...(strip.length > 0 ? { stripped: strip.map((v) => v.path) } : {}),
     minKey: entries === 0 ? 0 : minKey,
     maxKey: entries === 0 ? -1 : maxKey,
     files,

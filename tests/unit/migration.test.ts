@@ -74,6 +74,19 @@ function rewriteMasks(from: number, opts: { failAfter?: number } = {}): Migratio
   };
 }
 
+/** Les champs `vec` (vecteurs de la base figée) sous leur forme gardée par le moteur (k / 127). */
+function canonVecs(x: unknown): unknown {
+  if (Array.isArray(x)) return x.map(canonVecs);
+  if (x === null || typeof x !== 'object') return x;
+  return Object.fromEntries(
+    Object.entries(x).map(([k, v]) => {
+      if (k !== 'vec' || !Array.isArray(v) || !v.every((n) => typeof n === 'number')) return [k, canonVecs(v)];
+      const n = Math.sqrt(v.reduce((a: number, y: number) => a + y * y, 0));
+      return [k, n === 0 ? v : v.map((y: number) => Math.round((127 * y) / n) / 127 || 0)];
+    }),
+  );
+}
+
 const at = (current: number, migrations: Migration[], extra: EngineOptions = {}): EngineOptions => ({ ...FIXTURE_OPTS, ...extra, formats: { current, migrations } });
 
 describe('Format et migrations', () => {
@@ -113,14 +126,25 @@ describe('Format et migrations', () => {
   }
 
   for (const variant of ['clair', 'cle'] as const) {
-    for (const from of [9, 10]) {
+    for (const from of [9, 10, 11]) {
       it(`${variant} : la base figée au format ${from}, migrée au format ${FORMAT_VERSION} par les vraies étapes (rien réécrit), identique`, async () => {
         const key = variant === 'cle' ? FIXTURE_KEY : null;
         const dir = await fixture(from, variant);
         await expect(Engine.open(dir, { ...FIXTURE_OPTS, key })).rejects.toMatchObject({ code: 'FORMAT', info: { found: from, current: FORMAT_VERSION, upgradable: true } });
         const db = await Engine.open(dir, { ...FIXTURE_OPTS, key, upgrade: true });
-        // Les requêtes de son format (une base d'avant le 11 n'a pas d'index de vecteurs)
-        expect(await queryAll(db, from)).toEqual(await expected(from));
+        // Les requêtes de son format (une base d'avant le 11 n'a pas d'index de vecteurs). Depuis le format
+        // 12, similar note la forme quantifiée du vecteur (décision 29) : mêmes ids, notes à 0,01 près.
+        const got = await queryAll(db, from);
+        const want = await expected(from);
+        const sim = (x: Record<string, unknown>) => x.similar as { ids: string[]; scores: number[] } | undefined;
+        if (from === 11) {
+          expect(sim(got)!.ids).toEqual(sim(want)!.ids);
+          sim(got)!.scores.forEach((v, i) => expect(Math.abs(v - sim(want)!.scores[i]!)).toBeLessThan(0.01));
+          for (const x of [got, want]) delete (x as { similar?: unknown }).similar;
+          // Documents rejoués du journal : vecteur sous sa forme gardée ; ceux des segments la prennent à
+          // leur prochaine fusion. Comparés sous cette forme, le reste à l'identique.
+          expect(canonVecs(got)).toEqual(canonVecs(want));
+        } else expect(got).toEqual(want);
         db.close();
         expect((await Manifest.open<Body>(dir, key, FORMAT_VERSION))!.formatVersion).toBe(FORMAT_VERSION);
       });

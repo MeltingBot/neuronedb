@@ -22,7 +22,7 @@ import { encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, k
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr, type PointWhere } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
-import { dotRow, MAX_DIMS, quantize, readVector, VectorIndex, writeVectorIndex } from './storage/vectors';
+import { canonical as canonicalVector, cosineRow, dotRow, MAX_DIMS, quantize, readVector, rowValue, setVector, stripVectors, VectorIndex, writeVectorIndex, type VectorPath } from './storage/vectors';
 import { NgramIndex, writeNgramIndex } from './storage/ngrams';
 import { fuzzyGroups, gramsNeeded, regexGrams, type GramGroup } from './indexes/ngrams';
 import { mergeSegments } from './storage/compact';
@@ -312,11 +312,51 @@ function checkDoc(doc: Doc, edges: EdgeFields | null): string {
   return text;
 }
 
-/** Corps rangé dans un segment : le document sans son id ni les champs d'arête ('' s'il ne reste rien). */
-function segmentBody(doc: Doc, edges: EdgeFields | null): string {
+/** Chemins des index de vecteurs déclarés : leurs vecteurs sont retirés des corps des segments. */
+function vectorPathsOf(indexes: readonly IndexSpec[]): (VectorPath & { path: string; key: string })[] {
+  return indexes.flatMap((x) => (x.kind === 'vector' ? [{ path: x.path, parts: parsePath(x.path), dims: x.dims, key: specKey(x) }] : []));
+}
+
+/** Chemins de documents que lit un index (pour refuser ceux qui touchent un vecteur indexé). */
+function specPaths(x: IndexSpec): string[] {
+  switch (x.kind) {
+    case 'field':
+    case 'ngram':
+    case 'words':
+    case 'geo':
+      return [x.path, ...(x.expr?.fallback ?? []), ...(x.expr?.keyed !== undefined ? [x.expr.keyed] : [])];
+    case 'interval':
+      return [x.start, ...(x.end !== undefined ? [x.end] : []), ...(x.expr?.fallback ?? []), ...(x.expr?.each !== undefined ? [x.expr.each] : [])];
+    case 'point':
+      return [x.x, x.y, ...(x.where !== undefined ? [x.where.path] : [])];
+    case 'text':
+      return x.paths;
+    case 'vector':
+      return [x.path];
+  }
+}
+
+/** Remplace sur place les vecteurs valides de ces chemins par leur forme canonique ; vrai si l'un a changé. */
+function canonicalize(doc: Doc, paths: readonly VectorPath[]): boolean {
+  let changed = false;
+  for (const { parts, dims } of paths) {
+    const c = canonicalVector(valueAt(doc, parts), dims);
+    if (c === null) continue;
+    setVector(doc as Record<string, unknown>, parts, c);
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * Corps rangé dans un segment : le document sans son id, ni les champs d'arête, ni les vecteurs valides
+ * des chemins `strip` (gardés par leur index de vecteurs) ; '' s'il ne reste rien.
+ */
+function segmentBody(doc: Doc, edges: EdgeFields | null, strip: readonly VectorPath[] = []): string {
   const rest: Record<string, unknown> = {};
   let any = false;
-  for (const [k, v] of Object.entries(doc)) {
+  const src = strip.length === 0 ? doc : (stripVectors(doc as Record<string, unknown>, strip) as Doc);
+  for (const [k, v] of Object.entries(src)) {
     if (k === 'id' || v === undefined) continue;
     if (edges !== null && (k === edges.from || k === edges.to || k === edges.at)) continue;
     rest[k] = v;
@@ -702,7 +742,11 @@ export class Engine {
       for (const d of b.puts) {
         const c = this.colls.get(d.coll);
         if (c === undefined) throw new NeuroneDBError('CORRUPT', `Journal : collection non déclarée ${d.coll}`);
-        c.putDoc(parseBody(d.body) as Doc);
+        const doc = parseBody(d.body) as Doc;
+        // Écrit avant la déclaration de son index de vecteurs : forme canonique, comme une écriture d'après
+        const vecs = vectorPathsOf(c.meta.indexes);
+        if (vecs.length > 0) canonicalize(doc, vecs);
+        c.putDoc(doc);
       }
     }
   }
@@ -822,6 +866,8 @@ export class Engine {
       const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names, edges, docIds: ids, bodies, onPositions: (p) => (positionOf = p) });
       onProgress?.({ step: 'write', done: 1, total: 1 });
       meta.indexes = await this.writeIndexes(builders, (r) => positionOf[r]!, onProgress);
+      const strip = vectorPathsOf(builders.map((b) => b.spec));
+      if (strip.length > 0) meta.stripped = strip.map((x) => x.path);
       const seg = await Segment.open(this.dir, this.manifest.ring, this.cache, meta, this.nameCap);
       for (const f of Engine.segmentFiles(meta)) this.unpublished.add(f);
       return seg;
@@ -929,13 +975,17 @@ export class Engine {
       if (op.put !== undefined && !Array.isArray(op.put)) throw new NeuroneDBError('INVALID', 'Tableau de documents attendu');
       if (op.delete !== undefined && (!Array.isArray(op.delete) || op.delete.some((id: unknown) => typeof id !== 'string'))) throw new NeuroneDBError('INVALID', "Tableau d'ids attendu");
       const edges = this.colls.get(op.collection)?.edges ?? null;
+      const vecs = vectorPathsOf(this.colls.get(op.collection)?.meta.indexes ?? []);
       let f = finals.get(op.collection);
       if (f === undefined) finals.set(op.collection, (f = new Map()));
       for (const id of op.delete ?? []) f.set(id, null);
       for (const d of op.put ?? []) {
-        const text = checkDoc(d, edges);
+        let text = checkDoc(d, edges);
+        const doc = JSON.parse(text) as Doc;
+        // Vecteurs sous leur forme canonique dès l'écriture : get rend la même chose avant et après le vidage
+        if (vecs.length > 0 && canonicalize(doc, vecs)) text = JSON.stringify(doc);
         f.delete(d.id); // l'ordre d'insertion suit la dernière action
-        f.set(d.id, { doc: JSON.parse(text) as Doc, text });
+        f.set(d.id, { doc, text });
       }
     }
     // 2. Collections à créer (documents simples) : seulement celles qui reçoivent des documents.
@@ -1090,6 +1140,7 @@ export class Engine {
       const ids: string[] = [];
       const bodies: string[] = [];
       const builders = this.builders(c);
+      const strip = vectorPathsOf(c.meta.indexes);
       const sorted = [...c.docs.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
       for (const doc of sorted) {
         for (const b of builders) b.add(doc, ids.length); // documents rangés par id : la ligne est la position
@@ -1098,10 +1149,11 @@ export class Engine {
           edges.push(dict.intern(e.from), dict.intern(e.to), e.at);
         }
         ids.push(doc.id);
-        bodies.push(segmentBody(doc, c.edges));
+        bodies.push(segmentBody(doc, c.edges, strip));
       }
       const meta = await writeSegment(this.dir, this.manifest.ring, this.body.blockBytes, { names: dict.values, edges, docIds: ids, bodies, masks: c.deltaMasks });
       meta.indexes = await this.writeIndexes(builders, (r) => r);
+      if (strip.length > 0) meta.stripped = strip.map((x) => x.path);
       written.set(name, meta);
     }
     const collections = { ...this.body.collections };
@@ -1165,7 +1217,7 @@ export class Engine {
    * sont écartées ; les masques qu'ils portent sur d'autres segments encore présents passent au
    * segment fusionné.
    */
-  private async mergeMembers(name: string, c: Collection, members: Segment[], onProgress?: ProgressFn, pause?: () => Promise<void>): Promise<void> {
+  private async mergeMembers(name: string, c: Collection, members: Segment[], onProgress?: ProgressFn, pause?: () => Promise<void>, alter?: { indexes: IndexSpec[]; restore: ReturnType<typeof vectorPathsOf> }): Promise<void> {
     const ids = new Set(members.map((x) => x.meta.id));
     const alive = new Set(c.segments.map((x) => x.meta.id));
     const seen = new Set<string>();
@@ -1173,7 +1225,8 @@ export class Engine {
       .flatMap((x) => x.masks)
       .filter((m) => !ids.has(m.seg) && alive.has(m.seg) && !seen.has(m.seg + '\u0000' + m.id) && seen.add(m.seg + '\u0000' + m.id));
     const sources = members.map((seg) => ({ seg, masks: c.masks.get(seg.meta.id) }));
-    const meta = await mergeSegments(this.dir, this.manifest.ring, this.body.blockBytes, sources, { edges: c.edges !== null, indexes: c.meta.indexes, carryMasks: carry, ...(onProgress ? { onProgress } : {}), ...(pause ? { pause } : {}) });
+    const indexes = alter?.indexes ?? c.meta.indexes;
+    const meta = await mergeSegments(this.dir, this.manifest.ring, this.body.blockBytes, sources, { edges: c.edges !== null, indexes, carryMasks: carry, ...(alter ? { restore: alter.restore } : {}), ...(onProgress ? { onProgress } : {}), ...(pause ? { pause } : {}) });
     // Rien de vivant ni aucun masque à porter : pas de segment, ses fichiers à peine écrits supprimés
     const empty = meta.docs === 0 && carry.length === 0;
     if (empty) for (const f of Engine.segmentFiles(meta)) this.unpublished.add(f);
@@ -1185,7 +1238,7 @@ export class Engine {
       } else if (!ids.has(x.meta.id)) order.push(x);
     });
     const metas = order.map((x) => (x === null ? meta : x.meta));
-    const cm: CollectionMeta = { ...c.meta, segments: metas };
+    const cm: CollectionMeta = { ...c.meta, indexes, segments: metas };
     try {
       await this.publish({ ...this.body, collections: { ...this.body.collections, [name]: cm } });
     } finally {
@@ -1653,7 +1706,26 @@ export class Engine {
       const names = await seg.names(ends.flatMap((e) => [e.src, e.dst]));
       edges = ends.map((e, j) => ({ from: names[2 * j]!, to: names[2 * j + 1]!, at: e.at }));
     }
-    return ids.map((id, j) => rebuild(id, bodies[j]!, c.edges, edges[j]!));
+    const docs = ids.map((id, j) => rebuild(id, bodies[j]!, c.edges, edges[j]!));
+    await this.recompose(c, seg, docs, at);
+    return docs;
+  }
+
+  /** Vecteurs retirés des corps de ce segment, remis depuis leur colonne (forme canonique k / 127). */
+  private async recompose(c: Collection, seg: Segment, docs: Doc[], at: readonly number[]): Promise<void> {
+    const stripped = seg.meta.stripped;
+    if (stripped === undefined || docs.length === 0) return;
+    for (const v of vectorPathsOf(c.meta.indexes)) {
+      if (!stripped.includes(v.path)) continue;
+      const idx = seg.indexes.get(v.key);
+      if (!(idx instanceof VectorIndex)) throw new NeuroneDBError('CORRUPT', `Vecteurs ${v.path} retirés des corps sans leur index`);
+      const rows = await idx.at(at);
+      const row = v.dims + 1;
+      docs.forEach((d, j) => {
+        if (rows[j * row] === 1) setVector(d as Record<string, unknown>, v.parts, rowValue(rows, j * row, v.dims));
+      });
+    }
+    for (const p of stripped) if (!c.meta.indexes.some((x) => x.kind === 'vector' && x.path === p)) throw new NeuroneDBError('CORRUPT', `Vecteurs ${p} retirés des corps sans leur index`);
   }
 
   /**
@@ -1828,7 +1900,9 @@ export class Engine {
         const names = await seg.names(ends.flatMap((e) => [e.src, e.dst]));
         edges = ends.map((e, j) => ({ from: names[2 * j]!, to: names[2 * j + 1]!, at: e.at }));
       }
-      ids.forEach((id, i) => fn(rebuild(id, bodies[i]!, c.edges, edges[i]!), a + i));
+      const docs = ids.map((id, i) => rebuild(id, bodies[i]!, c.edges, edges[i]!));
+      await this.recompose(c, seg, docs, pos);
+      docs.forEach((d, i) => fn(d, a + i));
       await pause?.();
     }
   }
@@ -1847,6 +1921,21 @@ export class Engine {
       if (!sameSpec(prev, spec)) throw new NeuroneDBError('INVALID', `Index ${key} déjà déclaré autrement`);
       return;
     }
+    // Un vecteur indexé n'est plus dans le corps relu par la compaction et par les autres index : aucun
+    // autre index ne porte sur son chemin, ni sur un chemin qui le contient ou qu'il contient
+    const overlaps = (a: string, b: string) => a === b || a.startsWith(b + '.') || b.startsWith(a + '.');
+    const all = [...c.meta.indexes, spec];
+    const vectors = all.filter((x): x is Extract<IndexSpec, { kind: 'vector' }> => x.kind === 'vector');
+    for (const x of all) {
+      for (const v of vectors) {
+        if (x === v) continue;
+        const hit = specPaths(x).find((p) => overlaps(p, v.path));
+        if (hit !== undefined && (x === spec || v === spec)) throw new NeuroneDBError('INVALID', `Index ${specKey(x)} : le chemin ${hit} touche celui de l'index de vecteurs ${v.name}`);
+      }
+    }
+    if (spec.kind === 'vector' && c.edges !== null && [c.edges.from, c.edges.to, ...(c.edges.at !== undefined ? [c.edges.at] : [])].some((f) => overlaps(f, spec.path))) {
+      throw new NeuroneDBError('INVALID', "ensureVectorIndex : pas sur un champ d'arête");
+    }
     const files: SegmentIndexFiles[] = [];
     const segments = c.segments.map((seg) => ({ ...seg.meta }));
     const meta: CollectionMeta = { ...c.meta, indexes: [...c.meta.indexes, spec], segments };
@@ -1864,6 +1953,8 @@ export class Engine {
     }
     c.meta = meta;
     c.forgetDeltaKeys(key);
+    // Documents du delta : vecteurs sous leur forme canonique, comme ceux écrits désormais
+    if (spec.kind === 'vector') for (const d of c.docs.values()) canonicalize(d, vectorPathsOf([spec]));
     for (let i = 0; i < c.segments.length; i++) {
       const seg = c.segments[i]!;
       seg.meta.indexes = segments[i]!.indexes;
@@ -1941,10 +2032,11 @@ export class Engine {
    * pas. Pour changer le pliage d'un index : le retirer, puis le déclarer à nouveau. `kind: 'text'` :
    * l'index plein texte de ce nom (`path` est alors son nom), pour le redéclarer sur d'autres champs.
    */
-  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' | 'vector' } = {}): Promise<boolean> {
+  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' | 'vector'; discard?: boolean } = {}): Promise<boolean> {
     const c = this.existing(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     const { fallback, pick, cast, keyed } = opts;
+    if (opts.discard !== undefined && (typeof opts.discard !== 'boolean' || opts.kind !== 'vector')) throw new NeuroneDBError('INVALID', "dropIndex : discard seulement pour kind 'vector'");
     if (opts.kind !== undefined && !['field', 'ngram', 'words', 'geo', 'text', 'point', 'vector'].includes(opts.kind)) throw new NeuroneDBError('INVALID', "dropIndex : kind 'field', 'ngram', 'words', 'geo', 'text', 'point' ou 'vector'");
     // Index texte, de points et de vecteurs : désignés par leur nom
     const probe = opts.kind === 'text' ? ({ kind: 'text', name: path, paths: [] } as IndexSpec) : opts.kind === 'point' ? ({ kind: 'point', name: path, x: '', y: '' } as IndexSpec) : opts.kind === 'vector' ? ({ kind: 'vector', name: path, path: '', dims: 1 } as IndexSpec) : {
@@ -1956,11 +2048,30 @@ export class Engine {
         : { expr: { ...(fallback ? { fallback } : {}), ...(pick ? { pick } : {}), ...(cast ? { cast: Array.isArray(cast) ? cast : [cast] } : {}), ...(keyed !== undefined ? { keyed } : {}) } }),
     } as IndexSpec; // la clé ne dépend que de la sorte, du chemin et de l'expression
     const key = specKey(probe);
-    if (!c.meta.indexes.some((x) => specKey(x) === key)) return false;
+    const found = c.meta.indexes.find((x) => specKey(x) === key);
+    if (found === undefined) return false;
+    // Index de vecteurs : sa colonne est la seule copie des vecteurs des segments qui les ont retirés de
+    // leurs corps. Ils y sont remis par une compaction complète, publiée avec le retrait de l'index ;
+    // avec `discard`, ils sont abandonnés (seuls ceux du delta et des corps complets restent).
+    if (found.kind === 'vector' && opts.discard !== true && c.segments.some((seg) => seg.meta.stripped?.includes(found.path))) {
+      if (this.deltaRows > 0) await this.flush();
+      const indexes = c.meta.indexes.filter((x) => specKey(x) !== key);
+      try {
+        await this.mergeMembers(collection, c, [...c.segments], undefined, this.pausePoint, { indexes, restore: vectorPathsOf([found]) });
+      } catch (err) {
+        await this.sweep();
+        throw err;
+      }
+      c.masks = new Map();
+      c.forgetDeltaKeys(key);
+      return true;
+    }
     const segments = c.segments.map((seg) => {
       const { [key]: _gone, ...rest } = seg.meta.indexes ?? {};
       void _gone;
-      return { ...seg.meta, indexes: rest };
+      const { stripped, ...m } = seg.meta;
+      const left = found.kind === 'vector' ? (stripped ?? []).filter((p) => p !== found.path) : (stripped ?? []);
+      return { ...m, indexes: rest, ...(left.length > 0 ? { stripped: left } : {}) };
     });
     const meta: CollectionMeta = { ...c.meta, indexes: c.meta.indexes.filter((x) => specKey(x) !== key), segments };
     await this.publish({ ...this.body, collections: { ...this.body.collections, [collection]: meta } });
@@ -1969,6 +2080,8 @@ export class Engine {
     for (let i = 0; i < c.segments.length; i++) {
       const seg = c.segments[i]!;
       seg.meta.indexes = segments[i]!.indexes;
+      if (segments[i]!.stripped === undefined) delete seg.meta.stripped;
+      else seg.meta.stripped = segments[i]!.stripped;
       seg.indexes.delete(key);
     }
     await this.sweep();
@@ -2287,29 +2400,23 @@ export class Engine {
           for (let j = 0; j < b - a; j++) if (rows[j * row] === 1 && (marked === null || marked[a + j] === 1)) best.add(dotRow(rows, j * row, qi, dims), a + j);
         }
       }
+      // Renotation : cosinus exact de la ligne de chaque candidat (la colonne est la seule copie du
+      // vecteur), versions masquées écartées : il reste la version courante de chaque document
       const picked = best.items().map((x) => x.pos).sort((x, y) => x - y);
-      const ids = picked.length > 0 ? await seg.idsAtPositions(picked) : [];
-      for (const id of ids) if (!masks?.has(id)) pool.set(id, 0);
+      if (picked.length === 0) continue;
+      const ids = await seg.idsAtPositions(picked);
+      const rows = await idx.at(picked);
+      ids.forEach((id, j) => {
+        if (!masks?.has(id) && rows[j * row] === 1) pool.set(id, cosineRow(rows, j * row, q, dims));
+      });
     }
-    // Le delta : notes exactes ; relu ensuite comme les autres (sa version courante)
+    // Le delta : noté comme une ligne de segment (vecteur quantifié), même note avant et après le vidage
+    const one = new Int8Array(dims + 1);
     for (const d of c.docs.values()) {
       if (filter !== null && !filter.has(d.id)) continue;
-      if (readVector(valueAt(d, parts), dims) !== null) pool.set(d.id, 0);
+      if (quantize(valueAt(d, parts), dims, one, 0)) pool.set(d.id, cosineRow(one, 0, q, dims));
     }
-    // Renotation exacte (flottants) sur la version courante de chaque candidat
-    const scored: { id: string; score: number }[] = [];
-    const cands = [...pool.keys()];
-    for (let i = 0; i < cands.length; i += 1000) {
-      const docs = await this.getMany(collection, cands.slice(i, i + 1000));
-      for (const d of docs) {
-        if (d === null) continue;
-        const v = readVector(valueAt(d, parts), dims);
-        if (v === null) continue;
-        let dot = 0;
-        for (let j = 0; j < dims; j++) dot += v[j]! * q[j]!;
-        scored.push({ id: d.id, score: dot });
-      }
-    }
+    const scored = [...pool].map(([id, score]) => ({ id, score }));
     scored.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const top = scored.slice(0, k);
     return { ids: top.map((x) => x.id), scores: top.map((x) => x.score), ...(partial ? { partial: true as const } : {}) };
@@ -3676,7 +3783,11 @@ export class BulkLoader {
     private readonly chunk: { docs: number; bytes: number },
   ) {
     this.builders = indexes.map((spec) => new IndexBuilder(spec));
+    this.strip = vectorPathsOf(indexes);
   }
+
+  /** Vecteurs retirés des corps (gardés par leur index). */
+  private readonly strip: VectorPath[];
 
   /**
    * Ajoute un lot de documents ; un lot invalide est refusé en entier. Un segment est écrit tous les
@@ -3691,7 +3802,7 @@ export class BulkLoader {
         const e = edgeOf(d, this.fields);
         this.edges.push(this.names.intern(e.from), this.names.intern(e.to), e.at);
       }
-      const body = segmentBody(d, this.fields);
+      const body = segmentBody(d, this.fields, this.strip);
       this.ids.push(d.id);
       this.bodies.push(body);
       for (const b of this.builders) b.add(d, this.ids.length - 1); // ligne du document dans le lot
