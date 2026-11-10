@@ -171,7 +171,7 @@ async function handle(req: Request, id: number): Promise<unknown> {
     case 'ensureTextIndex':
       return need().ensureTextIndex(req.collection, req.name, req.paths);
     case 'search':
-      return need().search(req.collection, req.name, req.text, { limit: req.limit, after: req.after, prefix: req.prefix });
+      return need().search(req.collection, req.name, req.text, { limit: req.limit, after: req.after, prefix: req.prefix, rank: req.rank });
     case 'inWindow':
       return need().inWindow(req.collection, req.name, req.window, { limit: req.limit, after: req.after });
     case 'path':

@@ -133,7 +133,7 @@ export type LiveQuery =
   | { op: 'scan'; collection: string; limit?: number; after?: string | null }
   | { op: 'inBox'; collection: string; name: string; rect: Rect; limit?: number }
   | { op: 'inWindow'; collection: string; name: string; window: TimeWindow; limit?: number; after?: string | null }
-  | { op: 'search'; collection: string; name: string; text: string; limit?: number; after?: string | null; prefix?: boolean }
+  | { op: 'search'; collection: string; name: string; text: string; limit?: number; after?: string | null; prefix?: boolean; rank?: boolean }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
   | { op: 'path'; collection: string; from: string; to: string; maxDepth?: number; window?: TimeWindow };
 
@@ -490,6 +490,11 @@ const PLAN_IN_MAX = 1000;
  * que de parcourir sa plage (`bench/query-and.ts`).
  */
 const PLAN_SKIP_RATIO = 32;
+/** Candidats notés au plus par une recherche classée (`search` avec `rank`). */
+const RANK_MAX = 20_000;
+/** Paramètres de BM25. */
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
 const PLAN_VERIFY_MAX = 20_000;
 
 /** Mots du vocabulaire au plus qu'un mot d'un texte approché peut désigner pour restreindre les candidats. */
@@ -1986,7 +1991,7 @@ export class Engine {
    * entier ; par (mot trouvé, id) si c'est le début de mot, et un document dont deux mots commencent par
    * ce début peut alors ressortir d'une page à l'autre. Pagination : `after` ← `next` (`limit` 100).
    */
-  async search(collection: string, name: string, text: string, q: { limit?: number; after?: string | null; prefix?: boolean } = {}): Promise<{ docs: Doc[]; next: string | null }> {
+  async search(collection: string, name: string, text: string, q: { limit?: number; after?: string | null; prefix?: boolean; rank?: boolean } = {}): Promise<{ docs: Doc[]; next: string | null; scores?: number[]; partial?: true }> {
     const c = this.existing(collection);
     const spec = this.spec(c, 'text', (s) => s.name === name, `search ${name}`);
     const limit = Engine.limitOf(q.limit, 100, 10_000, 'search');
@@ -2016,7 +2021,109 @@ export class Engine {
       wordsOf(d, paths)
         .filter(lead.word)
         .map((w) => w + '\u0000' + d.id);
+    if (q.rank === true) {
+      const df = new Map(exact.map((t, i) => [t, ranges[i]!.n]));
+      return this.rankedSearch(collection, c, key, { lead, deltaKeys, accept, paths, exact, last: prefix ? last : null, df }, limit, q.after ?? null, JSON.stringify([name, text, prefix]));
+    }
     return this.scanRange(collection, c, key, deltaKeys, () => lead.lo, lead.hi, q.after, limit, accept);
+  }
+
+  /** Liste classée de la dernière recherche `rank` paginée, pour sa page suivante. */
+  private keptRank: { collection: string; key: string; stamp: number; ids: string[]; scores: number[]; partial: boolean } | null = null;
+
+  /**
+   * Recherche classée par BM25 (k1 = 1,2, b = 0,75), sur des mots distincts : un mot compte une fois par
+   * document, la longueur d'un document est son nombre de mots distincts (index texte), la longueur
+   * moyenne celle des segments (clés de l'index ÷ documents), la fréquence d'un mot comptée dans l'index
+   * sans le lire. Candidats : ceux du mot le plus rare, par leurs ids (sans relire), au plus RANK_MAX ;
+   * au-delà, le classement porte sur les RANK_MAX premiers dans l'ordre de l'index (`partial`). Chaque
+   * candidat est relu, revérifié et noté ; le mot complété d'un début de mot compte par sa propre rareté
+   * (le plus rare des mots du document qui le complètent). Pages : `next` est un rang (`#n`), la liste
+   * classée est gardée tant que la collection ne change pas, recalculée à l'identique sinon.
+   */
+  private async rankedSearch(
+    collection: string,
+    c: Collection,
+    key: string,
+    s: { lead: { lo: string; hi: string }; deltaKeys: (d: Doc) => string[]; accept: (d: Doc) => boolean; paths: string[][]; exact: string[]; last: string | null; df: Map<string, number> },
+    limit: number,
+    after: string | null,
+    what: string,
+  ): Promise<{ docs: Doc[]; next: string | null; scores: number[]; partial?: true }> {
+    let offset = 0;
+    if (after !== null) {
+      if (typeof after !== 'string' || !/^#\d+$/.test(after)) throw new NeuroneDBError('INVALID', 'Curseur invalide');
+      offset = Number(after.slice(1));
+    }
+    const stamp = this.stamps.get(collection) ?? 0;
+    const kept = this.keptRank;
+    this.keptRank = null;
+    let ranked = kept !== null && kept.collection === collection && kept.key === what && kept.stamp === stamp ? kept : null;
+    if (ranked === null) {
+      // Candidats : les ids du mot meneur, sans relire les documents
+      const ids = new Set<string>();
+      let partial = false;
+      for (let cursor: string | null = null; ; ) {
+        const r = await this.scanRange(collection, c, key, s.deltaKeys, () => s.lead.lo, s.lead.hi, cursor, 10_000, () => true, undefined, { ids: true });
+        for (const d of r.docs) ids.add(d as unknown as string);
+        if (ids.size > RANK_MAX) {
+          partial = true;
+          break;
+        }
+        if ((cursor = r.next) === null) break;
+      }
+      const cands = [...ids].slice(0, RANK_MAX);
+      // Taille de la collection et longueur moyenne d'un document (mots distincts), par les segments
+      let n = c.docs.size - c.maskCount;
+      let keys = 0;
+      let segDocs = 0;
+      for (const seg of c.segments) {
+        n += seg.meta.docs;
+        segDocs += seg.meta.docs;
+        const idx = seg.indexes.get(key);
+        if (idx instanceof SortedIndex) keys += idx.count;
+      }
+      const total = Math.max(1, n);
+      const avgdl = segDocs > 0 && keys > 0 ? keys / segDocs : 1;
+      const idf = (df: number) => Math.log(1 + (total - df + 0.5) / (df + 0.5));
+      const dfOf = async (w: string): Promise<number> => {
+        let df = s.df.get(w);
+        if (df === undefined) {
+          df = 0;
+          for (const seg of c.segments) {
+            const idx = seg.indexes.get(key);
+            if (idx instanceof SortedIndex) df += (await idx.lowerBound(w + '\u0001')) - (await idx.lowerBound(w + '\u0000'));
+          }
+          s.df.set(w, df);
+        }
+        return df;
+      };
+      const scored: { id: string; score: number }[] = [];
+      for (let i = 0; i < cands.length; i += 1000) {
+        const chunk = cands.slice(i, i + 1000);
+        const docs = await this.getMany(collection, chunk);
+        for (const d of docs) {
+          if (d === null || !s.accept(d)) continue;
+          const words = wordsOf(d, s.paths);
+          const norm = (BM25_K1 + 1) / (1 + BM25_K1 * (1 - BM25_B + (BM25_B * words.length) / avgdl));
+          let weight = 0;
+          for (const t of s.exact) weight += idf(await dfOf(t));
+          if (s.last !== null) {
+            let best = 0;
+            for (const w of words) if (w.startsWith(s.last)) best = Math.max(best, idf(await dfOf(w)));
+            weight += best;
+          }
+          scored.push({ id: d.id, score: weight * norm });
+        }
+      }
+      scored.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      ranked = { collection, key: what, stamp, ids: scored.map((x) => x.id), scores: scored.map((x) => x.score), partial };
+    }
+    const ids = ranked.ids.slice(offset, offset + limit);
+    const next = offset + limit < ranked.ids.length ? `#${offset + limit}` : null;
+    if (next !== null) this.keptRank = ranked;
+    const docs = (await this.getMany(collection, ids)).filter((d): d is Doc => d !== null);
+    return { docs, next, scores: ranked.scores.slice(offset, offset + limit), ...(ranked.partial ? { partial: true as const } : {}) };
   }
 
   private spec<K extends IndexSpec['kind']>(c: Collection, kind: K, match: (s: Extract<IndexSpec, { kind: K }>) => boolean, what: string): Extract<IndexSpec, { kind: K }> {
@@ -3031,7 +3138,7 @@ export class Engine {
       case 'inWindow':
         return this.inWindow(q.collection, q.name, q.window, { limit: q.limit, after: q.after });
       case 'search':
-        return this.search(q.collection, q.name, q.text, { limit: q.limit, after: q.after, prefix: q.prefix });
+        return this.search(q.collection, q.name, q.text, { limit: q.limit, after: q.after, prefix: q.prefix, rank: q.rank });
       case 'neighbors':
         return this.neighbors(q.collection, q.id, { depth: q.depth, window: q.window, limit: q.limit });
       case 'path':

@@ -146,3 +146,73 @@ describe('search', () => {
     db.close();
   });
 });
+
+describe('search classé (rank, BM25)', () => {
+  async function base(docs: Doc[], flushed = true): Promise<Engine> {
+    const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 100_000 });
+    await db.ensureCollection('c');
+    await db.ensureTextIndex('c', 't', ['label']);
+    for (let i = 0; i < docs.length; i += 5000) await db.putMany('c', docs.slice(i, i + 5000));
+    if (flushed) await db.flush();
+    return db;
+  }
+  // Un fond de documents : « site » partout, « du » dans un sur deux, « dupont » une seule fois
+  const filler = Array.from({ length: 2000 }, (_, i): Doc => ({ id: `f${String(i).padStart(4, '0')}`, label: `site ${i}${i % 2 === 0 ? ' du nord' : ''} commune ${i % 40}` }));
+
+  it('à mots égaux, le libellé court d’abord ; un mot complété rare avant un mot fréquent ; sans rank, l’ordre des ids', async () => {
+    const db = await base([
+      ...filler,
+      { id: 'a-long', label: 'Relais 30007 de la commune de Brest sur la route du port' },
+      { id: 'b-court', label: 'Relais 30007' },
+      { id: 'c-dupont', label: 'Jean Dupont' },
+    ]);
+    const r = await db.search('c', 't', '30007', { rank: true });
+    expect(r.docs.map((d) => d.id)).toEqual(['b-court', 'a-long']);
+    expect(r.scores![0]!).toBeGreaterThan(r.scores![1]!);
+    expect(r.partial).toBeUndefined();
+    // « du » complète « dupont » (une fois) et « du » (un document sur deux) : le rare d'abord
+    const p = await db.search('c', 't', 'du', { rank: true, limit: 3 });
+    expect(p.docs[0]!.id).toBe('c-dupont');
+    // Sans rank : inchangé, par ids
+    expect((await db.search('c', 't', '30007')).docs.map((d) => d.id)).toEqual(['a-long', 'b-court']);
+    db.close();
+  });
+
+  it('pages jointives, sans doublon, comme la liste entière ; une écriture entre deux pages la refait', async () => {
+    const db = await base(filler, false);
+    const whole = await db.search('c', 't', 'site commune 7', { rank: true, limit: 10_000 });
+    expect(whole.docs.length).toBe(50);
+    const pages: string[] = [];
+    let after: string | null = null;
+    do {
+      const r: Awaited<ReturnType<Engine['search']>> = await db.search('c', 't', 'site commune 7', { rank: true, limit: 7, after });
+      pages.push(...r.docs.map((d) => d.id));
+      after = r.next;
+    } while (after !== null);
+    expect(pages).toEqual(whole.docs.map((d) => d.id));
+    // Scores décroissants, ids croissants à score égal
+    for (let i = 1; i < whole.scores!.length; i++) {
+      const [a, b] = [whole.scores![i - 1]!, whole.scores![i]!];
+      expect(a > b || (a === b && whole.docs[i - 1]!.id < whole.docs[i]!.id)).toBe(true);
+    }
+    // Un document de plus entre deux pages (aussi court que les premiers, premier par son id) : la page
+    // suivante est prise sur la liste refaite
+    const first = await db.search('c', 't', 'site commune 7', { rank: true, limit: 5 });
+    await db.putMany('c', [{ id: 'a-court', label: 'site 7 commune 7' }]);
+    const again = await db.search('c', 't', 'site commune 7', { rank: true, limit: 100 });
+    expect(again.docs[0]!.id).toBe('a-court');
+    const second = await db.search('c', 't', 'site commune 7', { rank: true, limit: 5, after: first.next });
+    expect(second.docs.map((d) => d.id)).toEqual(again.docs.slice(5, 10).map((d) => d.id));
+    await expect(db.search('c', 't', 'site', { rank: true, after: 'f0001' })).rejects.toMatchObject({ code: 'INVALID' });
+    db.close();
+  });
+
+  it('au-delà de 20 000 candidats : classés sur les 20 000 premiers, et dit', async () => {
+    const db = await base(Array.from({ length: 20_050 }, (_, i): Doc => ({ id: `m${String(i).padStart(5, '0')}`, label: `message ${i % 3 === 0 ? 'court' : 'un peu plus long que les autres'}` })));
+    const r = await db.search('c', 't', 'message', { rank: true, limit: 10 });
+    expect(r.partial).toBe(true);
+    expect(r.docs).toHaveLength(10);
+    expect(r.docs.every((d) => (d.label as string) === 'message court')).toBe(true);
+    db.close();
+  });
+});

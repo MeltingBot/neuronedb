@@ -57,7 +57,7 @@ export type Request =
   | { op: 'inBox'; collection: string; name: string; rect: Rect; limit?: number }
   | { op: 'gridCount'; collection: string; name: string; rect: Rect; cols: number; rows: number }
   | { op: 'ensureTextIndex'; collection: string; name: string; paths: string[] }
-  | { op: 'search'; collection: string; name: string; text: string; limit?: number; after?: string | null; prefix?: boolean }
+  | { op: 'search'; collection: string; name: string; text: string; limit?: number; after?: string | null; prefix?: boolean; rank?: boolean }
   | { op: 'inWindow'; collection: string; name: string; window: TimeWindow; limit?: number; after?: string | null }
   | { op: 'path'; collection: string; a: string; b: string; maxDepth?: number; window?: TimeWindow }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
