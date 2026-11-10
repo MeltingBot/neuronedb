@@ -923,6 +923,11 @@ moteur.
     la fiche d'un élément du DataLake, les éléments liés au plus d'éléments en commun (Adamic-Adar, à la
     demande). Plongements FastRP évalués et écartés (à peine meilleurs
     sur 200 changements de numéro simulés).
+  - [x] Retours de l'utilisateur (2026-11-10, copie `196a174`, `d4a9fb0`) : propriété d'origine nommée
+    « DataLake », identifiant lisible (« · » au lieu de U+001F) ; dates du DataLake gardées en dates dans
+    le graphe ; îlots à l'import en masse d'une table de liens (une extrémité près de l'autre, en spirale,
+    centre à l'extrémité partagée). Les liens de la vue ne sont dessinés qu'entre éléments visibles (800 au
+    plus) : avec la grille, un élu loin de sa commune paraissait isolé. Réimport nécessaire.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
