@@ -918,6 +918,10 @@ moteur.
     de l'hôte. Pas branchés dans ZN (aucun fournisseur de plongements). Copie rafraîchie, dossiers de test
     supprimés plutôt que migrés. À décider : vecteur gardé seulement dans la colonne (la base est 3 fois
     plus grosse et sa construction 100 fois plus lente quand il reste aussi dans le document).
+  - [x] Comportement proche (2026-11-10, demande de l'utilisateur ; moteur `171a4f9`, décision 27 ; copie,
+    commit suivant) : dans la fiche d'un élément du DataLake, les éléments qui partagent le plus de
+    correspondants (Adamic-Adar, à la demande). Plongements FastRP évalués et écartés (à peine meilleurs
+    sur 200 changements de numéro simulés).
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
