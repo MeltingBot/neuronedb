@@ -81,12 +81,14 @@ function breakdown(db: Engine): Record<string, number> {
   const str = (s: string) => s.length + 24;
   const strs = (a: readonly string[]) => a.reduce((n, s) => n + str(s), 16);
   const f = (o: object, k: string) => (o as Record<string, unknown>)[k];
+  // Repères : tableau de chaînes (avant la pagination) ou PagedFence (ses repères résidents)
+  const fenceBytes = (x: unknown) => (Array.isArray(x) ? strs(x as string[]) : strs(f(x as object, 'top') as string[]));
   const collections = f(db, 'colls') as Map<string, object>;
   for (const [name, c] of collections) {
     for (const seg of f(c, 'segments') as object[]) {
       add(`${name}.offsets (CSR)`, (f(seg, 'offsets') as Uint32Array).byteLength);
-      add(`${name}.fence (noms)`, strs(f(seg, 'fence') as string[]));
-      add(`${name}.docFence (ids)`, strs(f(seg, 'docFence') as string[]));
+      add(`${name}.fence (noms)`, fenceBytes(f(seg, 'fence')));
+      add(`${name}.docFence (ids)`, fenceBytes(f(seg, 'docFence')));
       add(`${name}.bloom`, (f(f(seg, 'bloom') as object, 'bits') as Uint8Array).byteLength);
       add(`${name}.cache de noms (anneau)`, (f(seg, 'order') as Int32Array).byteLength);
       let names = 0;
@@ -97,7 +99,7 @@ function breakdown(db: Engine): Record<string, number> {
         const kind = idx.constructor.name;
         const sorted = kind === 'NgramIndex' ? (f(idx, 'grams') as object) : idx;
         let b = 0;
-        if (f(sorted, 'fence') !== undefined) b += strs(f(sorted, 'fence') as string[]);
+        if (f(sorted, 'fence') !== undefined) b += fenceBytes(f(sorted, 'fence'));
         if (f(idx, 'bounds') !== undefined) b += (f(idx, 'bounds') as Float64Array).byteLength;
         if (f(idx, 'vocabulary') !== undefined && f(idx, 'vocabulary') !== null) b += strs(f(idx, 'vocabulary') as string[]);
         add(`${name}.index ${kind} ${key.slice(0, 40)}`, b);
@@ -132,14 +134,21 @@ async function measure(path: string): Promise<Record<string, unknown>> {
   const st = db.stats();
   const parts = breakdown(db);
   // Quelques lectures : recherche, requête, zone, voisinage (le cache se remplit)
+  const tr = performance.now();
   await db.search(EL, 'text', 'Commune 1234', { limit: 50 });
   await db.query(EL, { and: [{ path: 'properties.operateur', op: 'eq', value: 'SFR' }, { path: 'properties.statut', op: 'eq', value: 'En projet' }] }, { limit: 1000 });
   await db.inBox(EL, 'geo', { minX: 2, minY: 45, maxX: 2.2, maxY: 45.5 }, { limit: 1000 });
   await db.contacts(LN, 'e1', { limit: 100 });
+  // Lectures par id (repères des ids) et recherches de mots (repères de l'index texte), à chaud
+  const tl = performance.now();
+  for (let i = 0; i < 2000; i++) await db.get(EL, `e${(i * 7919) % 1_000_000}`);
+  for (let i = 0; i < 200; i++) await db.search(EL, 'text', `Commune ${(i * 37) % 50_000}`, { limit: 20 });
+  const lookupsMs = performance.now() - tl;
+  const readsMs = performance.now() - tr;
   const used = retained() - before;
   const segments = Object.fromEntries(Object.entries(st.collections).map(([k, v]) => [k, { segments: v.segments, docs: v.docs, deltaDocs: v.deltaDocs, masks: v.masks }]));
   db.close();
-  return { openMs: Math.round(openMs), retainedOpenMiB: MiB(opened), retainedAfterReadsMiB: MiB(used), engineResidentMiB: MiB(st.residentBytes), cacheAllocatedMiB: MiB(st.cacheAllocatedBytes), retainedOpenOutsideCacheMiB: MiB(opened - st.cacheAllocatedBytes), breakdownMiB: parts, collections: segments };
+  return { openMs: Math.round(openMs), retainedOpenMiB: MiB(opened), retainedAfterReadsMiB: MiB(used), engineResidentMiB: MiB(st.residentBytes), cacheAllocatedMiB: MiB(st.cacheAllocatedBytes), retainedOpenOutsideCacheMiB: MiB(opened - st.cacheAllocatedBytes), readsMs: Math.round(readsMs), lookupsMs: Math.round(lookupsMs), breakdownMiB: parts, collections: segments };
 }
 
 if (values.case !== undefined) {

@@ -78,6 +78,12 @@ export interface EngineOptions {
   /** Lignes du delta (documents et masques) au-delà desquelles il est vidé en segment (50 000 par défaut). */
   deltaMaxRows?: number;
   /**
+   * Texte JSON écrit dans le journal depuis le dernier vidage (corps des documents, en caractères) au-delà
+   * duquel le delta est vidé (16 Mio par défaut) : borne le miroir du delta en mémoire quand les
+   * documents sont gros, ce que `deltaMaxRows` seul ne fait pas.
+   */
+  deltaMaxBytes?: number;
+  /**
    * Documents au plus par segment d'un chargement en masse (500 000 par défaut) : la mémoire du
    * chargement est bornée par un lot, plus environ 10 bits par document chargé.
    */
@@ -112,6 +118,7 @@ export interface EngineOptions {
 export const DEFAULT_CACHE_BYTES = 64 * 2 ** 20;
 export const DEFAULT_SEGMENT_BLOCK_BYTES = DEFAULT_BLOCK_BYTES;
 export const DEFAULT_DELTA_MAX_ROWS = 50_000;
+export const DEFAULT_DELTA_MAX_BYTES = 16 * 2 ** 20;
 export const DEFAULT_BULK_CHUNK_DOCS = 500_000;
 export const DEFAULT_BULK_CHUNK_BYTES = 32 * 2 ** 20;
 export const DEFAULT_MAX_SEGMENTS = 8;
@@ -238,7 +245,10 @@ export interface EngineStats {
   cacheBudgetBytes: number;
   /** Mémoire fixe du cache (arène et zone de travail). */
   cacheAllocatedBytes: number;
-  /** Structures résidentes hors cache : offsets du CSR, bornes des index triés, filtres, masques. */
+  /**
+   * Structures résidentes hors cache, estimées : offsets du CSR, repères des index triés, filtres,
+   * bornes des index de points, caches d'identifiants, masques et miroir du delta.
+   */
   residentBytes: number;
   /** Identifiants en clair gardés par le cache d'identifiants (borné, par segment). */
   cachedNames: number;
@@ -372,9 +382,11 @@ class MaskSet {
     return this.byId.size;
   }
 
+  /** Estimation : une entrée de Map par masque (id et triplet), et les trois index par nœud. */
   get approxBytes(): number {
     let n = 0;
-    for (const id of this.byId.keys()) n += 2 * id.length + 64;
+    for (const id of this.byId.keys()) n += id.length + 24 + 40 + 48;
+    for (const map of [this.byNode, ...this.bySide]) for (const inner of map.values()) n += 40 + inner.size * 72;
     return n;
   }
 }
@@ -599,6 +611,8 @@ export class Engine {
     if (!Number.isFinite(cacheBytes) || cacheBytes <= 0) throw new NeuroneDBError('INVALID', 'Budget de cache invalide');
     const deltaMaxRows = opts.deltaMaxRows ?? DEFAULT_DELTA_MAX_ROWS;
     if (!Number.isInteger(deltaMaxRows) || deltaMaxRows < 1) throw new NeuroneDBError('INVALID', 'Seuil de vidage du delta invalide');
+    const deltaMaxBytes = opts.deltaMaxBytes ?? DEFAULT_DELTA_MAX_BYTES;
+    if (!Number.isInteger(deltaMaxBytes) || deltaMaxBytes < 1) throw new NeuroneDBError('INVALID', 'Seuil de vidage du delta (octets) invalide');
     const deadline = Date.now() + (opts.busyTimeoutMs ?? 5000);
     for (;;) {
       try {
@@ -633,6 +647,7 @@ export class Engine {
     setBlockCompression(opts.compress !== false);
     if (!(maxSegments >= 1)) throw new NeuroneDBError('INVALID', 'Nombre maximal de segments invalide');
     const engine = new Engine(dir, manifest, body, cache, cacheBytes, opts.nameCacheEntries ?? NAME_CACHE_ENTRIES, deltaMaxRows, opts.afterFlushPublish, { docs: chunk, bytes: chunkBytes }, maxSegments);
+    engine.deltaMaxBytes = opts.deltaMaxBytes ?? DEFAULT_DELTA_MAX_BYTES;
     try {
       for (const [name, meta] of Object.entries(body.collections)) {
         const c = new Collection(meta);
@@ -677,6 +692,7 @@ export class Engine {
     this.journal = opened.journal;
     for (const b of opened.batches) {
       this.journalRows += b.puts.length + b.deletes.length + b.masks.length;
+      for (const d of b.puts) this.journalText += d.body.length;
       for (const m of b.masks) {
         const c = this.colls.get(m.coll);
         if (c === undefined) throw new NeuroneDBError('CORRUPT', `Journal : collection non déclarée ${m.coll}`);
@@ -965,6 +981,7 @@ export class Engine {
     }
     await journal.append({ puts, deletes, masks }); // QUOTA ici : rien n'est écrit (trame coupée)
     this.journalRows += puts.length + deletes.length + masks.length;
+    for (const x of puts) this.journalText += x.body.length;
     // Le miroir ne change qu'une fois la transaction validée.
     for (const p of plan) {
       this.mirrorMasks(p.c, p.masks);
@@ -976,7 +993,7 @@ export class Engine {
       }
     }
     try {
-      if (this.deltaRows >= this.deltaMaxRows || this.journalMostlyDead() || plan.some((p) => p.masks.length > 0 && this.hasReclaimable(p.c))) await this.flush();
+      if (this.deltaRows >= this.deltaMaxRows || this.journalText >= this.deltaMaxBytes || this.journalMostlyDead() || plan.some((p) => p.masks.length > 0 && this.hasReclaimable(p.c))) await this.flush();
     } catch (err) {
       throw isQuota(err) ? quotaAfterCommit(err) : err; // l'écriture est validée ; le vidage se refera
     }
@@ -989,7 +1006,7 @@ export class Engine {
    */
   private async reclaimAtOpen(): Promise<void> {
     try {
-      if (this.journalMostlyDead()) await this.flush();
+      if (this.journalMostlyDead() || this.journalText >= this.deltaMaxBytes) await this.flush();
       for (const [name, c] of this.colls) if (this.hasReclaimable(c)) await this.autoCompact(name);
     } catch (err) {
       await this.sweep();
@@ -999,6 +1016,10 @@ export class Engine {
 
   /** Lignes écrites dans le journal courant (documents, suppressions, masques), mortes ou non. */
   private journalRows = 0;
+  /** Texte des corps écrits dans le journal courant (caractères), morts ou non : borne haute du miroir. */
+  private journalText = 0;
+  /** Seuil de `journalText` au-delà duquel le delta est vidé (option `deltaMaxBytes`). */
+  private deltaMaxBytes = DEFAULT_DELTA_MAX_BYTES;
 
   /**
    * Le journal garde chaque trame, même celle d'un document réécrit ou supprimé depuis : vidé (donc
@@ -1094,6 +1115,7 @@ export class Engine {
     }
     this.journal = next;
     this.journalRows = 0;
+    this.journalText = 0;
     old.close();
     this.afterFlushPublish?.();
     await this.dir.remove(old.name);
@@ -3257,6 +3279,10 @@ export class Engine {
         cachedNames += seg.cachedNames;
       }
       for (const m of c.masks.values()) resident += m.approxBytes;
+      // Miroir du delta : objets JavaScript, environ deux fois leur texte JSON (ventilation du banc
+      // bench/resident-memory.ts), plus une entrée de Map par document ; calculé ici seulement (au plus
+      // deltaMaxRows documents), pour ne rien coûter aux écritures
+      for (const d of c.docs.values()) resident += 2 * JSON.stringify(d).length + 64;
       collections[name] = { edges: c.edges !== null, segments: c.segments.length, docs, deltaDocs: c.docs.size, masks: c.maskCount };
     }
     return {

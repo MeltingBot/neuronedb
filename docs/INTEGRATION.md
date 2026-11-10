@@ -46,7 +46,9 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
     altération volontaire).
   - Une mauvaise clé, ou une base chiffrée ouverte sans clé : `WRONG_KEY`, à l'ouverture.
 - Options utiles : `cacheBytes` (64 Mio par défaut : budget du cache de blocs déchiffrés),
-  `deltaMaxRows` (50 000 : lignes du journal avant un vidage automatique), `upgrade` (§9).
+  `deltaMaxRows` (50 000 : lignes du journal avant un vidage automatique), `deltaMaxBytes` (16 Mio :
+  texte JSON écrit dans le journal avant un vidage automatique ; borne la mémoire du delta quand les
+  documents sont gros), `upgrade` (§9).
 - **Une base par quoi ?** C'est à l'hôte de choisir, mais le verrou est par base (§4) : avec une seule
   base pour tous les dossiers, un second onglet ne pourrait ouvrir aucun dossier. Une base par dossier
   laisse deux dossiers dans deux onglets ; supprimer le dossier supprime alors sa base (§12).
@@ -300,7 +302,8 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
   laissée par une version d'avant avec un gros segment à moitié supprimé est réécrite dans `open()`,
   qui peut alors durer plusieurs secondes (durée non mesurée). Une compaction complète de 5 M d'appels a pris 14 s (mesure d'avant le
   durcissement, à refaire au prochain jalon des bancs).
-- `stats()` rend l'état du cache, la mémoire résidente, les collections et la taille du journal.
+- `stats()` rend l'état du cache, la mémoire résidente (`residentBytes` : estimation hors cache, à
+  environ 10 % de la mesure sous Node, décision 28), les collections et la taille du journal.
 
 ## 12. Export et sauvegarde
 

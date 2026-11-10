@@ -33,6 +33,8 @@ export interface OpenOptions {
   busyTimeoutMs?: number;
   /** Lignes du delta au-delà desquelles il est vidé en segment (50 000 par défaut). */
   deltaMaxRows?: number;
+  /** Texte JSON des documents écrits depuis le dernier vidage (caractères) au-delà duquel le delta est vidé (16 Mio par défaut) : borne sa mémoire quand les documents sont gros. */
+  deltaMaxBytes?: number;
   /** Documents au plus par segment d'un chargement en masse (500 000 par défaut) : borne la mémoire du chargement. */
   bulkChunkDocs?: number;
   /** Compaction par niveaux après un vidage : fusion dès que `maxSegments` segments ont le même niveau de taille (8 par défaut). */
@@ -300,7 +302,7 @@ export class NeuroneDB {
     const key = opts.key === undefined ? null : new Uint8Array(opts.key);
     try {
       await rpc.call(
-        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows, bulkChunkDocs: opts.bulkChunkDocs, maxSegments: opts.maxSegments, compress: opts.compress, upgrade: opts.upgrade } },
+        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows, deltaMaxBytes: opts.deltaMaxBytes, bulkChunkDocs: opts.bulkChunkDocs, maxSegments: opts.maxSegments, compress: opts.compress, upgrade: opts.upgrade } },
         key === null ? [] : [key.buffer],
       );
     } catch (err) {

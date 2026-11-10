@@ -283,3 +283,29 @@ describe('Delta', () => {
     db.close();
   });
 });
+
+describe('delta borné en octets (deltaMaxBytes)', () => {
+  it('gros documents : vidé dès que le texte écrit dépasse le seuil, bien avant deltaMaxRows ; rien de perdu', async () => {
+    const dir = new MemoryDir();
+    const opts: EngineOptions = { key: KEY, deltaMaxRows: 1_000_000, deltaMaxBytes: 50_000 };
+    const db = await Engine.open(dir, opts);
+    await db.ensureCollection('docs');
+    const pad = 'x'.repeat(2_000);
+    for (let i = 0; i < 100; i++) {
+      await db.putMany('docs', [{ id: `d${i}`, pad, i }]);
+      // Au plus ~25 documents de 2 000 caractères avant un vidage
+      expect(db.stats().deltaRows).toBeLessThanOrEqual(25);
+    }
+    expect(db.stats().collections['docs']!.segments).toBeGreaterThan(1);
+    await db.putMany('docs', [{ id: 'reste', pad, i: -1 }]);
+    expect(db.stats().deltaRows).toBeGreaterThan(0); // un delta reste à rejouer
+    db.close();
+    // Seuil plus bas à la réouverture : le journal qui le dépasse est vidé à l'ouverture
+    const db2 = await Engine.open(dir, { ...opts, deltaMaxBytes: 1_000 });
+    expect(db2.stats().deltaRows).toBe(0);
+    for (let i = 0; i < 100; i += 9) expect(await db2.get('docs', `d${i}`)).toEqual({ id: `d${i}`, pad, i });
+    expect(await db2.get('docs', 'reste')).toEqual({ id: 'reste', pad, i: -1 });
+    db2.close();
+    await expect(Engine.open(new MemoryDir(), { deltaMaxBytes: 0 })).rejects.toMatchObject({ code: 'INVALID' });
+  });
+});

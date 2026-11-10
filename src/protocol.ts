@@ -14,6 +14,7 @@ export interface OpenArgs {
   blockBytes?: number;
   busyTimeoutMs?: number;
   deltaMaxRows?: number;
+  deltaMaxBytes?: number;
   bulkChunkDocs?: number;
   maxSegments?: number;
   compress?: boolean;

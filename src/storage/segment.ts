@@ -31,6 +31,10 @@ import type { Dir, SyncFile } from './fs';
 
 /** Taille d'un groupe de l'index trié : une chaîne sur FENCE reste en mémoire. */
 export const FENCE = 64;
+/** Un repère sur FENCE_TOP reste résident ; les autres se relisent dans le fichier trié (PagedFence). */
+export const FENCE_TOP = 64;
+/** Blocs de repères (FENCE_TOP repères chacun) gardés après lecture, par fichier trié. */
+export const FENCE_KEPT = 8;
 
 /**
  * Offsets des blocs de chaînes (dictionnaire, ids, corps, index triés) : entiers rangés en f64, exacts
@@ -175,6 +179,124 @@ function utf8(b: Uint8Array): string {
 const bytesOf = (v: ArrayBufferView) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
 
 /** Liste résidente d'une chaîne sur FENCE, pour `count` chaînes ; CORRUPT si elle ne l'est pas. */
+/**
+ * Repères d'un fichier de chaînes triées (`bytes`, `offsets`, `count` entrées) : le repère g est la
+ * chaîne n° g × FENCE. Seul un repère sur FENCE_TOP reste en mémoire ; les autres se relisent dans le
+ * fichier trié lui-même, par le cache (FENCE_TOP chaînes, une sur FENCE), quand une recherche en a
+ * besoin. La mémoire résidente passe d'une chaîne sur FENCE à une sur FENCE × FENCE_TOP, sans changer
+ * le format : le fichier des repères n'est lu qu'à l'ouverture, pour être vérifié. Les chaînes du
+ * fichier sont distinctes (clés suivies de l'id, noms, ids) : le premier repère <= clé suffit.
+ */
+export class PagedFence {
+  private constructor(
+    private readonly cache: BlockCache,
+    private readonly bytes: PagedFile,
+    private readonly offsets: PagedFile,
+    /** Résident : le repère t × FENCE_TOP, pour chaque t. */
+    private readonly top: string[],
+    /** Nombre de repères (groupes de FENCE chaînes). */
+    readonly length: number,
+  ) {}
+
+  /** Blocs de repères relus récemment (au plus FENCE_KEPT, le plus ancien sort) : petit segment tout résident. */
+  private readonly kept = new Map<number, string[]>();
+
+  static from(cache: BlockCache, bytes: PagedFile, offsets: PagedFile, fence: readonly string[]): PagedFence {
+    const top: string[] = [];
+    for (let t = 0; t < fence.length; t += FENCE_TOP) top.push(fence[t]!);
+    return new PagedFence(cache, bytes, offsets, top, fence.length);
+  }
+
+  /** Pour chaque clé, le dernier repère <= clé (-1 si la clé précède tout). */
+  async groups(keys: readonly string[]): Promise<Int32Array> {
+    const out = new Int32Array(keys.length).fill(-1);
+    // Bloc de repères de chaque clé : dernier repère résident <= clé
+    const topOf = keys.map((key) => {
+      let lo = 0;
+      let hi = this.top.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (this.top[mid]! <= key) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo - 1;
+    });
+    const loaded = new Map<number, string[]>();
+    for (const t of new Set(topOf)) {
+      const k = this.kept.get(t);
+      if (k !== undefined) {
+        loaded.set(t, k);
+        this.kept.delete(t);
+        this.kept.set(t, k); // le plus récent en dernier
+      }
+    }
+    const tops = [...new Set(topOf)].filter((t) => t >= 0 && !loaded.has(t)).sort((a, b) => a - b);
+    if (tops.length > 0) {
+      const spans = tops.map((t) => ({ t, g0: t * FENCE_TOP, g1: Math.min(this.length, (t + 1) * FENCE_TOP) }));
+      const positions = spans.flatMap((sp) => Array.from({ length: sp.g1 - sp.g0 }, (_, j) => (sp.g0 + j) * FENCE));
+      const strings = await this.at(positions);
+      let k = 0;
+      for (const sp of spans) {
+        const block = strings.slice(k, (k += sp.g1 - sp.g0));
+        loaded.set(sp.t, block);
+        this.kept.set(sp.t, block);
+        if (this.kept.size > FENCE_KEPT) this.kept.delete(this.kept.keys().next().value!);
+      }
+    }
+    keys.forEach((key, i) => {
+      const t = topOf[i]!;
+      if (t < 0) return;
+      const fence = loaded.get(t)!;
+      let lo = 0;
+      let hi = fence.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (fence[mid]! <= key) lo = mid + 1;
+        else hi = mid;
+      }
+      out[i] = t * FENCE_TOP + lo - 1;
+    });
+    return out;
+  }
+
+  /** Le dernier repère <= clé (-1 si la clé précède tout). */
+  async group(key: string): Promise<number> {
+    return (await this.groups([key]))[0]!;
+  }
+
+  /** Chaînes aux positions données du fichier trié (une lecture des offsets, une des octets). */
+  private async at(positions: readonly number[]): Promise<string[]> {
+    const offs = new Float64Array(2 * positions.length);
+    await this.cache.read(positions.map((p, i) => ({ file: this.offsets, from: p * OFFSET_BYTES, to: (p + 2) * OFFSET_BYTES, out: bytesOf(offs), outAt: i * 2 * OFFSET_BYTES })));
+    checkOffsets(offs, this.bytes.bytes, true);
+    let total = 0;
+    for (let i = 0; i < positions.length; i++) total += offs[2 * i + 1]! - offs[2 * i]!;
+    const text = new Uint8Array(total);
+    const reads = [];
+    for (let i = 0, at = 0; i < positions.length; i++) {
+      const len = offs[2 * i + 1]! - offs[2 * i]!;
+      if (len > 0) reads.push({ file: this.bytes, from: offs[2 * i]!, to: offs[2 * i + 1]!, out: text, outAt: at });
+      at += len;
+    }
+    await this.cache.read(reads);
+    const out: string[] = [];
+    for (let i = 0, at = 0; i < positions.length; i++) {
+      const len = offs[2 * i + 1]! - offs[2 * i]!;
+      out.push(utf8(text.subarray(at, at + len)));
+      at += len;
+    }
+    text.fill(0);
+    return out;
+  }
+
+  /** Octets résidents (estimation : 1 octet par caractère ASCII, plus l'en-tête d'une chaîne et sa case). */
+  get residentBytes(): number {
+    let n = this.top.reduce((b, s) => b + s.length + 24, 16);
+    for (const block of this.kept.values()) n += block.reduce((b, s) => b + s.length + 24, 16);
+    return n;
+  }
+}
+
 function parseFence(bytes: Uint8Array, count: number): string[] {
   let v: unknown;
   try {
@@ -312,7 +434,7 @@ export class SortedIndex {
     private readonly cache: BlockCache,
     private readonly bytes: PagedFile,
     private readonly offsets: PagedFile,
-    private readonly fence: string[],
+    private readonly fence: PagedFence,
     readonly count: number,
     private readonly handles: SyncFile[],
   ) {}
@@ -330,7 +452,7 @@ export class SortedIndex {
       if (!Number.isInteger(files.count) || files.count < 0 || offsets.bytes !== (files.count + 1) * OFFSET_BYTES) throw new NeuroneDBError('CORRUPT', 'Index incohérent avec le manifeste');
       const fenceBytes = new Uint8Array(fenceFile.bytes);
       await cache.read([{ file: fenceFile, from: 0, to: fenceFile.bytes, out: fenceBytes, outAt: 0 }]);
-      const fence = parseFence(fenceBytes, files.count);
+      const fence = PagedFence.from(cache, bytes, offsets, parseFence(fenceBytes, files.count));
       fenceBytes.fill(0);
       return new SortedIndex(cache, bytes, offsets, fence, files.count, handles);
     } catch (err) {
@@ -355,14 +477,7 @@ export class SortedIndex {
 
   /** Position de la première entrée >= key (count si aucune). */
   async lowerBound(key: string): Promise<number> {
-    let lo = 0;
-    let hi = this.fence.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (this.fence[mid]! <= key) lo = mid + 1;
-      else hi = mid;
-    }
-    const g = lo - 1;
+    const g = await this.fence.group(key);
     if (g < 0) return 0;
     const start = g * FENCE;
     const group = await this.read(start, start + FENCE);
@@ -377,7 +492,7 @@ export class SortedIndex {
   }
 
   get residentBytes(): number {
-    return this.fence.reduce((n, x) => n + 2 * x.length, 0);
+    return this.fence.residentBytes;
   }
 
   close(): void {
@@ -486,10 +601,10 @@ export class Segment {
     private readonly handles: SyncFile[],
     /** Résident : offsets du CSR (n + 1). */
     readonly offsets: Uint32Array,
-    /** Résident : une chaîne triée sur FENCE. */
-    private readonly fence: string[],
-    /** Résident : un id d'arête trié sur FENCE. */
-    private readonly docFence: string[],
+    /** Repères des noms triés (PagedFence). */
+    private readonly fence: PagedFence,
+    /** Repères des ids triés (PagedFence). */
+    private readonly docFence: PagedFence,
     private readonly nameCap: number,
     /** Masques portés par ce segment, lus à l'ouverture (le moteur les reprend puis les oublie ici). */
     public masks: SegmentMask[],
@@ -541,8 +656,8 @@ export class Segment {
       ]);
       if (offsets[0] !== 0 || offsets[meta.n] !== 2 * e) throw new NeuroneDBError('CORRUPT', 'Offsets du CSR incohérents');
       for (let u = 0; u < meta.n; u++) if (offsets[u]! > offsets[u + 1]!) throw new NeuroneDBError('CORRUPT', 'Offsets du CSR non croissants');
-      const fence = parseFence(fenceBytes, meta.n);
-      const docFence = parseFence(docFenceBytes, meta.docs);
+      const fence = PagedFence.from(cache, paged.sortedBytes, paged.sortedOffsets, parseFence(fenceBytes, meta.n));
+      const docFence = PagedFence.from(cache, paged.docBytes, paged.docOffsets, parseFence(docFenceBytes, meta.docs));
       const masks = parseMasks(maskBytes);
       fenceBytes.fill(0);
       docFenceBytes.fill(0);
@@ -569,10 +684,12 @@ export class Segment {
 
   /** Octets résidents en permanence (hors cache). */
   get residentBytes(): number {
-    const strings = (a: string[]) => a.reduce((n, s) => n + s.length * 2, 0);
     let idx = 0;
     for (const i of this.indexes.values()) idx += i.residentBytes;
-    return this.offsets.byteLength + strings(this.fence) + strings(this.docFence) + this.bloom.bytes + idx;
+    // Cache d'identifiants : anneau, et deux entrées de Map par nom gardé (chaîne comprise)
+    let names = this.order.byteLength;
+    for (const v of this.nameOf.values()) names += 2 * (40 + v.length + 24);
+    return this.offsets.byteLength + this.fence.residentBytes + this.docFence.residentBytes + this.bloom.bytes + idx + names;
   }
 
   close(): void {
@@ -665,7 +782,7 @@ export class Segment {
   private async searchSorted(
     bytesFile: PagedFile,
     offsetsFile: PagedFile,
-    fence: readonly string[],
+    fence: PagedFence,
     count: number,
     keys: readonly string[],
     payloadFile?: PagedFile,
@@ -674,17 +791,7 @@ export class Segment {
     const payload = payloadFile === undefined ? null : new Uint32Array(keys.length);
     if (count === 0 || keys.length === 0) return { pos, payload };
     // Groupe de chaque clé : dernière borne <= clé.
-    const groupOf = new Int32Array(keys.length).fill(-1);
-    keys.forEach((key, i) => {
-      let lo = 0;
-      let hi = fence.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (fence[mid]! <= key) lo = mid + 1;
-        else hi = mid;
-      }
-      groupOf[i] = lo - 1; // -1 : plus petit que tout
-    });
+    const groupOf = await fence.groups(keys); // -1 : plus petit que tout
     const gs = [...new Set(groupOf)].filter((g) => g >= 0).sort((a, b) => a - b);
     if (gs.length === 0) return { pos, payload };
     const spans = runs(gs, 4).map(([g0, g1]) => {
@@ -895,15 +1002,9 @@ export class Segment {
   /** Position du premier id strictement après `after` dans l'ordre des ids (0 si `after` est null). */
   async firstIdAfter(after: string | null): Promise<number> {
     if (after === null || this.meta.docs === 0) return 0;
-    let lo = 0;
-    let hi = this.docFence.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (this.docFence[mid]! <= after) lo = mid + 1;
-      else hi = mid;
-    }
-    if (lo === 0) return 0;
-    const start = (lo - 1) * FENCE;
+    const g = await this.docFence.group(after);
+    if (g < 0) return 0;
+    const start = g * FENCE;
     const group = await this.idsAt(start, Math.min(this.meta.docs, start + FENCE));
     let a = 0;
     let b = group.length;
