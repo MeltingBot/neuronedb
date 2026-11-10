@@ -900,6 +900,15 @@ moteur.
     avec une condition étroite 636 → 0 ms, 250 000 résultats par pages 2 093 → 783 ms. Branches neuronedb
     `feat/segments-graphe`, `feat/parquet` et `feat/bulk-memoire` fusionnées dans `main` (avance rapide,
     non poussé).
+  - [x] Lectures pendant les opérations longues et mémoire résidente (2026-11-10, suite de la revue ;
+    moteur `f67e0be`, décisions 23 et 24 ; copie `9fcb567`) : le Worker sert les lectures en tête de file
+    aux points de pause de la fusion et de la construction d'un index (attente au pire 24,8 → 2 s pour
+    1 M d'éléments) ; mémoire résidente 32, 65, 98 Mio pour 1, 3, 5 M d'éléments et autant de liens, pas
+    de plafond. Migrations laissées de côté (POC, anciens formats non gardés). Non vérifié dans ZN : une
+    requête du DataLake pendant la validation d'un import.
+  - [x] Taille du DataLake sur la carte d'un dossier (2026-11-10, demande de l'utilisateur ; copie
+    `7522fec`) : gardée à la fermeture de la base avec les autres compteurs, affichée en court, exacte au
+    survol. Un dossier fermé avant ce changement ne l'affiche qu'après sa prochaine ouverture.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
