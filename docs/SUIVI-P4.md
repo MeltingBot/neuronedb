@@ -912,8 +912,12 @@ moteur.
   - [x] Recherche du DataLake classée par pertinence (2026-11-10, P3 avancée ; moteur `f56c862`, décision
     25 ; copie, commit suivant) : BM25 sur les mots distincts, au plus 20 000 candidats notés. Départage
     surtout la longueur du libellé et, pour le mot en cours de frappe, la rareté du mot complété ; une
-    recherche « un des mots, les meilleurs d'abord » reste à faire. Vecteurs (`EmbeddingProvider`) : pas
-    commencés.
+    recherche « un des mots, les meilleurs d'abord » reste à faire.
+  - [x] Vecteurs dans le moteur (2026-11-10, P3 ; moteur `6c66570`, décision 26, format 11) :
+    `ensureVectorIndex`, `similar` (préfiltres `among`, `where`), `similarText` avec un `EmbeddingProvider`
+    de l'hôte. Pas branchés dans ZN (aucun fournisseur de plongements). Copie rafraîchie, dossiers de test
+    supprimés plutôt que migrés. À décider : vecteur gardé seulement dans la colonne (la base est 3 fois
+    plus grosse et sa construction 100 fois plus lente quand il reste aussi dans le document).
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
