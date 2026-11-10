@@ -18,14 +18,15 @@ import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { setBlockCompression } from './storage/writer';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
-import { encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, type Condition, type Scalar } from './indexes/fields';
+import { encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, valueAt, type Condition, type Scalar } from './indexes/fields';
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr, type PointWhere } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
+import { dotRow, MAX_DIMS, quantize, readVector, VectorIndex, writeVectorIndex } from './storage/vectors';
 import { NgramIndex, writeNgramIndex } from './storage/ngrams';
 import { fuzzyGroups, gramsNeeded, regexGrams, type GramGroup } from './indexes/ngrams';
 import { mergeSegments } from './storage/compact';
-import { allowedTypos, boundedDistance, compileQuery, haversineKm, matches as matchesQuery, words, type Compiled, type CompiledLeaf, type QueryExpr } from './planner/query';
+import { allowedTypos, boundedDistance, compileQuery, haversineKm, MAX_ID_IN, matches as matchesQuery, words, type Compiled, type CompiledLeaf, type QueryExpr } from './planner/query';
 import { compileValue, type ValuePick } from './planner/values';
 import { nearCover } from './indexes/spatial/geo';
 import { BloomFilter } from './storage/bloom';
@@ -494,6 +495,12 @@ const PLAN_SKIP_RATIO = 32;
 const RANK_MAX = 20_000;
 /** Paramètres de BM25. */
 const BM25_K1 = 1.2;
+/** Ids au plus d'un préfiltre `where` de `similar`. */
+const SIMILAR_WHERE_MAX = 100_000;
+/** Candidats renotés en flottants par `similar` : ce multiple de `k`, par segment. */
+const SIMILAR_RERANK = 4;
+/** Un préfiltre qui retient plus d'une ligne sur SIMILAR_SCAN_SHARE d'un segment : colonne lue dans l'ordre. */
+const SIMILAR_SCAN_SHARE = 16;
 const BM25_B = 0.75;
 const PLAN_VERIFY_MAX = 20_000;
 
@@ -1729,6 +1736,13 @@ export class Engine {
       const key = specKey(b.spec);
       if (b.spec.kind === 'point' || b.spec.kind === 'geo') {
         out[key] = await writePointIndex(this.dir, this.manifest.ring, this.body.blockBytes, b.xs, b.ys, b.rows.map(positionOf), b.spec.kind === 'geo');
+      } else if (b.spec.kind === 'vector') {
+        // Une ligne par document, à sa position dans le segment
+        const dims = b.spec.dims;
+        const row = dims + 1;
+        const rows = new Int8Array(row * b.vectors.length);
+        b.vectors.forEach((v, i) => quantize(v, dims, rows, positionOf(b.rows[i]!) * row));
+        out[key] = await writeVectorIndex(this.dir, this.manifest.ring, this.body.blockBytes, rows, dims);
       } else if (b.spec.kind === 'ngram' || b.spec.kind === 'words') {
         const lists = new Map<string, number[]>();
         for (const [g, rows] of b.grams) lists.set(g, rows.map(positionOf));
@@ -1872,13 +1886,13 @@ export class Engine {
    * pas. Pour changer le pliage d'un index : le retirer, puis le déclarer à nouveau. `kind: 'text'` :
    * l'index plein texte de ce nom (`path` est alors son nom), pour le redéclarer sur d'autres champs.
    */
-  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' } = {}): Promise<boolean> {
+  async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' | 'vector' } = {}): Promise<boolean> {
     const c = this.existing(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     const { fallback, pick, cast, keyed } = opts;
-    if (opts.kind !== undefined && !['field', 'ngram', 'words', 'geo', 'text', 'point'].includes(opts.kind)) throw new NeuroneDBError('INVALID', "dropIndex : kind 'field', 'ngram', 'words', 'geo', 'text' ou 'point'");
-    // Index texte et de points : désignés par leur nom
-    const probe = opts.kind === 'text' ? ({ kind: 'text', name: path, paths: [] } as IndexSpec) : opts.kind === 'point' ? ({ kind: 'point', name: path, x: '', y: '' } as IndexSpec) : {
+    if (opts.kind !== undefined && !['field', 'ngram', 'words', 'geo', 'text', 'point', 'vector'].includes(opts.kind)) throw new NeuroneDBError('INVALID', "dropIndex : kind 'field', 'ngram', 'words', 'geo', 'text', 'point' ou 'vector'");
+    // Index texte, de points et de vecteurs : désignés par leur nom
+    const probe = opts.kind === 'text' ? ({ kind: 'text', name: path, paths: [] } as IndexSpec) : opts.kind === 'point' ? ({ kind: 'point', name: path, x: '', y: '' } as IndexSpec) : opts.kind === 'vector' ? ({ kind: 'vector', name: path, path: '', dims: 1 } as IndexSpec) : {
       kind: opts.kind ?? 'field',
       path,
       fold: false,
@@ -1969,6 +1983,18 @@ export class Engine {
     const e = c.edges;
     if (e !== null && [e.from, e.to, e.at].some((f) => f === fields.x || f === fields.y)) throw new NeuroneDBError('INVALID', "Coordonnées d'un index de points : pas un champ d'arête");
     await this.declareIndex(collection, { kind: 'point', name, x: fields.x, y: fields.y, ...(where !== undefined ? { where: { path: where.path, equals: where.equals } } : {}) });
+  }
+
+  /**
+   * Index de vecteurs `name` : au chemin `path`, un tableau de `dims` nombres par document (un plongement
+   * calculé par l'hôte : NeuroneDB n'embarque aucun modèle). Sert `similar`. Un document sans vecteur
+   * valide (autre longueur, valeur non finie, vecteur nul) n'y est pas. Rangé normalisé, en int8.
+   */
+  async ensureVectorIndex(collection: string, name: string, opts: { path: string; dims: number }): Promise<void> {
+    checkName(name);
+    parsePath(opts?.path);
+    if (!Number.isInteger(opts.dims) || opts.dims < 1 || opts.dims > MAX_DIMS) throw new NeuroneDBError('INVALID', `ensureVectorIndex : dims entier de 1 à ${MAX_DIMS}`);
+    await this.declareIndex(collection, { kind: 'vector', name, path: opts.path, dims: opts.dims });
   }
 
   /**
@@ -2124,6 +2150,114 @@ export class Engine {
     if (next !== null) this.keptRank = ranked;
     const docs = (await this.getMany(collection, ids)).filter((d): d is Doc => d !== null);
     return { docs, next, scores: ranked.scores.slice(offset, offset + limit), ...(ranked.partial ? { partial: true as const } : {}) };
+  }
+
+  /**
+   * Documents les plus proches d'un vecteur (cosinus), par l'index de vecteurs `name` : `k` (10 par
+   * défaut, 1 000 au plus), du plus proche au plus lointain, `scores` alignés (de -1 à 1). Préfiltre :
+   * `among` (ces ids) et `where` (une requête, ses SIMILAR_WHERE_MAX premiers ids ; au-delà, `partial`),
+   * intersectés s'ils sont donnés tous deux ; sans eux, toute la collection. Les lignes des segments
+   * sont notées en int8 (une lecture par segment, ou celles des candidats seulement), les documents du
+   * delta en flottants ; les SIMILAR_RERANK × k meilleurs (plus les versions masquées d'un segment)
+   * sont relus et renotés en flottants, versions masquées écartées.
+   */
+  async similar(collection: string, name: string, vector: ArrayLike<number>, opts: { k?: number; among?: string[]; where?: QueryExpr } = {}): Promise<{ ids: string[]; scores: number[]; partial?: true }> {
+    const c = this.existing(collection);
+    const spec = this.spec(c, 'vector', (x) => x.name === name, `similar ${name}`);
+    const k = Engine.limitOf(opts.k, 10, 1000, 'similar');
+    const dims = spec.dims;
+    const q = readVector(vector, dims);
+    if (q === null) throw new NeuroneDBError('INVALID', `similar : vecteur de ${dims} nombres finis non tous nuls attendu`);
+    const qi = new Int8Array(dims);
+    for (let i = 0; i < dims; i++) qi[i] = Math.round(q[i]! * 127);
+    const parts = parsePath(spec.path);
+    // Préfiltre
+    let filter: Set<string> | null = null;
+    let partial = false;
+    if (opts.among !== undefined) {
+      if (!Array.isArray(opts.among) || !opts.among.every((x) => typeof x === 'string') || opts.among.length > MAX_ID_IN) throw new NeuroneDBError('INVALID', `similar : among, ${MAX_ID_IN} ids au plus`);
+      filter = new Set(opts.among);
+    }
+    if (opts.where !== undefined) {
+      const found = new Set<string>();
+      for (let after: string | null = null; ; ) {
+        const page: { ids: string[]; next: string | null } = await this.query(collection, opts.where, { limit: 100_000, after });
+        for (const id of page.ids) if (filter === null || filter.has(id)) found.add(id);
+        if (found.size >= SIMILAR_WHERE_MAX && page.next !== null) {
+          partial = true;
+          break;
+        }
+        if ((after = page.next) === null) break;
+      }
+      filter = found;
+    }
+    if (filter !== null && filter.size === 0) return { ids: [], scores: [] };
+    // Notes approchées (int8) : les meilleures de chaque segment, versions masquées comprises
+    const key = specKey(spec);
+    const keep = SIMILAR_RERANK * k;
+    const pool = new Map<string, number>();
+    for (const seg of c.segments) {
+      const idx = seg.indexes.get(key);
+      if (!(idx instanceof VectorIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
+      const masks = c.masks.get(seg.meta.id);
+      const best = new TopK(keep + (masks?.size ?? 0));
+      const row = dims + 1;
+      // Positions retenues par le préfiltre (null : toutes)
+      let marked: Uint8Array | null = null;
+      let found: number[] = [];
+      if (filter !== null) {
+        const ids = [...filter];
+        for (let i = 0; i < ids.length; i += 4096) for (const p of await seg.positions(ids.slice(i, i + 4096))) if (p >= 0) found.push(p);
+        found.sort((x, y) => x - y);
+        // Beaucoup de lignes : la colonne lue dans l'ordre, les lignes retenues seules notées (des lectures
+        // ligne à ligne, au hasard, débordent le cache dès que la colonne est plus grande que lui)
+        if (found.length > idx.count / SIMILAR_SCAN_SHARE) {
+          marked = new Uint8Array(idx.count);
+          for (const p of found) marked[p] = 1;
+          found = [];
+        }
+      }
+      if (filter !== null && marked === null) {
+        for (let i = 0; i < found.length; i += 4096) {
+          const part = found.slice(i, i + 4096);
+          const rows = await idx.at(part);
+          part.forEach((p, j) => {
+            if (rows[j * row] === 1) best.add(dotRow(rows, j * row, qi, dims), p);
+          });
+        }
+      } else {
+        for (let a = 0; a < idx.count; a += 4096) {
+          const b = Math.min(idx.count, a + 4096);
+          const rows = await idx.range(a, b);
+          for (let j = 0; j < b - a; j++) if (rows[j * row] === 1 && (marked === null || marked[a + j] === 1)) best.add(dotRow(rows, j * row, qi, dims), a + j);
+        }
+      }
+      const picked = best.items().map((x) => x.pos).sort((x, y) => x - y);
+      const ids = picked.length > 0 ? await seg.idsAtPositions(picked) : [];
+      for (const id of ids) if (!masks?.has(id)) pool.set(id, 0);
+    }
+    // Le delta : notes exactes ; relu ensuite comme les autres (sa version courante)
+    for (const d of c.docs.values()) {
+      if (filter !== null && !filter.has(d.id)) continue;
+      if (readVector(valueAt(d, parts), dims) !== null) pool.set(d.id, 0);
+    }
+    // Renotation exacte (flottants) sur la version courante de chaque candidat
+    const scored: { id: string; score: number }[] = [];
+    const cands = [...pool.keys()];
+    for (let i = 0; i < cands.length; i += 1000) {
+      const docs = await this.getMany(collection, cands.slice(i, i + 1000));
+      for (const d of docs) {
+        if (d === null) continue;
+        const v = readVector(valueAt(d, parts), dims);
+        if (v === null) continue;
+        let dot = 0;
+        for (let j = 0; j < dims; j++) dot += v[j]! * q[j]!;
+        scored.push({ id: d.id, score: dot });
+      }
+    }
+    scored.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const top = scored.slice(0, k);
+    return { ids: top.map((x) => x.id), scores: top.map((x) => x.score), ...(partial ? { partial: true as const } : {}) };
   }
 
   private spec<K extends IndexSpec['kind']>(c: Collection, kind: K, match: (s: Extract<IndexSpec, { kind: K }>) => boolean, what: string): Extract<IndexSpec, { kind: K }> {
@@ -3588,5 +3722,58 @@ export class BulkLoader {
     for (const w of this.written) await this.engine.discardSegment(w.seg);
     this.written = [];
     this.engine.abandon(this.collection);
+  }
+}
+
+/** Les `size` meilleures notes vues (tas minimal), avec leur position. */
+class TopK {
+  private readonly score: Float64Array;
+  private readonly pos: Int32Array;
+  private n = 0;
+
+  constructor(private readonly size: number) {
+    this.score = new Float64Array(Math.max(1, size));
+    this.pos = new Int32Array(Math.max(1, size));
+  }
+
+  add(score: number, pos: number): void {
+    if (this.n < this.size) {
+      let i = this.n++;
+      this.score[i] = score;
+      this.pos[i] = pos;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (this.score[p]! <= this.score[i]!) break;
+        this.swap(i, p);
+        i = p;
+      }
+      return;
+    }
+    if (this.size === 0 || score <= this.score[0]!) return;
+    this.score[0] = score;
+    this.pos[0] = pos;
+    for (let i = 0; ; ) {
+      const l = 2 * i + 1;
+      const r = l + 1;
+      let m = i;
+      if (l < this.n && this.score[l]! < this.score[m]!) m = l;
+      if (r < this.n && this.score[r]! < this.score[m]!) m = r;
+      if (m === i) break;
+      this.swap(i, m);
+      i = m;
+    }
+  }
+
+  private swap(a: number, b: number): void {
+    const s = this.score[a]!;
+    this.score[a] = this.score[b]!;
+    this.score[b] = s;
+    const p = this.pos[a]!;
+    this.pos[a] = this.pos[b]!;
+    this.pos[b] = p;
+  }
+
+  items(): { score: number; pos: number }[] {
+    return Array.from({ length: this.n }, (_, i) => ({ score: this.score[i]!, pos: this.pos[i]! }));
   }
 }

@@ -10,6 +10,16 @@ import { isBaseName, unpackAdjacent, type PackedAdjacent } from '../shared';
 import { fromShape, NeuroneDBError } from '../errors';
 import type { LiveEvent, ProgressEvent, Reply, Request } from '../protocol';
 
+/**
+ * Fournisseur de plongements de l'hôte (un modèle dans la page, par exemple un plugin) : NeuroneDB n'en
+ * embarque aucun. Il ne traverse pas le Worker : l'hôte calcule les vecteurs, les range dans ses
+ * documents (`ensureVectorIndex`), et `similarText` l'appelle pour la requête.
+ */
+export interface EmbeddingProvider {
+  readonly dims: number;
+  embed(texts: string[]): Promise<ArrayLike<number>[]>;
+}
+
 export interface OpenOptions {
   /** Nom de la base (lettres, chiffres, « . », « _ », « - ») : un répertoire OPFS par base. */
   name: string;
@@ -441,7 +451,7 @@ export class NeuroneDB {
    * fichiers ; faux s'il n'existait pas. Pour changer le pliage d'un index : le retirer, le redéclarer.
    * `kind: 'text'` : l'index plein texte de ce nom (`path`), pour le redéclarer sur d'autres champs.
    */
-  dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' } = {}): Promise<boolean> {
+  dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' | 'vector' } = {}): Promise<boolean> {
     const { kind, ...expr } = opts;
     return this.call({ op: 'dropIndex', collection, path, ...(kind ? { kind } : {}), ...(Object.keys(expr).length > 0 ? { expr } : {}) });
   }
@@ -609,6 +619,30 @@ export class NeuroneDB {
   }
 
   /** Index plein texte `name` sur des champs texte (mots découpés comme FTS5 unicode61 : minuscules, sans accents). */
+  /**
+   * Index de vecteurs `name` : au chemin `path`, un tableau de `dims` nombres par document, calculé par
+   * l'hôte (NeuroneDB n'embarque aucun modèle : voir `EmbeddingProvider` et `similarText`). Sert
+   * `similar` ; un document sans vecteur valide n'y est pas.
+   */
+  ensureVectorIndex(collection: string, name: string, opts: { path: string; dims: number }): Promise<void> {
+    return this.call({ op: 'ensureVectorIndex', collection, name, path: opts.path, dims: opts.dims });
+  }
+
+  /**
+   * Les `k` documents les plus proches d'un vecteur (cosinus), du plus proche au plus lointain, `scores`
+   * alignés ; préfiltre `among` (ids) et `where` (requête, 100 000 premiers ids, `partial` au-delà).
+   */
+  similar(collection: string, name: string, vector: ArrayLike<number>, opts: { k?: number; among?: string[]; where?: QueryExpr } = {}): Promise<{ ids: string[]; scores: number[]; partial?: true }> {
+    return this.call({ op: 'similar', collection, name, vector: Array.from(vector), k: opts.k, among: opts.among, where: opts.where });
+  }
+
+  /** `similar` d'un texte : son plongement est calculé par le fournisseur de l'hôte, dans la page. */
+  async similarText(collection: string, name: string, text: string, provider: EmbeddingProvider, opts: { k?: number; among?: string[]; where?: QueryExpr } = {}): Promise<{ ids: string[]; scores: number[]; partial?: true }> {
+    const [v] = await provider.embed([text]);
+    if (v === undefined || v.length !== provider.dims) throw new NeuroneDBError('INVALID', `similarText : le fournisseur doit rendre un vecteur de ${provider.dims} nombres`);
+    return this.similar(collection, name, v, opts);
+  }
+
   ensureTextIndex(collection: string, name: string, paths: string[]): Promise<void> {
     return this.call({ op: 'ensureTextIndex', collection, name, paths });
   }

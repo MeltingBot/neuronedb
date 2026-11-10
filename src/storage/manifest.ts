@@ -17,7 +17,7 @@ import { FileNotFoundError, readAll, writeAll, type Dir } from './fs';
  * 2 : offsets des blocs de chaînes en 64 bits ; 3 : sans clé, CRC-32 par bloc ; 4 : horodatages des
  * arêtes en ms f64, toutes dates de JavaScript (2026-11-07).
  */
-export const FORMAT_VERSION = 10;
+export const FORMAT_VERSION = 11;
 const MAGIC = 0x4d42444e; // « NDBM » en petit-boutiste
 const SLOTS = ['manifest-0', 'manifest-1'] as const;
 const encoder = new TextEncoder();

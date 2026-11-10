@@ -9,10 +9,11 @@
 
 import type { KeyRing } from '../crypto/keys';
 import { NeuroneDBError } from '../errors';
-import { idOfKey } from '../indexes/fields';
+import { idOfKey, parsePath, valueAt } from '../indexes/fields';
 import { IndexBuilder, LongIntervals, specKey, type IndexSpec } from '../indexes/specs';
 import { writePointIndex } from './points';
 import { writeNgramIndex } from './ngrams';
+import { VectorWriter } from './vectors';
 import { BloomFilter } from './bloom';
 import type { Dir } from './fs';
 import { checkRows, FENCE, parseBody, opaqueName, SortedIndex, type FileRole, type IndexFiles, type Segment, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './segment';
@@ -75,6 +76,8 @@ async function fillAll(cs: Cursor<unknown>[]): Promise<void> {
 /** Ouvre les écrivains d'une compaction et sait les abandonner. */
 class Writers {
   readonly all: StreamWriter[] = [];
+  /** Index de vecteurs écrits en flux (abandonnés avec les autres). */
+  readonly vectors: VectorWriter[] = [];
 
   constructor(
     readonly dir: Dir,
@@ -97,6 +100,10 @@ class Writers {
   }
 
   async discard(): Promise<void> {
+    for (const v of this.vectors) {
+      v.abort();
+      await this.dir.remove(v.name).catch(() => {});
+    }
     for (const w of this.all) {
       w.abort();
       await this.dir.remove(w.name).catch(() => {});
@@ -417,6 +424,10 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   // Index de points et de morceaux de mots : reconstruits sur les documents fusionnés (leurs valeurs ne
   // sont pas des champs d'arête), en mémoire comme à l'écriture d'un segment.
   const points = opts.indexes.filter((x) => x.kind === 'point' || x.kind === 'ngram' || x.kind === 'words' || x.kind === 'geo').map((x) => new IndexBuilder(x));
+  // Vecteurs : écrits en flux, une ligne par document émis (jamais tous en mémoire)
+  const vectors: { spec: Extract<IndexSpec, { kind: 'vector' }>; parts: string[]; w: VectorWriter }[] = [];
+  for (const spec of opts.indexes) if (spec.kind === 'vector') vectors.push({ spec, parts: parsePath(spec.path), w: await VectorWriter.create(ws.dir, ws.ring, ws.blockBytes, spec.dims) });
+  ws.vectors.push(...vectors.map((v) => v.w));
   let docs = 0;
   // Documents à relire (versions masquées comprises) : la borne de l'avancement
   const toRead = sources.reduce((n, { seg }) => n + seg.meta.docs, 0);
@@ -443,9 +454,10 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
     if (live === null) continue;
     ids.push(min);
     bodies?.push(live.body);
-    if (points.length > 0) {
+    if (points.length > 0 || vectors.length > 0) {
       const doc = { id: min, ...(live.body === '' ? {} : parseBody(live.body)) };
       for (const b of points) b.add(doc, docs);
+      for (const v of vectors) await v.w.add(valueAt(doc, v.parts));
     }
     if (opts.edges) {
       let np = entryMap[live.s]![live.pos]!;
@@ -480,7 +492,8 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
 
   // ---------- 4. index : fusion des index triés de chaque segment, écriture des index de points ----------
   const indexes: Record<string, SegmentIndexFiles> = {};
-  const sortedSpecs = opts.indexes.filter((spec) => !(spec.kind === 'point' || spec.kind === 'ngram' || spec.kind === 'words' || spec.kind === 'geo'));
+  const sortedSpecs = opts.indexes.filter((spec) => !(spec.kind === 'point' || spec.kind === 'ngram' || spec.kind === 'words' || spec.kind === 'geo' || spec.kind === 'vector'));
+  for (const v of vectors) indexes[specKey(v.spec)] = await v.w.close();
   const indexTotal = points.length + sortedSpecs.length;
   let indexDone = 0;
   const indexStep = () => opts.onProgress?.({ step: 'mergeIndex', done: indexDone++, total: indexTotal });

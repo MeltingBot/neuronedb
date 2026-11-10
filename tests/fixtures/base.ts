@@ -45,6 +45,8 @@ export async function buildBase(dir: Dir, key: Uint8Array | null, opts: EngineOp
   await db.ensureGeoIndex('fiches', 'geo', { fallback: ['zone.centre'] });
   // Format 8
   await db.ensureIntervalIndex('fiches', 'jalons', { start: 'quand', end: 'fin', each: 'jalons', cast: ['instant'] });
+  // Format 11
+  await db.ensureVectorIndex('fiches', 'sens', { path: 'vec', dims: 8 });
   const fiche = (i: number): Doc => ({
     id: `f${String(i).padStart(3, '0')}`,
     nom: ['Émilie Dupont', 'Zoé Durand', 'Société Marseille', 'Ötzi'][randInt(rng, 4)]!,
@@ -65,6 +67,8 @@ export async function buildBase(dir: Dir, key: Uint8Array | null, opts: EngineOp
       { k: ['Ville', 'ville', 'VILLE'][randInt(rng, 3)]!, v: ['Marseille', 'marseille', 'Évry', 'evry'][randInt(rng, 4)]! },
       { k: 'Score', v: [randInt(rng, 20), String(randInt(rng, 20))][randInt(rng, 2)]! },
     ],
+    // Un vecteur calculé depuis i (f000 : nul, donc hors de l'index)
+    vec: Array.from({ length: 8 }, (_, k) => Math.round(1000 * Math.sin(i * (k + 1))) / 1000),
   });
   await db.putMany('fiches', Array.from({ length: 80 }, (_, i) => fiche(i)));
   await db.flush();
@@ -118,12 +122,20 @@ export async function queryAll(db: Engine, format = FORMAT_VERSION): Promise<Rec
       : {
           inWindowJalons: ids((await db.inWindow('fiches', 'jalons', [T0 + DAY * 20, T0 + DAY * 30], { limit: 1000 })).docs).sort(),
         };
+  const since11 =
+    format < 11
+      ? {}
+      : {
+          similar: await db.similar('fiches', 'sens', [1, 0.5, 0, -0.5, -1, 0, 0.5, 1], { k: 5 }),
+          similarAmong: (await db.similar('fiches', 'sens', [0, 1, 0, 1, 0, 1, 0, 1], { k: 3, among: ['f001', 'f002', 'f003', 'f004', 'f005', 'f006'] })).ids,
+        };
   return {
     ...since4,
     ...since5,
     ...since6,
     ...since7,
     ...since8,
+    ...since11,
     get: await db.getMany('liens', ['e000', 'e001', 'e005', 'e009', 'e119', 'e-1938', 'e-2128', 'absent']),
     getFiches: await db.getMany('fiches', ['f000', 'f003', 'f004', 'f079', 'sans-corps-utile']),
     find: ids((await db.find('liens', { where: { type: 'sms' } })).docs),

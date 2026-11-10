@@ -46,7 +46,9 @@ export type IndexSpec =
   /** Mots (sans accents ni majuscules, découpés comme le texte approché) des valeurs texte d'un chemin ou d'une expression. */
   | { kind: 'words'; path: string; expr?: IndexExpr }
   /** Points { lat, lng } d'un chemin ou d'une expression (repli, choix), tous : ceux que lit `near`. */
-  | { kind: 'geo'; path: string; expr?: IndexExpr };
+  | { kind: 'geo'; path: string; expr?: IndexExpr }
+  /** Vecteurs de `dims` nombres au chemin `path` (format 11) : servent `similar`. */
+  | { kind: 'vector'; name: string; path: string; dims: number };
 
 /** JSON aux clés triées : la même expression écrite autrement garde la même forme. */
 export function canonical(v: unknown): string {
@@ -185,6 +187,8 @@ export class IndexBuilder {
   readonly xs: number[] = [];
   readonly ys: number[] = [];
   readonly rows: number[] = [];
+  /** Vecteurs : la valeur au chemin, par document (dans l'ordre de `rows`). */
+  readonly vectors: unknown[] = [];
   private readonly a: string[];
   private readonly b: string[] | null;
   private readonly texts: string[][] = [];
@@ -193,6 +197,7 @@ export class IndexBuilder {
     if (spec.kind === 'field' || spec.kind === 'ngram' || spec.kind === 'words' || spec.kind === 'geo') (this.a = parsePath(spec.path)), (this.b = null);
     else if (spec.kind === 'interval') (this.a = parsePath(spec.start)), (this.b = spec.end === undefined ? null : parsePath(spec.end));
     else if (spec.kind === 'point') (this.a = parsePath(spec.x)), (this.b = parsePath(spec.y));
+    else if (spec.kind === 'vector') (this.a = parsePath(spec.path)), (this.b = null);
     else {
       this.a = [];
       this.b = null;
@@ -227,6 +232,10 @@ export class IndexBuilder {
       for (const start of starts) this.keys.push(encodeValue(start) + '\u0000' + doc.id);
     } else if (s.kind === 'text') {
       for (const w of wordsOf(doc, this.texts)) this.keys.push(w + '\u0000' + doc.id);
+    } else if (s.kind === 'vector') {
+      // La valeur telle quelle (un tableau de nombres), quantifiée à l'écriture du segment
+      this.vectors.push(valueAt(doc, this.a));
+      this.rows.push(row);
     } else {
       // Points : la même lecture que les requêtes (pointOf, filtre compris)
       const p = pointOf(doc, s);

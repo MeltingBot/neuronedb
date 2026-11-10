@@ -43,6 +43,12 @@ export const MIGRATIONS: readonly Migration[] = [
     describe: 'index de points filtrés (where) : numéro de format seul',
     run: async (body) => body,
   },
+  {
+    // Index de vecteurs (`ensureVectorIndex`) : un moteur du format 10 ne les connaît pas. Rien à réécrire.
+    from: 10,
+    describe: 'index de vecteurs : numéro de format seul',
+    run: async (body) => body,
+  },
 ];
 
 /** Étapes de `found` à `current`, ou null s'il en manque une. */

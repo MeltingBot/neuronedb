@@ -25,6 +25,7 @@ import { MAX_DATE, UNDATED } from '../shared';
 import { BloomFilter } from './bloom';
 import { PointIndex, type PointFiles } from './points';
 import { NgramIndex, type NgramFiles } from './ngrams';
+import { VectorIndex, type VectorFiles } from './vectors';
 import type { BlockCache, PagedFile } from './cache';
 import type { Dir, SyncFile } from './fs';
 
@@ -281,15 +282,16 @@ export interface IndexFiles {
 }
 
 /** Fichiers d'un index annexe d'un segment : trié (champ, intervalle) ou de points. */
-export type SegmentIndexFiles = IndexFiles | PointFiles | NgramFiles;
+export type SegmentIndexFiles = IndexFiles | PointFiles | NgramFiles | VectorFiles;
 
 /** Index annexe ouvert d'un segment. */
-export type SegmentIndex = SortedIndex | PointIndex | NgramIndex;
+export type SegmentIndex = SortedIndex | PointIndex | NgramIndex | VectorIndex;
 
 /** Noms des fichiers d'un index annexe (purge des orphelins, suppression d'un segment). */
 export function indexFileNames(f: SegmentIndexFiles): string[] {
   if ('kind' in f && f.kind === 'point') return [f.pts, f.pos, f.bounds];
   if ('kind' in f && f.kind === 'ngram') return [f.grams.bytes, f.grams.offsets, f.grams.fence, f.starts, f.postings];
+  if ('kind' in f && f.kind === 'vector') return [f.rows];
   return [(f as IndexFiles).bytes, (f as IndexFiles).offsets, (f as IndexFiles).fence];
 }
 
@@ -388,6 +390,7 @@ export class SortedIndex {
 export function openIndex(dir: Dir, ring: KeyRing | null, cache: BlockCache, files: SegmentIndexFiles, docs: number): Promise<SegmentIndex> {
   if ('kind' in files && files.kind === 'point') return PointIndex.open(dir, ring, cache, files, docs);
   if ('kind' in files && files.kind === 'ngram') return NgramIndex.open(dir, ring, cache, files, docs);
+  if ('kind' in files && files.kind === 'vector') return VectorIndex.open(dir, ring, cache, files, docs);
   return SortedIndex.open(dir, ring, cache, files as IndexFiles);
 }
 

@@ -113,15 +113,18 @@ describe('Format et migrations', () => {
   }
 
   for (const variant of ['clair', 'cle'] as const) {
-    it(`${variant} : la base figée au format 9, migrée au format 10 par les vraies étapes (rien réécrit), identique`, async () => {
-      const key = variant === 'cle' ? FIXTURE_KEY : null;
-      const dir = await fixture(9, variant);
-      await expect(Engine.open(dir, { ...FIXTURE_OPTS, key })).rejects.toMatchObject({ code: 'FORMAT', info: { found: 9, current: FORMAT_VERSION, upgradable: true } });
-      const db = await Engine.open(dir, { ...FIXTURE_OPTS, key, upgrade: true });
-      expect(await queryAll(db)).toEqual(await expected(9));
-      db.close();
-      expect((await Manifest.open<Body>(dir, key, FORMAT_VERSION))!.formatVersion).toBe(FORMAT_VERSION);
-    });
+    for (const from of [9, 10]) {
+      it(`${variant} : la base figée au format ${from}, migrée au format ${FORMAT_VERSION} par les vraies étapes (rien réécrit), identique`, async () => {
+        const key = variant === 'cle' ? FIXTURE_KEY : null;
+        const dir = await fixture(from, variant);
+        await expect(Engine.open(dir, { ...FIXTURE_OPTS, key })).rejects.toMatchObject({ code: 'FORMAT', info: { found: from, current: FORMAT_VERSION, upgradable: true } });
+        const db = await Engine.open(dir, { ...FIXTURE_OPTS, key, upgrade: true });
+        // Les requêtes de son format (une base d'avant le 11 n'a pas d'index de vecteurs)
+        expect(await queryAll(db, from)).toEqual(await expected(from));
+        db.close();
+        expect((await Manifest.open<Body>(dir, key, FORMAT_VERSION))!.formatVersion).toBe(FORMAT_VERSION);
+      });
+    }
   }
 
   it('une base d’un format d’avant le 9 (non diffusé) : refusée, sans migration possible', async () => {

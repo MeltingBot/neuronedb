@@ -40,7 +40,7 @@ export type Request =
   | { op: 'compact'; collection: string }
   | { op: 'dropCollection'; collection: string }
   | { op: 'ensureIndex'; collection: string; path: string; fold?: boolean | 'case'; expr?: IndexExpr }
-  | { op: 'dropIndex'; collection: string; path: string; kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point'; expr?: IndexExpr }
+  | { op: 'dropIndex'; collection: string; path: string; kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' | 'vector'; expr?: IndexExpr }
   | { op: 'ensureNgramIndex'; collection: string; path: string; fold?: boolean | 'case'; expr?: IndexExpr }
   | { op: 'ensureWordIndex'; collection: string; path: string; expr?: IndexExpr }
   | { op: 'ensureGeoIndex'; collection: string; path: string; expr?: IndexExpr }
@@ -57,6 +57,8 @@ export type Request =
   | { op: 'inBox'; collection: string; name: string; rect: Rect; limit?: number }
   | { op: 'gridCount'; collection: string; name: string; rect: Rect; cols: number; rows: number }
   | { op: 'ensureTextIndex'; collection: string; name: string; paths: string[] }
+  | { op: 'ensureVectorIndex'; collection: string; name: string; path: string; dims: number }
+  | { op: 'similar'; collection: string; name: string; vector: number[]; k?: number; among?: string[]; where?: QueryExpr }
   | { op: 'search'; collection: string; name: string; text: string; limit?: number; after?: string | null; prefix?: boolean; rank?: boolean }
   | { op: 'inWindow'; collection: string; name: string; window: TimeWindow; limit?: number; after?: string | null }
   | { op: 'path'; collection: string; a: string; b: string; maxDepth?: number; window?: TimeWindow }
