@@ -818,7 +818,8 @@ moteur.
     Traduction de l'AST vers le moteur, index à la demande, parcours borné (test différentiel contre
     l'évaluateur de ZN). Panneau Requête : dans le DataLake, la requête porte par défaut sur la masse,
     avec une bascule « Graphe / Données importées » visible seulement là (choix de l'utilisateur ;
-    bascule retirée le 2026-11-10, copie `6d31c79` : la vue décide, DataLake dans sa vue, graphe ailleurs) ;
+    le 2026-11-10, bascule proposée dans toutes les vues dès qu'un DataLake existe, cible suivant la vue
+    par défaut, copie `9b992d3`, `e31b6fb`) ;
     la frappe planifie seulement, la requête part seule quand les index présents la servent, la
     création d'un index et le parcours (par étapes de 50 000 éléments) attendent un clic ; conditions
     sans objet sur la masse refusées. Résultats listés page par page avec la liste cochable de la zone
