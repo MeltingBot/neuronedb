@@ -501,6 +501,8 @@ const SIMILAR_WHERE_MAX = 100_000;
 const SIMILAR_RERANK = 4;
 /** Un préfiltre qui retient plus d'une ligne sur SIMILAR_SCAN_SHARE d'un segment : colonne lue dans l'ordre. */
 const SIMILAR_SCAN_SHARE = 16;
+/** Voisins au plus d'un voisin commun compté par `similarNodes` (au-delà : standard, service). */
+const SIMILAR_HUB = 1000;
 const BM25_B = 0.75;
 const PLAN_VERIFY_MAX = 20_000;
 
@@ -1287,6 +1289,37 @@ export class Engine {
    */
   async adjacent(collection: string, ids: readonly string[], window: TimeWindow = ALL_TIME): Promise<[string, string][]> {
     return unpackAdjacent(ids, await this.adjacentPacked(collection, ids, window));
+  }
+
+  /**
+   * Nœuds au voisinage proche de `id` (Adamic-Adar) : pour chaque voisin commun, 1 / ln(son nombre de
+   * voisins) ; un voisin de plus de SIMILAR_HUB voisins (un standard, un service) ne compte pas. Les `k`
+   * meilleurs (20 par défaut, 1 000 au plus), `id` exclu, avec leur nombre de voisins communs ; sur la
+   * fenêtre `window`. Retrouve par exemple un nouveau numéro qui reprend les correspondants d'un ancien.
+   */
+  async similarNodes(collection: string, id: string, opts: { k?: number; window?: TimeWindow } = {}): Promise<{ id: string; score: number; common: number }[]> {
+    if (typeof id !== 'string') throw new NeuroneDBError('INVALID', 'similarNodes : id attendu');
+    const k = Engine.limitOf(opts.k, 20, 1000, 'similarNodes');
+    const window = opts.window ?? ALL_TIME;
+    const first = (await this.adjacent(collection, [id], window)).map(([, v]) => v).filter((v) => v !== id);
+    if (first.length === 0) return [];
+    const of = new Map<string, string[]>();
+    for (const [z, x] of await this.adjacent(collection, first, window)) (of.get(z) ?? of.set(z, []).get(z)!).push(x);
+    const score = new Map<string, { score: number; common: number }>();
+    for (const [z, xs] of of) {
+      if (xs.length > SIMILAR_HUB || xs.length < 2) continue;
+      const w = 1 / Math.log(xs.length);
+      for (const x of xs) {
+        if (x === id) continue;
+        const s = score.get(x);
+        if (s === undefined) score.set(x, { score: w, common: 1 });
+        else (s.score += w), s.common++;
+      }
+    }
+    return [...score.entries()]
+      .map(([x, s]) => ({ id: x, score: s.score, common: s.common }))
+      .sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1))
+      .slice(0, k);
   }
 
   /** Forme compacte d'`adjacent` (transport Worker → client) : nombre de voisins par nœud demandé, puis les voisins. */

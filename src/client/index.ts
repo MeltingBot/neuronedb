@@ -620,6 +620,15 @@ export class NeuroneDB {
 
   /** Index plein texte `name` sur des champs texte (mots découpés comme FTS5 unicode61 : minuscules, sans accents). */
   /**
+   * Nœuds au voisinage proche d'un nœud (voisins communs, chacun pondéré par sa rareté ; un voisin de
+   * plus de 1 000 voisins ne compte pas) : les `k` meilleurs (20 par défaut), avec leur nombre de voisins
+   * communs, sur la fenêtre `window`. Par exemple, un nouveau numéro qui reprend les correspondants d'un ancien.
+   */
+  similarNodes(collection: string, id: string, opts: { k?: number; window?: TimeWindow } = {}): Promise<{ id: string; score: number; common: number }[]> {
+    return this.call({ op: 'similarNodes', collection, id, k: opts.k, window: opts.window });
+  }
+
+  /**
    * Index de vecteurs `name` : au chemin `path`, un tableau de `dims` nombres par document, calculé par
    * l'hôte (NeuroneDB n'embarque aucun modèle : voir `EmbeddingProvider` et `similarText`). Sert
    * `similar` ; un document sans vecteur valide n'y est pas.

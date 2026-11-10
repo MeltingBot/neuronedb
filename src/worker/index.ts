@@ -168,6 +168,8 @@ async function handle(req: Request, id: number): Promise<unknown> {
       return need().contacts(req.collection, req.id, { window: req.window, limit: req.limit });
     case 'gridCount':
       return need().gridCount(req.collection, req.name, req.rect, { cols: req.cols, rows: req.rows });
+    case 'similarNodes':
+      return need().similarNodes(req.collection, req.id, { k: req.k, window: req.window });
     case 'ensureVectorIndex':
       return need().ensureVectorIndex(req.collection, req.name, { path: req.path, dims: req.dims });
     case 'similar':
@@ -200,7 +202,7 @@ const pending: { id: number; req: Request }[] = [];
 let draining = false;
 
 /** Requêtes en lecture seule : servies aux points de pause d'une opération longue. */
-const READS = new Set<Request['op']>(['get', 'getMany', 'adjacent', 'find', 'findIds', 'count', 'scan', 'collections', 'inBox', 'query', 'reach', 'edgesAmong', 'histogram', 'contacts', 'gridCount', 'search', 'inWindow', 'path', 'neighbors', 'stats', 'similar']);
+const READS = new Set<Request['op']>(['get', 'getMany', 'adjacent', 'find', 'findIds', 'count', 'scan', 'collections', 'inBox', 'query', 'reach', 'edgesAmong', 'histogram', 'contacts', 'gridCount', 'search', 'inWindow', 'path', 'neighbors', 'stats', 'similar', 'similarNodes']);
 
 async function run({ id, req }: { id: number; req: Request }): Promise<void> {
   let reply: Reply;
