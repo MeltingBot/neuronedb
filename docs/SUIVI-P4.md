@@ -928,6 +928,9 @@ moteur.
     le graphe ; îlots à l'import en masse d'une table de liens (une extrémité près de l'autre, en spirale,
     centre à l'extrémité partagée). Les liens de la vue ne sont dessinés qu'entre éléments visibles (800 au
     plus) : avec la grille, un élu loin de sa commune paraissait isolé. Réimport nécessaire.
+  - [x] Suite (2026-11-10, copie `030cf49`, `0f4f9a6`, commit suivant) : liens dessinés tant que les
+    points le sont (4 000 au lieu de 800 éléments) ; un lien cliqué ouvre une extrémité, ses liens avec
+    l'autre dépliés ; champs placés sur les extrémités d'une table de liens cherchables (code INSEE).
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
