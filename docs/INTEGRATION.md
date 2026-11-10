@@ -116,12 +116,13 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   existant le remplace en entier (pas de fusion de champs).
 - **Imports massifs** (ForeNeurone) : `bulkLoad` sur une collection **neuve ou vide**, par lots de
   `add`, puis `commit` (tout est publié d'un coup ; `abort` abandonne). Les ajouts suivants passent par
-  `writeMany`. Un `commit` de plusieurs lots réunit ensuite les segments : la base ne répond pas
-  pendant ce temps (§11). `commit({ onProgress })` en donne l'avancement (`CommitProgress`, au plus
+  `writeMany`. Un `commit` de plusieurs lots réunit ensuite les segments : les lectures sont servies
+  pendant ce temps, pas les écritures (point suivant). `commit({ onProgress })` en donne l'avancement (`CommitProgress`, au plus
   tous les 100 ms par étape) : `write` (dernier lot écrit), `index` (ses index, n sur total), `merge`
   (documents relus pendant la fusion des lots, sur total), `mergeIndex` (index fusionnés, n sur total).
+- **Pendant les opérations longues** (validation d'un chargement de plusieurs lots, `compact`, déclaration d'un index sur une collection déjà remplie), les lectures envoyées avant toute écriture en attente sont servies au fil de l'opération (attente au plus de l'ordre de 2 s pour 1 M de documents) ; elles voient l'état d'avant l'opération. Une lecture envoyée après une écriture attend celle-ci, donc la fin de l'opération.
 - Le vidage du journal en segment et la compaction par niveaux sont automatiques. `compact(c)` réunit
-  tout en un segment : à lancer au repos, car la base ne répond pas pendant sa durée.
+  tout en un segment : à lancer au repos, car les écritures attendent sa fin.
 - `dropCollection(c)` supprime une collection entière, ses index et ses fichiers, sans relire ses
   documents (le journal est vidé d'abord) ; irréversible, rend `false` si elle n'existait pas. Les
   abonnements qui la lisent reçoivent une erreur `INVALID`.
@@ -290,8 +291,8 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
   - `info.committed === true` : l'opération est gardée ; seule l'étape suivante (vidage ou compaction)
     a échoué, elle se refera d'elle-même.
   - Dans les deux cas, rien d'autre ne reste sur le disque, et la base reste utilisable.
-- **La base ne répond pas pendant une compaction complète** (`compact`, `commit` d'un chargement en
-  plusieurs lots) : le Worker traite les requêtes une à une. La compaction automatique ne réécrit que
+- **Les écritures attendent la fin d'une compaction complète** (`compact`, `commit` d'un chargement en
+  plusieurs lots) ; les lectures envoyées avant elles sont servies à ses points de pause (décision 23). La compaction automatique ne réécrit que
   les petits segments, et ceux dont la moitié des lignes est supprimée (une grosse suppression dans un
   gros segment le réécrit donc pendant l'écriture qui la valide). C'est vrai aussi à l'**ouverture** : une base
   laissée par une version d'avant avec un gros segment à moitié supprimé est réécrite dans `open()`,
@@ -338,7 +339,7 @@ Chiffres de [DESIGN.md](DESIGN.md) (§7, §8, État de la P1), avec leurs fichie
   pour un seuil de référence de 100 ms ; plus court chemin (Q3) par **`db.path`** au pire en 2,7 et 4 ms.
   **Appeler `path`**, pas une suite d'`adjacent` saut par saut : par cette voie, Q3 monte à 480 à 900 ms
   sous Firefox.
-- Compaction complète de 5 M d'appels : 14 s, pendant lesquelles la base ne répond pas.
+- Compaction complète de 5 M d'appels : 14 s, pendant lesquelles les écritures attendent (les lectures sont servies au fil de la fusion).
 - Écritures courantes : 3 à 7 fois plus rapides qu'IndexedDB chiffré à partir de 10 documents par lot ;
   réouverture plus lente (le journal est rejoué : 97 et 201 ms pour 16 200 documents).
 - Mémoire du Worker (Chromium) : environ 4,5 Mio plus le cache alloué ; borne vérifiée pour un cache de

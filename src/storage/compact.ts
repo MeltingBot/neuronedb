@@ -210,6 +210,26 @@ export interface MergeOptions {
   carryMasks?: readonly SegmentMask[];
   /** Avancement : documents relus (`merge`, tous les 4 096), puis index écrits (`mergeIndex`). */
   onProgress?: (p: { step: 'merge' | 'mergeIndex'; done: number; total: number }) => void;
+  /**
+   * Point de pause, appelé tous les PAUSE_EVERY éléments traités, quand aucune lecture du cache n'est
+   * en cours : l'hôte peut y servir des lectures (une à la fois), la fusion reprend ensuite.
+   */
+  pause?: () => Promise<void>;
+}
+
+/** Éléments (noms, entrées, documents, clés) traités entre deux points de pause. */
+const PAUSE_EVERY = 4096;
+
+/** Un compteur qui appelle `pause` tous les PAUSE_EVERY éléments (rien sans pause). */
+function pauser(pause: (() => Promise<void>) | undefined): (n?: number) => Promise<void> {
+  let count = 0;
+  return async (n = 1) => {
+    if (pause === undefined) return;
+    count += n;
+    if (count < PAUSE_EVERY) return;
+    count = 0;
+    await pause();
+  };
 }
 
 async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): Promise<SegmentMeta> {
@@ -220,6 +240,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
     sources.reduce((a, { seg }) => a + seg.meta.n, 0),
   );
   const files = {} as Record<FileRole, string>;
+  const tick = pauser(opts.pause);
 
   // ---------- 1. dictionnaire des nœuds (fusion des listes triées) ----------
   const remap = sources.map(({ seg }) => new Uint32Array(seg.meta.n).fill(NONE));
@@ -260,6 +281,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
       n++;
       if (dict.full || sorted.full) await Promise.all([dict.flush(), sorted.flush()]);
       if (sortedIds.full) await sortedIds.flush();
+      await tick();
     }
   }
   await dict.close();
@@ -368,6 +390,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
         offsets[rank + 1] = entries;
       }
       for (const c of copies.values()) (c.nbr.fill(0), c.t.fill(0));
+      await tick(total);
       r = r1;
     }
   }
@@ -437,6 +460,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
     docs++;
     if (ids.full || bodies?.full) await Promise.all([ids.flush(), bodies?.flush()]);
     if (docPos.full) await docPos.flush();
+    await tick();
   }
   if (opts.edges && entries !== 2 * docs) throw new NeuroneDBError('CORRUPT', `Compaction : ${entries} entrées pour ${docs} arêtes`);
   await ids.close();
@@ -461,6 +485,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   let indexDone = 0;
   const indexStep = () => opts.onProgress?.({ step: 'mergeIndex', done: indexDone++, total: indexTotal });
   for (const b of points) {
+    await opts.pause?.();
     indexStep();
     indexes[specKey(b.spec)] =
       b.spec.kind === 'ngram' || b.spec.kind === 'words'
@@ -494,6 +519,7 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
       if (sources[from]!.masks?.has(idOfKey(min))) continue;
       out.push(min);
       if (out.full) await out.flush();
+      await tick();
     }
     await out.close();
     const [bytes, offs] = out.names;

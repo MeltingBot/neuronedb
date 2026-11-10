@@ -153,8 +153,25 @@ export class BlockCache {
     return src;
   }
 
-  /** Copie les plages demandées ; lève une NeuroneDBError CORRUPT si un bloc est refusé. */
+  /** Vrai pendant une lecture : une seconde, lancée avant la fin de la première, est une erreur du moteur. */
+  private reading = false;
+
+  /**
+   * Copie les plages demandées ; lève une NeuroneDBError CORRUPT si un bloc est refusé. Une lecture à la
+   * fois : une lecture qui en chevauche une autre est refusée (INTERNAL), plutôt que de reprendre ses
+   * emplacements épinglés.
+   */
   async read(reads: readonly Read[]): Promise<void> {
+    if (this.reading) throw new NeuroneDBError('INTERNAL', 'Deux lectures du cache se chevauchent');
+    this.reading = true;
+    try {
+      await this.readAll(reads);
+    } finally {
+      this.reading = false;
+    }
+  }
+
+  private async readAll(reads: readonly Read[]): Promise<void> {
     // Morceaux par bloc, dans l'ordre des demandes.
     type Piece = { src: Source; block: number; off: number; len: number; out: Uint8Array; outAt: number };
     const pieces: Piece[] = [];

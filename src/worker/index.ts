@@ -192,20 +192,47 @@ async function handle(req: Request, id: number): Promise<unknown> {
 
 // Les requêtes sont traitées une à une, dans l'ordre d'arrivée. Quand il n'en reste plus en attente,
 // les abonnements des collections modifiées sont réévalués : une notification par lot d'écritures.
-let queue: Promise<void> = Promise.resolve();
-let waiting = 0;
-scope.onmessage = (ev: MessageEvent<{ id: number; req: Request }>) => {
-  const { id, req } = ev.data;
-  waiting++;
-  queue = queue.then(async () => {
-    let reply: Reply;
-    try {
-      reply = { id, ok: true, result: await handle(req, id) };
-    } catch (err) {
-      reply = { id, ok: false, error: toShape(err) };
+const pending: { id: number; req: Request }[] = [];
+let draining = false;
+
+/** Requêtes en lecture seule : servies aux points de pause d'une opération longue. */
+const READS = new Set<Request['op']>(['get', 'getMany', 'adjacent', 'find', 'findIds', 'count', 'scan', 'collections', 'inBox', 'query', 'reach', 'edgesAmong', 'histogram', 'contacts', 'gridCount', 'search', 'inWindow', 'path', 'neighbors', 'stats']);
+
+async function run({ id, req }: { id: number; req: Request }): Promise<void> {
+  let reply: Reply;
+  try {
+    reply = { id, ok: true, result: await handle(req, id) };
+  } catch (err) {
+    reply = { id, ok: false, error: toShape(err) };
+  }
+  scope.postMessage(reply);
+}
+
+/**
+ * Point de pause d'une opération longue (compaction, validation d'un chargement, construction d'un
+ * index) : les lectures en tête de la file, arrivées avant toute écriture en attente, sont servies une
+ * à une ; une lecture arrivée après une écriture attend celle-ci (elle doit la voir).
+ */
+async function serveReads(): Promise<void> {
+  while (pending.length > 0 && READS.has(pending[0]!.req.op)) await run(pending.shift()!);
+}
+
+async function drain(): Promise<void> {
+  if (draining) return;
+  draining = true;
+  try {
+    while (pending.length > 0) {
+      const next = pending.shift()!;
+      await run(next);
+      if (next.req.op === 'open') engine?.setPause(serveReads);
+      if (pending.length === 0 && engine?.stale) await engine.refresh().catch(() => {}); // erreurs : envoyées à chaque abonné
     }
-    scope.postMessage(reply);
-    waiting--;
-    if (waiting === 0 && engine?.stale) await engine.refresh().catch(() => {}); // erreurs : envoyées à chaque abonné
-  });
+  } finally {
+    draining = false;
+  }
+}
+
+scope.onmessage = (ev: MessageEvent<{ id: number; req: Request }>) => {
+  pending.push(ev.data);
+  void drain();
 };

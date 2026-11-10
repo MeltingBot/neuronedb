@@ -136,6 +136,25 @@ try {
   await verify();
   await db.close();
   check((await NeuroneDB.delete(`${name}-copie`)) === true, 'suppression de la copie');
+  // Pendant une opération longue (validation d'un chargement de plusieurs lots, donc une fusion), une
+  // lecture arrivée avant toute écriture est servie à un point de pause, avant la fin de la validation ;
+  // une lecture arrivée après une écriture attend celle-ci, qui attend la validation.
+  const big = `${name}-pause`;
+  db = await NeuroneDB.open({ name: big, key, bulkChunkDocs: 4000 });
+  await db.ensureCollection('masse');
+  await db.ensureIndex('masse', 'k');
+  const load = await db.bulkLoad('masse');
+  for (let s = 0; s < 40_000; s += 4000) await load.add(Array.from({ length: 4000 }, (_, i) => ({ id: `m${String(s + i).padStart(6, '0')}`, k: (s + i) % 5, texte: `ligne ${s + i}` })));
+  const order = [];
+  const committed = load.commit().then(() => order.push('commit'));
+  const read = db.get('masse', 'm000123').then((d) => (order.push('lecture'), d));
+  const write = db.putMany('masse', [{ id: 'm000123', k: 9 }]).then(() => order.push('écriture'));
+  const after = db.get('masse', 'm000123').then((d) => (order.push('lecture après'), d));
+  const [, readDuring, , readAfter] = await Promise.all([committed, read, write, after]);
+  check(order.join(',') === 'lecture,commit,écriture,lecture après', `ordre pendant la validation : ${order.join(',')}`);
+  check(readDuring?.k === 3 && readAfter?.k === 9, `valeurs lues : ${readDuring?.k}, ${readAfter?.k}`);
+  await db.close();
+  check((await NeuroneDB.delete(big)) === true, 'suppression de la base de la pause');
   window.__result = { ok: true };
 } catch (e) {
   window.__result = { ok: false, message: String(e), stack: e.stack };

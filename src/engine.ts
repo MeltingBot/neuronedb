@@ -1129,7 +1129,7 @@ export class Engine {
    * sont écartées ; les masques qu'ils portent sur d'autres segments encore présents passent au
    * segment fusionné.
    */
-  private async mergeMembers(name: string, c: Collection, members: Segment[], onProgress?: ProgressFn): Promise<void> {
+  private async mergeMembers(name: string, c: Collection, members: Segment[], onProgress?: ProgressFn, pause?: () => Promise<void>): Promise<void> {
     const ids = new Set(members.map((x) => x.meta.id));
     const alive = new Set(c.segments.map((x) => x.meta.id));
     const seen = new Set<string>();
@@ -1137,7 +1137,7 @@ export class Engine {
       .flatMap((x) => x.masks)
       .filter((m) => !ids.has(m.seg) && alive.has(m.seg) && !seen.has(m.seg + '\u0000' + m.id) && seen.add(m.seg + '\u0000' + m.id));
     const sources = members.map((seg) => ({ seg, masks: c.masks.get(seg.meta.id) }));
-    const meta = await mergeSegments(this.dir, this.manifest.ring, this.body.blockBytes, sources, { edges: c.edges !== null, indexes: c.meta.indexes, carryMasks: carry, ...(onProgress ? { onProgress } : {}) });
+    const meta = await mergeSegments(this.dir, this.manifest.ring, this.body.blockBytes, sources, { edges: c.edges !== null, indexes: c.meta.indexes, carryMasks: carry, ...(onProgress ? { onProgress } : {}), ...(pause ? { pause } : {}) });
     // Rien de vivant ni aucun masque à porter : pas de segment, ses fichiers à peine écrits supprimés
     const empty = meta.docs === 0 && carry.length === 0;
     if (empty) for (const f of Engine.segmentFiles(meta)) this.unpublished.add(f);
@@ -1180,7 +1180,7 @@ export class Engine {
     if (this.deltaRows > 0) await this.flush();
     if (c.segments.length <= 1 && c.maskCount === 0) return;
     try {
-      await this.mergeMembers(collection, c, [...c.segments], opts.onProgress);
+      await this.mergeMembers(collection, c, [...c.segments], opts.onProgress, this.pausePoint);
     } catch (err) {
       await this.sweep();
       throw err;
@@ -1741,7 +1741,7 @@ export class Engine {
   }
 
   /** Parcourt tous les documents d'un segment dans l'ordre des ids (versions masquées comprises). */
-  private async eachDoc(c: Collection, seg: Segment, fn: (doc: Doc, pos: number) => void): Promise<void> {
+  private async eachDoc(c: Collection, seg: Segment, fn: (doc: Doc, pos: number) => void, pause?: () => Promise<void>): Promise<void> {
     const STEP = 4096;
     for (let a = 0; a < seg.meta.docs; a += STEP) {
       const b = Math.min(seg.meta.docs, a + STEP);
@@ -1755,6 +1755,7 @@ export class Engine {
         edges = ends.map((e, j) => ({ from: names[2 * j]!, to: names[2 * j + 1]!, at: e.at }));
       }
       ids.forEach((id, i) => fn(rebuild(id, bodies[i]!, c.edges, edges[i]!), a + i));
+      await pause?.();
     }
   }
 
@@ -1778,7 +1779,7 @@ export class Engine {
     try {
       for (const seg of c.segments) {
         const b = new IndexBuilder(spec);
-        await this.eachDoc(c, seg, (d, pos) => b.add(d, pos));
+        await this.eachDoc(c, seg, (d, pos) => b.add(d, pos), this.pausePoint);
         files.push((await this.writeIndexes([b], (r) => r))[key]!);
       }
       segments.forEach((m, i) => (m.indexes = { ...(m.indexes ?? {}), [key]: files[i]! }));
@@ -3063,6 +3064,30 @@ export class Engine {
   }
 
   /** Note des changements (état final par id ; absent : tout peut avoir changé) pour la prochaine réévaluation. */
+  /** Crochet des points de pause des opérations longues (`setPause`). */
+  private pauseHook: (() => Promise<void>) | null = null;
+  private inPause = false;
+
+  /**
+   * Crochet appelé aux points de pause des opérations longues (compaction, donc validation d'un
+   * chargement en masse de plusieurs lots, et construction d'un index sur une collection existante),
+   * quand aucune lecture du cache n'est en cours : l'hôte peut y faire des lectures, une à la fois,
+   * puis rend la main. Il ne doit rien écrire. Une opération appelée pendant une pause n'en fait pas.
+   */
+  setPause(fn: (() => Promise<void>) | null): void {
+    this.pauseHook = fn;
+  }
+
+  private readonly pausePoint = async (): Promise<void> => {
+    if (this.pauseHook === null || this.inPause) return;
+    this.inPause = true;
+    try {
+      await this.pauseHook();
+    } finally {
+      this.inPause = false;
+    }
+  };
+
   /** Changements de données par collection (`touch`) : un plan gardé n'est repris que sur le même compte. */
   private stamps = new Map<string, number>();
   /** Candidats triés de la dernière requête paginée, pour sa page suivante. */
