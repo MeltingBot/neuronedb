@@ -878,6 +878,15 @@ moteur.
     1,2 s ; à 40 000, 1,8 à 2,9 s figées, 40 Mo, réouverture en 2,5 s ; déplacement du canevas fluide
     jusqu'à 40 000 (500 numéros sur 5 000 paires ou 40 sur 20). Le plafond suit le temps de page figée ;
     le relais, réglable, n'entre pas en compte.
+  - [x] Parquet et gros CSV lus au fil de l'eau (2026-11-10 ; moteur `f65b18a`, copie `02c3b58`,
+    `4d1c57b`, `3ffccd3`) : un `.parquet` ouvre la correspondance des champs. Au-delà de 100 000 lignes
+    (Parquet ou CSV), le formulaire ne garde que les 2 000 premières, l'import en masse relit le fichier
+    par lots (CSV par tranches de 8 Mio). Mesuré (Chromium, CSV simulé de 121 Mo, 1 M de lignes, RSS du
+    processus de rendu, Worker compris) : formulaire 1 005 → 416 Mo et 6,3 → 1,2 s ; **pic de l'import
+    inchangé, 2,5 Go** (107 → 122 s) : il ne vient pas de la table. À chercher : le chargement en masse
+    du moteur (lots de 500 000 documents ou 256 Mio, puis fusion). Limites : champs cherchables et
+    facettes devinés sur l'échantillon ; filtres comptés à l'import seulement ; un Parquet reste borné
+    par la taille de ses groupes de lignes (pyarrow : jusqu'à 1 M de lignes par groupe, sans index).
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
