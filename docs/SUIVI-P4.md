@@ -180,6 +180,17 @@ Décisions (2026-11-08) :
   documents. Moteur corrigé pour cela : l'export relisait le CSR à chaque page au-delà du cache
   (5 M : 434 s → 22 s sous Node, commit `2bfec6f`). Sauvegarde complète de plusieurs grosses masses : un
   seul fichier sans plafond, relu en mémoire, non mesuré.
+- [x] (a'') **DataLake à part du ZIP du dossier** (demande de l'utilisateur, 2026-11-10 ; copie `5698c34`,
+  `services/dataLakeArchive.ts`). Format « DataLake » dans Sauvegarde : `imported/` seul et un marqueur
+  `datalake.json`, sans `dossier.json` (un ZN antérieur le refuse au lieu d'ouvrir un dossier vide),
+  chiffrable (.znzip). Le ZIP du dossier ne porte plus le DataLake que si sa case est cochée (décochée par
+  défaut) ; la sauvegarde complète, l'export depuis l'accueil et l'API des plugins le gardent. Export
+  bloqué tant que « Anonymiser » est coché. Import dans le dossier ouvert (sans placement) ou depuis
+  l'accueil (nouveau dossier) ; refusé si le dossier a déjà un DataLake (un DataLake vidé par
+  suppressions est rempli). Tests : unitaires 5, e2e `datalake-archive.spec.ts` (Chromium, Firefox), e2e
+  voisins verts. À ajouter au ZN de production avec le reste : la prod ne connaît pas ce format.
+  Reste à décider : fusionner ou remplacer un DataLake existant à l'import. Volume non mesuré (à 5 M,
+  le ZIP chiffré tient tout en mémoire).
 - [x] Annoncer dans l'interface que la recherche, les filtres, les requêtes et les analyses ne voient pas
   encore la masse importée (portage prévu : moteur de requêtes, analyses, recherche). Note sur le canevas
   d'un dossier qui a une masse (nombres, lecture seule), 11 langues.
@@ -479,7 +490,9 @@ les vues pilotées par requête servent les trois.
   comme les données importées ; le graphe de travail collaboratif reste plus petit) : voie (a) puis (c),
   pas (b). **Plugins : compatibilité et nouvelle API** (requêtes, lecture par ids, abonnements ; un plugin
   qui lit `elements` garde un chargement complet à la demande, avec un avertissement).
-- **La masse doit se synchroniser en collaboration** (utilisateur, 2026-11-08 : « sinon le collab va être
+- **Abandonné (utilisateur, 2026-11-10 : DataLake collaboratif pas utile)** : le DataLake reste local au
+  navigateur ; il se transmet par son export à part (a''). Pour mémoire :
+  **la masse doit se synchroniser en collaboration** (utilisateur, 2026-11-08 : « sinon le collab va être
   compliqué »). Étude (2026-11-08) : les pièces jointes voyagent aujourd'hui *dans* le Y.Doc (morceaux de
   512 Ko, 50 Mo au plus par fichier) ; la masse ne le peut pas (chargée à chaque ouverture, et le relais
   ferme toute connexion au-delà de 100 Mo par message : défaut latent aussi pour des pièces jointes qui
