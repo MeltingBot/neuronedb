@@ -909,6 +909,11 @@ moteur.
   - [x] Taille du DataLake sur la carte d'un dossier (2026-11-10, demande de l'utilisateur ; copie
     `7522fec`) : gardée à la fermeture de la base avec les autres compteurs, affichée en court, exacte au
     survol. Un dossier fermé avant ce changement ne l'affiche qu'après sa prochaine ouverture.
+  - [x] Recherche du DataLake classée par pertinence (2026-11-10, P3 avancée ; moteur `f56c862`, décision
+    25 ; copie, commit suivant) : BM25 sur les mots distincts, au plus 20 000 candidats notés. Départage
+    surtout la longueur du libellé et, pour le mot en cours de frappe, la rareté du mot complété ; une
+    recherche « un des mots, les meilleurs d'abord » reste à faire. Vecteurs (`EmbeddingProvider`) : pas
+    commencés.
 - [x] **Relais : messages gardés pour tous les retardataires, puis envoi initial découpé** (copie,
   fusionné le 2026-11-09, `relay/roomlog.js`, `src/services/relay/*`, `yjs/sliceState.ts`,
   `yjs/chunkedSync.ts`, `yjs/waitForSync.ts`).
