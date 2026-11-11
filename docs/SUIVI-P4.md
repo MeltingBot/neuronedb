@@ -644,6 +644,11 @@ moteur.
 
 ## Transverse
 
+- [ ] **Mentions de licence de NeuroneDB dans ZN** (session sur ZN) : NeuroneDB passe sous Apache 2.0
+  (2026-11-11). ZN (MIT) embarque son code à la construction : chaque version distribuée doit joindre
+  le texte de la licence (`LICENSE`) et le contenu du fichier `NOTICE` de NeuroneDB (copyright et
+  bibliothèques MIT embarquées : fflate, fzstd, hyparquet), par exemple dans une page ou un fichier de
+  mentions tierces. Compatibles : rien ne bloque.
 - [ ] Reporter l'étape « éléments et liens derrière une interface » dans le ZN de production (décision
   de l'utilisateur).
 - [ ] Corrections faites dans la copie, à reporter en production (session sur ZN) : plafond « Max » de
