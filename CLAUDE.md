@@ -19,6 +19,7 @@ Guide de développement de NeuroneDB, à l'usage de Claude Code.
 | `docs/DEV.md` | Aide-mémoire de l'API, besoins de ZN, arborescence, toutes les commandes et options des bancs, jeu de données, étapes de la P4. |
 | `docs/BIGDATA.md` | Raisonnement et détail des bancs. |
 | `docs/SUIVI-P4.md` | Suivi de l'intégration dans ZN. |
+| `docs/RECHERCHE-DECOUVERTE.md` | Mode opératoire de la recherche sur la couche découverte (Q9 à Q14, P5). |
 
 *Contexte facultatif* (local, privé, ignoré par git, absent d'un clone) : `../zeroneurone/doc_perso/etudes/neuronedb-poc.md` décrit l'intégration côté ZN (Y.js, vues pilotées par requête, plugins). On n'en recopie jamais d'éléments privés dans ce dépôt.
 
