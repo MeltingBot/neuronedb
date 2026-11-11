@@ -8,7 +8,7 @@ Guide de développement de NeuroneDB, à l'usage de Claude Code.
 
 - **Statut** : version 0.0.0, non diffusée. **P1 terminée** : le moteur de `src/` est écrit et testé sous Node et dans les navigateurs. Prochaine étape : intégration dans ZN (P4), depuis une session sur ZN. Limites assumées : DESIGN §10.
 - **v0 = option B** : segments immuables en colonnes, publiés par un manifeste et lus par un cache borné de blocs déchiffrés ; AES-256-GCM (WebCrypto) par blocs compressés ; un delta chiffré en ajout seul, rejoué à l'ouverture puis vidé en segment. NeuroneDB est défini **par son API, pas par son stockage** : le format est versionné.
-- **Premier consommateur** : ZeroNeurone (ZN), où il remplacera Dexie. Licence envisagée : MIT.
+- **Premier consommateur** : ZeroNeurone (ZN), où il remplacera Dexie. Licence : Apache 2.0 (`LICENSE`, `NOTICE` : bibliothèques embarquées dans `dist/`, à tenir à jour si une dépendance embarquée change).
 
 ## Où trouver quoi
 

@@ -108,4 +108,4 @@ docs/             DESIGN.md (conception, fait foi), INTEGRATION.md (notice de l'
 
 ## Licence
 
-MIT (envisagée).
+[Apache 2.0](LICENSE). Le paquet construit embarque des bibliothèques sous licence MIT : voir [NOTICE](NOTICE).
