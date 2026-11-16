@@ -667,7 +667,10 @@ moteur.
   `6091c16e` (socle extrait de `writeMass`), `c901b708` (`writeRows`, `deleteByScope`,
   `pruneOrphans`), `d60b1095` (lectures), `be86bec2` (façade), `ed5438a2` (branchement, permissions
   `datalake:read` / `datalake:write`), `ad06741b` (`plugin-api.d.ts`), `5bcc0ed1` (guide des
-  plugins), `69445175` et `818ff636` (e2e, test du bac à sable). Générique : lignes, liens, scope,
+  plugins), `69445175` et `818ff636` (e2e, test du bac à sable), `64e8e661` (indispensable : sans lui,
+  un plugin trusted ou d'un manifeste v1 ne reçoit pas `api.datalake`), `a5154d94` (`replaceScope`
+  sans scope ne retire rien), `7d011816` (tests). Reporter donc jusqu'à `7d011816` inclus (aussi la
+  tête de `feat/neuronedb`). Générique : lignes, liens, scope,
   lignes partagées ; rien de ForeNeurone dans ZN. Mesuré : 100 000 lignes écrites en 1,6 s (une
   mesure, chargement en masse dans un DataLake vide, serveur de dev). Non mesuré : index texte des
   liens sur des millions de lignes, `putMany` sur un DataLake rempli, `pruneOrphans` sur 10 000
