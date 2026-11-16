@@ -655,6 +655,23 @@ moteur.
   l'import annoncé (`c7b02dd`) ; « +33… » lu comme un nombre, le + perdu (`c8aad8e`, `numericText.ts`) ;
   ouverture d'un gros CSV (`61df2e3`, `csv.ts`) ; petits nombres pris pour des références (`5a9fe97`,
   `jsonMapping.ts`).
+- [x] **Copie fusionnée sur ZN 2.95.0** (2026-11-16, branche `feat/neuronedb-2.95`, fusion `7d601f05`,
+  pas de rebase). Version `2.95.0-ndb`. Relais : celui de la production (repli HTTP, lecture seule,
+  tampon asynchrone par client). Le journal de reprise de la copie (`relay/roomlog.js`, ses tests)
+  est retiré (`fca512cc`) et reste sur `feat/neuronedb`. Côté client, le curseur de reprise est coupé
+  (`RELAY_LOG_CURSOR`, `08b07242`) : actif face au relais de la production, il faisait compter au
+  compagnon un poste parti (e2e `mobile-companion`). La réponse découpée au SyncStep1 est gardée.
+  Le report du journal sur `relay/room.js` reste à décider.
+- [ ] **`api.datalake` (contrat 1), à ajouter au ZN de production avec le reste** (copie, branche
+  `feat/plugin-datalake` au-dessus de la fusion 2.95, 2026-11-16). Commits à reprendre, dans l'ordre :
+  `6091c16e` (socle extrait de `writeMass`), `c901b708` (`writeRows`, `deleteByScope`,
+  `pruneOrphans`), `d60b1095` (lectures), `be86bec2` (façade), `ed5438a2` (branchement, permissions
+  `datalake:read` / `datalake:write`), `ad06741b` (`plugin-api.d.ts`), `5bcc0ed1` (guide des
+  plugins), `69445175` et `818ff636` (e2e, test du bac à sable). Générique : lignes, liens, scope,
+  lignes partagées ; rien de ForeNeurone dans ZN. Mesuré : 100 000 lignes écrites en 1,6 s (une
+  mesure, chargement en masse dans un DataLake vide, serveur de dev). Non mesuré : index texte des
+  liens sur des millions de lignes, `putMany` sur un DataLake rempli, `pruneOrphans` sur 10 000
+  identités.
 - [ ] Échec intermittent de `canvas-link-multiplicity` (aussi sous Dexie, sans lien avec le stockage) :
   à signaler côté ZN.
 
