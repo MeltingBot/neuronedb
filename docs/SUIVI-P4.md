@@ -672,11 +672,17 @@ moteur.
   sans scope ne retire rien), `7d011816` (tests), `f5edf0f0` (grille remplie en carré : sans lui, les
   éléments placés forment une longue ligne quand des lignes restent hors canevas ; une ligne réécrite
   garde sa place, donc un DataLake écrit avant reste en ligne). Reporter donc jusqu'à `f5edf0f0`
-  inclus (aussi la tête de `feat/neuronedb`). Générique : lignes, liens, scope,
+  inclus. Générique : lignes, liens, scope,
   lignes partagées ; rien de ForeNeurone dans ZN. Mesuré : 100 000 lignes écrites en 1,6 s (une
   mesure, chargement en masse dans un DataLake vide, serveur de dev). Non mesuré : index texte des
   liens sur des millions de lignes, `putMany` sur un DataLake rempli, `pruneOrphans` sur 10 000
   identités.
+- [ ] **Carte de l'onglet DataLake, à ajouter au ZN de production avec le reste** (copie, 2026-11-17,
+  décisions de l'utilisateur) : `14783153` (l'outil Zone s'appelle « Sélection » sur les positions du
+  DataLake : il y sélectionne des lignes, sans créer d'élément ; 11 langues), `f3137901` (« Densité »
+  montre la heatmap des positions du DataLake, comptées par case, tag filtré respecté, au lieu de la
+  heatmap des seuls éléments portés au graphe, souvent vide). Réglage de la heatmap fait à l'œil sur
+  des données synthétiques, à valider sur un vrai trajet. Tête de `feat/neuronedb` : `f3137901`.
 - [ ] Échec intermittent de `canvas-link-multiplicity` (aussi sous Dexie, sans lien avec le stockage) :
   à signaler côté ZN.
 
