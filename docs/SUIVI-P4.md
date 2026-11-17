@@ -681,8 +681,10 @@ moteur.
   décisions de l'utilisateur) : `14783153` (l'outil Zone s'appelle « Sélection » sur les positions du
   DataLake : il y sélectionne des lignes, sans créer d'élément ; 11 langues), `f3137901` (« Densité »
   montre la heatmap des positions du DataLake, comptées par case, tag filtré respecté, au lieu de la
-  heatmap des seuls éléments portés au graphe, souvent vide). Réglage de la heatmap fait à l'œil sur
-  des données synthétiques, à valider sur un vrai trajet. Tête de `feat/neuronedb` : `f3137901`.
+  heatmap des seuls éléments portés au graphe, souvent vide), `50435922` (ses couleurs sont relatives
+  à la vue, la légende le dit avec le nombre de positions de la case la plus dense : une couleur ne
+  prouve pas une fréquence). Réglage de la heatmap fait à l'œil sur des données synthétiques, à
+  valider sur un vrai trajet. Tête de `feat/neuronedb` : `50435922`.
 - [ ] Échec intermittent de `canvas-link-multiplicity` (aussi sous Dexie, sans lien avec le stockage) :
   à signaler côté ZN.
 
