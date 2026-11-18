@@ -1,6 +1,6 @@
 # NeuroneDB — Conception
 
-Statut : version 0.0.0, non diffusée. P0, bancs de validation et **P1 terminés** : le moteur de `src/` (documents JSON, graphe, points, périodes, plein texte, journal chiffré, compaction) est écrit, testé sous Node et dans Chromium et Firefox (§7, État de la P1) ; ses limites assumées sont au §10. Prochaine étape : l'intégration dans ZN (P4) ; la migration de format est en place (décision 14). Dernière mise à jour : 2026-11-07.
+Statut : version 0.0.0, non diffusée. P0, bancs de validation et **P1 terminés** : le moteur de `src/` (documents JSON, graphe, points, périodes, plein texte, journal chiffré, compaction) est écrit, testé sous Node et dans Chromium et Firefox (§7, État de la P1) ; ses limites assumées sont au §10. Prochaine étape : l'intégration dans ZN (P4) ; la migration de format est en place (décision 14). Dernière mise à jour : 2026-11-18.
 
 > **Décisions (2026-11-07)**, chacune appuyée sur un banc de BIGDATA.md :
 > 1. **Option B** : segments immuables en colonnes, plus un petit delta modifiable. La v0 sur SQLite (A′) est écartée : Q2 sur l'année en 164 à 528 ms, 1,5 Go sur disque, import en masse obligatoire (§7.1 ; BIGDATA §9.1 à §9.3, §9.5).
@@ -405,12 +405,12 @@ Seul le seuil de Q2 est validé ; les autres sont des propositions. Q2 depuis un
 
 ## 10. Limites de la v0
 
-Limites assumées du moteur à la fin de la P1, relevées par une revue critique du 2026-11-07 et mises à jour le 2026-11-10 (décisions 22 à 26), avec la phase qui les traite. Les choix tranchés avec l'utilisateur sont marqués comme tels.
+Limites assumées du moteur à la fin de la P1, relevées par une revue critique du 2026-11-07 et mises à jour le 2026-11-11 (décisions 22 à 29), avec la phase qui les traite. Les choix tranchés avec l'utilisateur sont marqués comme tels.
 
 | Limite | État | Traitée en |
 |---|---|---|
 | Migration de format : mécanisme en place (décision 14) ; le format 9 (blocs compressés, décision 18) est le premier gardé, les formats antérieurs (jamais diffusés) sont refusés ; étapes 9 → 10 (index de points filtrés, décision 19), 10 → 11 (index de vecteurs, décision 26) et 11 → 12 (vecteurs gardés par leur seule colonne, décision 29), sans rien réécrire ; format courant : 12 | accord explicite de l'hôte, copie brute avant migration | à chaque changement de format : une étape, une base figée |
-| `find` : une condition sur un seul champ, sur un index déclaré (sinon `INVALID`, décision 9) ; aucun index automatique, aucune jointure | les autres conditions se filtrent chez l'hôte | P2 (planificateur, intersections) |
+| `find` : une condition sur un seul champ, sur un index déclaré (sinon `INVALID`, décision 9) ; aucun index automatique, aucune jointure | plusieurs conditions passent par `query` (planificateur, décision 22) ; seul le croisement d'un rectangle d'`inBox` se fait chez l'hôte | — |
 | `ensureIndex` sur une collection déjà remplie : l'index de chaque segment est construit en mémoire ; le Worker ne sert que des lectures, à ses points de pause (décision 23) | ZN déclare ses index sur des collections vides | P2 (suites triées puis fusion, mémoire bornée comme la compaction) |
 | `count` parcourt les clés comptées : 145 ms pour 900 000 documents, 16 ms pour 100 000 (Node, base en mémoire, avec clé, cache 64 Mio ; 350 à 400 ms avant le comptage direct, sans tri) ; non mesuré dans le navigateur | l'hôte garde ses comptes entre deux écritures (ZN le fait) | P2, si besoin (comptes par valeur tenus au vidage) |
 | `scan` paginé n'est pas une image figée : une écriture entre deux pages peut apparaître ou non | `exportCollection` lit une image figée (export, sauvegarde) | — |

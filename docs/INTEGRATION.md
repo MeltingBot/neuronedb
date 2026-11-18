@@ -21,7 +21,7 @@ l'écrit pas ici, et NeuroneDB n'importe jamais rien de ZN.
 const { NeuroneDB } = await import('neuronedb'); // rien n'est chargé avant ; le Worker naît à open()
 ```
 
-- Paquet ESM, `sideEffects: false`. Le client fait environ 16 Ko (5,6 Ko compressé) ; le Worker du
+- Paquet ESM, `sideEffects: false`. Le client fait environ 28 Ko (9,2 Ko compressé par gzip ; build du 2026-11-18) ; le Worker du
   moteur est un fichier à part (`dist/assets/index-*.js`), chargé par
   `new Worker(new URL(…, import.meta.url), { type: 'module' })`, que Vite sait suivre.
 - Aucun WASM, aucune dépendance au chargement.

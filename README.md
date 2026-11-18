@@ -1,13 +1,13 @@
 # NeuroneDB
 
 Moteur de base de données NoSQL embarqué dans le navigateur, pour des données d'enquête : documents JSON
-sans schéma, avec des index natifs sur le **graphe**, l'**espace** (carte, canevas), le **temps** et le
-**texte**. Il tourne dans un Worker, stocke ses données sur OPFS et les chiffre avec une clé fournie par
+sans schéma, avec des index natifs sur le **graphe**, l'**espace** (carte, canevas), le **temps**, le
+**texte** et les **vecteurs**. Il tourne dans un Worker, stocke ses données sur OPFS et les chiffre avec une clé fournie par
 l'application.
 
 > Statut : **0.0.0, en développement, non diffusé.** Le moteur est écrit et testé (Node, Chromium,
 > Firefox) ; son intégration dans ZeroNeurone, son premier consommateur,
-> est en cours. Le format de stockage est versionné (format 9 : blocs compressés puis chiffrés) et migrable.
+> est en cours. Le format de stockage est versionné (format 12 ; blocs compressés puis chiffrés depuis le format 9) et migrable.
 
 ## Ce qu'il fait
 
@@ -28,9 +28,13 @@ l'application.
   - plein texte (`search`).
 - **Graphe** : une collection peut être déclarée d'arêtes (`from`, `to`, date facultative). Voisinage
   sur plusieurs sauts, plus court chemin, atteignables depuis un ensemble, sous-graphe induit,
-  correspondants d'un nœud avec le sens, histogramme dans le temps ; fenêtres de temps partout.
+  correspondants d'un nœud avec le sens, histogramme dans le temps, nœuds au voisinage proche
+  (`similarNodes`) ; fenêtres de temps partout.
+- **Vecteurs** (`similar`, `similarText`) : les plus proches voisins de vecteurs calculés par l'hôte,
+  gardés quantifiés (int8), préfiltrés par des ids ou une requête.
 - **Abonnements** (`subscribe`) : une requête renvoyée à chaque changement, par lot.
 - **Export en flux** (`exportCollection`), image figée, pour une sauvegarde lisible sans le moteur.
+- **Lecture de fichiers Parquet** (`neuronedb/parquet`, point d'entrée à part), pour les imports massifs.
 
 ## Comment il est fait
 
@@ -103,8 +107,11 @@ docs/             DESIGN.md (conception, fait foi), INTEGRATION.md (notice de l'
 
 - [docs/DESIGN.md](docs/DESIGN.md) : décisions, requêtes de référence, architecture, phases, limites.
 - [docs/INTEGRATION.md](docs/INTEGRATION.md) : comment une application ouvre, écrit, interroge, migre.
+- [docs/DEV.md](docs/DEV.md) : aide-mémoire de l'API, commandes et options des bancs, jeu de données.
 - [docs/BIGDATA.md](docs/BIGDATA.md) : raisonnement et détail des bancs.
 - [docs/SUIVI-P4.md](docs/SUIVI-P4.md) : suivi de l'intégration dans ZeroNeurone.
+- [docs/RECHERCHE-DECOUVERTE.md](docs/RECHERCHE-DECOUVERTE.md) : mode opératoire de la recherche sur la
+  couche découverte (P5).
 
 ## Licence
 

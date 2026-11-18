@@ -73,22 +73,7 @@ Dates d'arêtes (`at`) : ms entières, toute la plage des dates de JavaScript (a
 
 Erreurs typées (`NeuroneDBError.code`) : `WRONG_KEY`, `BUSY`, `CORRUPT` (donnée lue et refusée), `FORMAT`, `CLOSED`, `INVALID` (argument, ou limite du format : 2^31 − 1 documents ou nœuds par segment), `QUOTA` (stockage du navigateur plein ; `info.committed` dit si l'opération est quand même gardée, rien d'autre ne reste sur le disque), `INTERNAL` (erreur du moteur, pas des données). `FORMAT` porte `info: { found, current, upgradable }` : une base plus ancienne migrable s'ouvre avec `open({ upgrade: true })` (irréversible).
 
-API publique visée (le reste, à figer pendant la P1 et la P2) :
-
-```ts
-const db = await NeuroneDB.open({ name, key?, embeddingProvider? });
-// Requêtes spécialisées, composables par le planificateur
-db.neighbors(id, { depth, type, window });
-db.commonNeighbors(a, b, opts);
-db.path(a, b, opts);
-db.inViewport(collection, rect, opts);
-db.inArea(polygon, opts);
-db.inWindow(range, opts);
-db.coPresence(id, { radius, window });
-db.histogram(id, { bucket });
-db.similar(text | vector, { within });
-await db.close();
-```
+API complète, à tenir à jour avec le code : `docs/INTEGRATION.md` (§7 pour les lectures).
 
 ## Architecture (v0, option B)
 
