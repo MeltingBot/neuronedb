@@ -4,7 +4,7 @@ Liste tenue à jour au fil du travail. `[x]` fait et vérifié, `[ ]` à faire. 
 preuve est donnée : tests, mesure, ou commit.
 
 Lieux :
-- **NeuroneDB** : ce dépôt, branche `feat/segments-graphe`.
+- **NeuroneDB** : ce dépôt, branche `main` (`feat/segments-graphe` jusqu'au 2026-11-09).
 - **ZN** : une copie de travail, `~/RetD/zn-neuronedb`, branche `feat/neuronedb`. Le ZN de production n'est
   jamais modifié ; la copie suit ses versions (`git fetch prod`).
 
@@ -13,7 +13,7 @@ Décisions prises :
   ZN aurait été bloqué quel que soit le dossier ouvert). Les données communes à tous les dossiers restent
   dans une petite base IndexedDB, qui accepte plusieurs onglets ;
 - Y.js reste la référence des données éditées et de la collaboration ;
-- le format courant s'appelle format 3 (DESIGN, décision 16) ;
+- le format est versionné (DESIGN, décision 16) ; format courant : 12 (INTEGRATION §10) ;
 - ordre de travail : palier 1, puis palier 2 (gros volumes), puis le moteur de requêtes, puis les analyses
   de graphe, puis le classement de la recherche ;
 - **NeuroneDB par défaut, sans retour vers Dexie** (2026-11-08) : plus de réglage ; Dexie ne garde que

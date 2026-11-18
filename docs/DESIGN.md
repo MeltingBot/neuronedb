@@ -393,7 +393,7 @@ Seul le seuil de Q2 est validé ; les autres sont des propositions. Q2 depuis un
 ## 9. Risques
 
 - **Fiabilité des données : le format est notre code.** Le format de segment, le cache, le manifeste et le vidage du delta n'ont pas l'âge de SQLite. L'immutabilité limite le risque, mais les tests de crash et le fuzzing du décodage et du déchiffrement sont obligatoires dès la P1.
-- **Le journal du delta est notre code** (il remplace SQLite3MultipleCiphers depuis le 2026-11-07) : sa durabilité repose sur l'ordre écriture, forçage, annonce, et sur les tests de crash du moteur. SQLite3MultipleCiphers reste dans `vendor/` pour les bancs seulement.
+- **Le journal du delta est notre code** (il remplace SQLite3MultipleCiphers depuis le 2026-11-07) : sa durabilité repose sur l'ordre écriture, forçage, annonce, et sur les tests de crash du moteur. SQLite3MultipleCiphers a été retiré du dépôt le 2026-11-08, avec son banc (résultats gardés dans `bench/results/`).
 - **Mémoire par onglet.** Les moteurs embarqués plantent quand ils dépassent les limites du navigateur. Le cache du moteur est borné dans une arène fixe (§5, Mémoire), mais le chargement en masse construit encore tout en mémoire, et la mémoire totale du Worker n'est pas mesurée (`performance.memory` n'existe pas dans un Worker).
 - **Durabilité non vérifiée face à une coupure de courant**, et quota non testé (BIGDATA §9.4). Les tests de crash du moteur (§7, État de la P1) ont tué le navigateur (SIGKILL) ou fermé l'onglet, 40 fois sans perte ; pas la machine.
 - **Quotas OPFS, Safari.** Les quotas varient selon les navigateurs, et les données peuvent être évincées sans `navigator.storage.persist()`. Safari n'a pas été mesuré.
@@ -439,7 +439,7 @@ Limites assumées du moteur à la fin de la P1, relevées par une revue critique
 | Intégrité sans clé : un CRC-32 détecte la corruption, pas une altération volontaire | avec clé, chaque bloc est authentifié (AES-GCM) | — (décision 13) |
 | Tests navigateur : OPFS, onglets, coupures | `npm run test:browser` dans Chromium, Firefox et WebKit (`--browsers chromium,firefox,webkit` ; WebKit 27.2 de Playwright, profil persistant : en contexte éphémère, comme en navigation privée, WebKit n'a pas d'OPFS) ; Safari lui-même non essayé ; les bancs complets restent manuels | — |
 
-Hors du moteur : `rust/neuronedb-crypto` (XChaCha20, clé globale par `nd_set_key`, pointeurs bruts) et SQLite3MultipleCiphers (`vendor/`) ne servent qu'aux bancs ; ni l'un ni l'autre n'est un chemin de production.
+Hors du moteur : `rust/neuronedb-crypto` (XChaCha20, clé globale par `nd_set_key`, pointeurs bruts) ne sert qu'aux bancs ; ce n'est pas un chemin de production.
 
 ## Sources
 
