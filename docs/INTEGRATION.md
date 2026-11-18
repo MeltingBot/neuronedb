@@ -5,7 +5,7 @@ décrit que l'API publique (`src/index.ts`) et les règles d'usage ; le pourquoi
 [DESIGN.md](DESIGN.md), les limites assumées dans son §10. L'adaptateur côté ZN vit dans ZN : on ne
 l'écrit pas ici, et NeuroneDB n'importe jamais rien de ZN.
 
-État au 2026-11-08 : format 3 (le premier diffusé), version 0.0.0 du paquet.
+État au 2026-11-18 : format 12 (§10), version 0.0.0 du paquet.
 
 ## 1. Rôle
 
@@ -196,8 +196,9 @@ for await (const { rows, done, total } of parquetRows(file, { batchRows: 5000, s
 | `neighbors(c, id, { depth, window, limit })` | ids atteints | `depth` 1 par défaut |
 | `path(c, a, b, { maxDepth, window })` | plus court chemin (extrémités comprises), ou `null` | `maxDepth` 4 par défaut, 64 au plus ; bien plus rapide qu'une suite d'`adjacent` (§13) |
 
-Les intersections (deux conditions de `find`, un `find` dans une zone) sont à faire chez l'hôte pour
-l'instant (planificateur : P2).
+Les intersections passent par `query` : plusieurs conditions par `{ and }`, une zone circulaire par
+`near`. Seul le croisement d'un rectangle d'`inBox` (index de points) avec d'autres conditions reste à
+faire chez l'hôte.
 
 `scan` paginé n'est pas une image figée : une écriture entre deux pages peut y apparaître ou non. Pour un
 export ou une sauvegarde cohérente, utiliser `exportCollection` (§12).
@@ -273,10 +274,11 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
 - `NeuroneDB.copy(nom, copie)` : copie brute d'une base **fermée**, quel que soit son format ; la copie
   s'ouvre avec la même clé. Elle prend autant de place que la base (espace vérifié avant, sinon
   `QUOTA`) ; une copie qui échoue ne laisse rien.
-- Format courant : **9** (blocs compressés avant d'être scellés, DESIGN décision 18). C'est le premier
-  format gardé : une base d'un format antérieur (jamais diffusé) est refusée par `FORMAT` avec
-  `upgradable: false` ; l'hôte la supprime (`NeuroneDB.delete`) et réimporte. Les migrations à venir
-  suivront le mécanisme ci-dessus.
+- Format courant : **12** (vecteurs gardés par leur seule colonne, DESIGN décision 29). Le format **9**
+  (blocs compressés avant d'être scellés, décision 18) est le premier gardé : une base des formats 9 à 11
+  se migre par le mécanisme ci-dessus (étapes 9 → 10 → 11 → 12, sans rien réécrire). Une base d'un
+  format antérieur à 9 (jamais diffusé) est refusée par `FORMAT` avec `upgradable: false` ; l'hôte la
+  supprime (`NeuroneDB.delete`) et réimporte.
 - **Compression** : chaque bloc de 64 Kio est compressé (deflate, `CompressionStream`) puis chiffré ;
   mesuré sur un référentiel réel, la base passe de 4,6 à 0,8 fois la taille du CSV. L'écriture coûte
   environ 45 % de plus, une lecture à froid un peu plus (décompression de chaque bloc lu).
@@ -332,9 +334,10 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
   réécrire ne le garantirait pas non plus (SSD, stockage interne du navigateur). Pour des données
   d'enquête, seule une base chiffrée (`key`) rend illisible ce qui resterait sur le disque.
 
-**Ce qui manque encore** (P2 et P3, DESIGN, phases) :
-- plusieurs conditions dans `find`, curseur et ordre dans `inBox`, polygone et distance géodésique,
-  pertinence de `search`, vecteurs : P2 et P3 (DESIGN, phases).
+**Ce qui manque encore** (DESIGN §10) :
+- `inBox` : curseur et ordre, requête par polygone (`inArea`), distance géodésique (le rectangle est en
+  coordonnées brutes ; la distance géodésique existe par `near` dans `query`) : P2, si un besoin apparaît.
+- `find` ne prend qu'une condition : plusieurs conditions passent par `query` (§7).
 
 ## 13. Performances : ce qui est mesuré
 
