@@ -1,6 +1,6 @@
 # NeuroneDB — Réorientation : un moteur relationnel-vectoriel
 
-Statut : réflexion, rien n'est implémenté. Date : 2026-11-07. Cette note complète [DESIGN.md](DESIGN.md) sans le remplacer : tant que l'option proposée ici n'est pas tranchée par les bancs du §9, le DESIGN reste la référence.
+Statut : note de réflexion du 2026-11-07, gardée pour son raisonnement et ses bancs. L'option B a été retenue par les bancs du §9 (DESIGN, décision 1) et elle est implémentée dans `src/` ; [DESIGN.md](DESIGN.md) fait foi pour l'état actuel.
 
 ## 0. Principe cible
 
@@ -775,16 +775,18 @@ Aucun budget de temps n'a été dépassé. Avec des blocs de 256 Kio, les chiffr
 
 ## 10. Questions ouvertes
 
-- **Segments et compaction** : la granularité des partitions (semaine, mois) et la politique de compaction (par niveaux, par paliers).
-- **Format** : maison (des tampons de type Arrow dans des blocs chiffrés), parce que les bibliothèques JS de Parquet n'implémentent pas le chiffrement modulaire. L'interopérabilité passe par l'export en flux.
+- **Segments et compaction** : la granularité des partitions (semaine, mois) et la politique de compaction (par niveaux, par paliers). *Réponse en partie (2026-11-07) : compaction par niveaux (DESIGN §7, État de la P1) ; la granularité des partitions reste ouverte.*
+- **Format** : maison (des tampons de type Arrow dans des blocs chiffrés), parce que les bibliothèques JS de Parquet n'implémentent pas le chiffrement modulaire. L'interopérabilité passe par l'export en flux. *Réponse : format maison (DESIGN, décisions 2 et 18) ; export en flux par `exportCollection`, lecture Parquet en entrée (décision 20).*
 - **Retouches de l'hôte** sur des lignes de segment : une surcouche par id, fusionnée à la lecture, suffit-elle à tous les cas (suppression, déplacement, fusion de deux entités) ?
 - **Anti-retour arrière** : le compteur fourni par l'hôte doit-il être obligatoire ou optionnel ?
 - **Plongements** :
   - la dimension (128 ou 256) et les poids αₖ de FastRP ;
   - la résolution H3 et la durée des créneaux de `P` ;
   - la fréquence de recalcul.
+
+  *Réponse pour Q10 (2026-11-10) : pas de plongements structurels rangés par nœud ; `similarNodes` fait Adamic-Adar à la demande (DESIGN, décision 27). Les autres usages restent ouverts (P5).*
 - **Arêtes non binaires** (un message à plusieurs destinataires, une réunion) : faut-il un hypergraphe, représenté par une matrice d'incidence entités × événements ?
-- **Bases partagées** : une base par espace de travail de l'hôte, ou un corpus commun interrogé par plusieurs ?
+- **Bases partagées** : une base par espace de travail de l'hôte, ou un corpus commun interrogé par plusieurs ? *Réponse : au choix de l'hôte, une base ouverte par un seul onglet (DESIGN, décision 11) ; ZN a pris une base par dossier (INTEGRATION §3).*
 - **Classes de valeurs pour `V`** : comment découper automatiquement une propriété numérique ou une date sans schéma (quantiles du segment ? classes logarithmiques ?).
 - **Motifs à injecter** dans le générateur pour les détecteurs qui n'ont pas encore de vérité de terrain (valeurs anormales, association improbable).
 
