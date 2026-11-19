@@ -731,8 +731,13 @@ moteur.
   chargement des places 0,5 s, index 0,4 s ; avant `ab0c1a4c` : 22,8 s, dont 20,7 s à réécrire les
   éléments) ; une seule tâche longue, 505 ms (le calcul) ; 2 397 centres. Sonde : réécrire 100 000 éléments
   coûte 10,6 s par lots de 10 000, 13,3 s par lots de 2 000 (réindexation complète de chaque document).
-  Non mesuré : au-delà de 100 000 éléments, un centre de plusieurs dizaines de milliers de voisins. Pendant
-  un recalcul, la vue « Liens » est vide le temps du chargement (collection effacée puis rechargée).
+  Non mesuré : au-delà de 100 000 éléments, un centre de plusieurs dizaines de milliers de voisins. Le
+  recalcul n'efface plus rien (`6d791967`,
+  branche `fix/datalake-layout-no-gap`, indispensable avec `ab0c1a4c`) : il écrit par-dessus les places
+  d'avant, seulement celles qui bougent, puis retire celles des éléments disparus ; la vue lit toujours une
+  disposition entière. Recalcul sans changement : 1,1 s (une mesure). Non mesuré : un recalcul où toutes
+  les places bougent (borne haute : `putMany` de 100 000 places dans la collection indexée, 3,6 s mesurées
+  avant de n'écrire que les places qui bougent).
   Une disposition après suppression d'autant d'éléments qu'il en a été ajouté ne se dit pas périmée
   (comptes seulement).
 - [ ] Échec intermittent de `canvas-link-multiplicity` (aussi sous Dexie, sans lien avec le stockage) :
