@@ -713,6 +713,24 @@ moteur.
   brief : E (disposition « links » par connexions) remis à une branche suivante, décision de l'utilisateur ;
   la matrice ne montre pas de liens, rien à y changer. `import-mass-referential` échoue aussi sur
   `feat/neuronedb` (survol de la carte), sans lien avec ce travail.
+- [ ] **Disposition « Liens » du canevas DataLake (point E du brief liens), à ajouter au ZN de production avec le
+  reste** (copie, branche `feat/datalake-layout-links` partie de `feat/neuronedb` à `4399ab32`, 2026-11-19).
+  Commits à reprendre, dans l'ordre : `4d8de9f3` (positions du canevas DataLake lues par plan, grille ou liens,
+  sans changement), `662ac0d6` (algorithme et calcul : centres par couverture gloutonne des plus reliés,
+  voisins en anneaux, éléments partagés entre leurs centres, centres qui partagent posés côte à côte avec un
+  couloir, passe anti-recouvrement, sans-lien en bloc dessous ; `linksPos` et index `linksLayout`, état
+  none / stale / ready d'après les comptes ; `writeRows` garde `linksPos`), `12b96bd8` (interface : calcul au
+  choix de l'analyste, progression et Annuler, « Recalculer » quand le DataLake a changé, jamais
+  d'elle-même ; 11 langues ; e2e `datalake-links-layout`), `f342386a` (banc). Générique : ne lit que les
+  liens. Seuls les éléments placés sur la grille (avec `position`) sont disposés. Mesuré (une mesure,
+  Chromium, serveur de dev, profil sur disque, `e2e/datalake-links-layout-bench`) : 100 000 éléments et
+  300 000 liens, 22,8 s en tout (lecture 0,4 s, voisins 0,3 s, calcul 0,43 s, **écriture des positions
+  20,7 s**, index 1 s) ; une seule tâche longue, 430 ms (le calcul) ; 2 397 centres. Non mesuré : au-delà de
+  100 000 éléments, un centre de plusieurs dizaines de milliers de voisins. Non vérifié : une écriture de
+  plugin pendant l'écriture des positions (lecture puis écriture par lots de 2 000 : une ligne réécrite entre
+  les deux perdrait sa nouvelle version ; fenêtre courte). Un import ZN en remplacement (`writeMass`) ne
+  garde pas `linksPos` : la disposition se dit alors périmée. Pistes : écriture par lots plus grands, ou
+  champ séparé ne demandant pas de réécrire le document.
 - [ ] Échec intermittent de `canvas-link-multiplicity` (aussi sous Dexie, sans lien avec le stockage) :
   à signaler côté ZN.
 
