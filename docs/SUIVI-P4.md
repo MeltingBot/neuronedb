@@ -685,6 +685,31 @@ moteur.
   à la vue, la légende le dit avec le nombre de positions de la case la plus dense : une couleur ne
   prouve pas une fréquence). Réglage de la heatmap fait à l'œil sur des données synthétiques, à
   valider sur un vrai trajet. Tête de `feat/neuronedb` : `50435922`.
+- [ ] **Liens du DataLake lisibles et trouvables (contrat `api.datalake` 2), à ajouter au ZN de production avec
+  le reste** (copie, branche `feat/datalake-liens` partie de `feat/neuronedb` à `224a5631`, 2026-11-19, brief
+  `foreneurone/claudedocs/brief-zn-datalake-liens.md`, non fusionnée). Commits à reprendre, dans l'ordre :
+  `2b283603` (`label` d'une ligne de lien : écrit, relu, montré à la place du type, dans l'index texte des
+  liens ; `features.datalake: 2`), `bb7b3c5d` (propriétés d'un lien repliées dans « Voir les liens »),
+  `9c5945bd` (recherche du panneau aussi sur les liens, groupes « Éléments » / « Liens », clic : l'extrémité
+  ouverte sur ce lien, présent quel que soit le nombre de liens de la paire), `1353a606` (slot
+  `datalake:rowActions` : actions de plugin sur une ligne, permission `datalake:read` ; le `scope` revient
+  avec les lignes lues), `2939f756` (« Ajouter au graphe » : un lien du graphe par paire, sens et type,
+  « label ou type (N) », période, notes d'une ligne par ligne du DataLake, 200 au plus ; origine = id de
+  groupe, un second ajout met le lien à jour ; décisions de l'utilisateur : pas d'`events` sur les liens,
+  détail gardé au DataLake et résumé daté dans les notes), `7522cb89` (banc), `ef1fcd60` (indispensable avec
+  `2939f756` : un ajout ne réécrit un lien agrégé que si son nombre de lignes change, propriété
+  `DataLake N`, et garde le libellé, les notes et les propriétés que l'analyste a changés). Rien de
+  ForeNeurone dans ZN. Un plugin teste `features.datalake >= 2` avant d'enregistrer `datalake:rowActions` :
+  un ZN plus ancien lève une `TypeError` sur un slot inconnu.
+  Mesuré (une mesure, Chromium, serveur de dev, profil sur disque, `e2e/datalake-link-text-bench`) : écriture
+  de 1 M de liens avec index texte 102 s ; **reconstruction de l'index des liens pour de nouveaux chemins
+  (body → body, texte, titre, réf) sur 1 M de liens : 34,1 s**, payée à l'écriture suivante, phase `index` ;
+  recherche du panneau sur les liens, 30 résultats : 47 à 1 554 ms à froid, 2 à 31 ms ensuite. Non mesuré :
+  coût d'un lien agrégé à 200 lignes de notes dans le dossier partagé ; `readLinkGroups` sur une paire de
+  centaines de milliers de liens (il lit tous les liens entre les éléments copiés, comme avant). Reste du
+  brief : E (disposition « links » par connexions) remis à une branche suivante, décision de l'utilisateur ;
+  la matrice ne montre pas de liens, rien à y changer. `import-mass-referential` échoue aussi sur
+  `feat/neuronedb` (survol de la carte), sans lien avec ce travail.
 - [ ] Échec intermittent de `canvas-link-multiplicity` (aussi sous Dexie, sans lien avec le stockage) :
   à signaler côté ZN.
 
