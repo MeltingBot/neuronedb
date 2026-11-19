@@ -721,16 +721,20 @@ moteur.
   couloir, passe anti-recouvrement, sans-lien en bloc dessous ; `linksPos` et index `linksLayout`, état
   none / stale / ready d'après les comptes ; `writeRows` garde `linksPos`), `12b96bd8` (interface : calcul au
   choix de l'analyste, progression et Annuler, « Recalculer » quand le DataLake a changé, jamais
-  d'elle-même ; 11 langues ; e2e `datalake-links-layout`), `f342386a` (banc). Générique : ne lit que les
-  liens. Seuls les éléments placés sur la grille (avec `position`) sont disposés. Mesuré (une mesure,
-  Chromium, serveur de dev, profil sur disque, `e2e/datalake-links-layout-bench`) : 100 000 éléments et
-  300 000 liens, 22,8 s en tout (lecture 0,4 s, voisins 0,3 s, calcul 0,43 s, **écriture des positions
-  20,7 s**, index 1 s) ; une seule tâche longue, 430 ms (le calcul) ; 2 397 centres. Non mesuré : au-delà de
-  100 000 éléments, un centre de plusieurs dizaines de milliers de voisins. Non vérifié : une écriture de
-  plugin pendant l'écriture des positions (lecture puis écriture par lots de 2 000 : une ligne réécrite entre
-  les deux perdrait sa nouvelle version ; fenêtre courte). Un import ZN en remplacement (`writeMass`) ne
-  garde pas `linksPos` : la disposition se dit alors périmée. Pistes : écriture par lots plus grands, ou
-  champ séparé ne demandant pas de réécrire le document.
+  d'elle-même ; 11 langues ; e2e `datalake-links-layout`), `f342386a` (banc), `ab0c1a4c` (indispensable :
+  places dans leur propre collection `importedLayout` `{ id, x, y, kind }`, effacée puis chargée en masse à
+  chaque calcul ; les éléments ne sont plus réécrits ; libellés lus à jour dans les éléments, place d'un
+  élément supprimé non dessinée ; vider le DataLake la supprime ; branche `perf/datalake-layout-write`).
+  Générique : ne lit que les liens. Seuls les éléments placés sur la grille (avec `position`) sont disposés.
+  Mesuré (une mesure, Chromium, serveur de dev, profil sur disque, `e2e/datalake-links-layout-bench`) :
+  100 000 éléments et 300 000 liens, **2,2 s en tout** (lecture 0,5 s, voisins 0,3 s, calcul 0,5 s,
+  chargement des places 0,5 s, index 0,4 s ; avant `ab0c1a4c` : 22,8 s, dont 20,7 s à réécrire les
+  éléments) ; une seule tâche longue, 505 ms (le calcul) ; 2 397 centres. Sonde : réécrire 100 000 éléments
+  coûte 10,6 s par lots de 10 000, 13,3 s par lots de 2 000 (réindexation complète de chaque document).
+  Non mesuré : au-delà de 100 000 éléments, un centre de plusieurs dizaines de milliers de voisins. Pendant
+  un recalcul, la vue « Liens » est vide le temps du chargement (collection effacée puis rechargée).
+  Une disposition après suppression d'autant d'éléments qu'il en a été ajouté ne se dit pas périmée
+  (comptes seulement).
 - [ ] Échec intermittent de `canvas-link-multiplicity` (aussi sous Dexie, sans lien avec le stockage) :
   à signaler côté ZN.
 
