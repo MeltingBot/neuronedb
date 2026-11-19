@@ -698,7 +698,10 @@ moteur.
   groupe, un second ajout met le lien à jour ; décisions de l'utilisateur : pas d'`events` sur les liens,
   détail gardé au DataLake et résumé daté dans les notes), `7522cb89` (banc), `ef1fcd60` (indispensable avec
   `2939f756` : un ajout ne réécrit un lien agrégé que si son nombre de lignes change, propriété
-  `DataLake N`, et garde le libellé, les notes et les propriétés que l'analyste a changés). Rien de
+  `DataLake N`, et garde le libellé, les notes et les propriétés que l'analyste a changés), `4399ab32` (doc :
+  le contrat 2 change `promote`, qui regroupe les liens, et rend le `scope` des lignes relues, pour tout
+  plugin ; ForeNeurone n'appelle pas `promote` et ne lit l'origine que sur des éléments, vérifié sur son
+  `main` le 2026-11-19). Rien de
   ForeNeurone dans ZN. Un plugin teste `features.datalake >= 2` avant d'enregistrer `datalake:rowActions` :
   un ZN plus ancien lève une `TypeError` sur un slot inconnu.
   Mesuré (une mesure, Chromium, serveur de dev, profil sur disque, `e2e/datalake-link-text-bench`) : écriture
