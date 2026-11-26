@@ -155,7 +155,11 @@ async function handle(req: Request, id: number): Promise<unknown> {
     case 'ensureIntervalIndex':
       return need().ensureIntervalIndex(req.collection, req.name, { start: req.start, ...(req.end === undefined ? {} : { end: req.end }), ...req.expr });
     case 'inBox':
-      return need().inBox(req.collection, req.name, req.rect, { limit: req.limit });
+      return need().inBox(req.collection, req.name, req.rect, { limit: req.limit, ...(req.idSet === undefined ? {} : { idSet: req.idSet }) });
+    case 'idSet':
+      return need().idSet(req.ids);
+    case 'dropIdSet':
+      return need().dropIdSet(req.set);
     case 'query':
       return need().query(req.collection, req.expr, { limit: req.limit, after: req.after, indexOnly: req.indexOnly });
     case 'reach':
@@ -167,7 +171,7 @@ async function handle(req: Request, id: number): Promise<unknown> {
     case 'contacts':
       return need().contacts(req.collection, req.id, { window: req.window, limit: req.limit });
     case 'gridCount':
-      return need().gridCount(req.collection, req.name, req.rect, { cols: req.cols, rows: req.rows });
+      return need().gridCount(req.collection, req.name, req.rect, { cols: req.cols, rows: req.rows }, req.idSet === undefined ? {} : { idSet: req.idSet });
     case 'similarNodes':
       return need().similarNodes(req.collection, req.id, { k: req.k, window: req.window });
     case 'ensureVectorIndex':
@@ -202,7 +206,7 @@ const pending: { id: number; req: Request }[] = [];
 let draining = false;
 
 /** Requêtes en lecture seule : servies aux points de pause d'une opération longue. */
-const READS = new Set<Request['op']>(['get', 'getMany', 'adjacent', 'find', 'findIds', 'count', 'scan', 'collections', 'inBox', 'query', 'reach', 'edgesAmong', 'histogram', 'contacts', 'gridCount', 'search', 'inWindow', 'path', 'neighbors', 'stats', 'similar', 'similarNodes']);
+const READS = new Set<Request['op']>(['get', 'getMany', 'adjacent', 'find', 'findIds', 'count', 'scan', 'collections', 'inBox', 'query', 'reach', 'edgesAmong', 'histogram', 'contacts', 'gridCount', 'idSet', 'dropIdSet', 'search', 'inWindow', 'path', 'neighbors', 'stats', 'similar', 'similarNodes']);
 
 async function run({ id, req }: { id: number; req: Request }): Promise<void> {
   let reply: Reply;
