@@ -592,6 +592,17 @@ export interface Contact extends ContactSide {
   in: ContactSide;
 }
 
+/** Ensembles d'ids gardés à la fois (`idSet`). */
+export const ID_SET_MAX = 16;
+/** Ids cherchés à la fois dans un segment. */
+const ID_SET_BATCH = 50_000;
+
+/** Un ensemble d'ids (`idSet`) et, par segment lu, le bit de chaque position qui en porte un. */
+interface IdSet {
+  ids: Set<string>;
+  bits: WeakMap<Segment, Uint8Array>;
+}
+
 export class Engine {
   private colls = new Map<string, Collection>();
   private stamp = new Int32Array(0);
@@ -3291,15 +3302,17 @@ export class Engine {
    * sans ordre particulier ; au plus `limit` (1 000 par défaut, 100 000 au plus), `truncated` vrai s'il
    * y en avait davantage. Pas de curseur : la courbe de chaque segment n'a pas d'ordre global.
    */
-  async inBox(collection: string, name: string, rect: Rect, q: { limit?: number } = {}): Promise<{ docs: Doc[]; truncated: boolean }> {
+  async inBox(collection: string, name: string, rect: Rect, q: { limit?: number; idSet?: string } = {}): Promise<{ docs: Doc[]; truncated: boolean }> {
     const c = this.existing(collection);
     const spec = this.spec(c, 'point', (s) => s.name === name, `inBox ${name}`);
     const limit = Engine.limitOf(q.limit, 1000, 100_000, 'inBox');
+    const among = q.idSet === undefined ? null : this.idSetOf(q.idSet, 'inBox');
     if (typeof rect !== 'object' || rect === null || ![rect.minX, rect.minY, rect.maxX, rect.maxY].every((v) => typeof v === 'number' && !Number.isNaN(v)) || rect.minX > rect.maxX || rect.minY > rect.maxY) {
       throw new NeuroneDBError('INVALID', 'inBox : rectangle { minX, minY, maxX, maxY } attendu, min ≤ max');
     }
     const key = specKey(spec);
     const inside = (d: Doc) => {
+      if (among !== null && !among.ids.has(d.id)) return false;
       const p = pointOf(d, spec);
       return p !== null && p.x >= rect.minX && p.x <= rect.maxX && p.y >= rect.minY && p.y <= rect.maxY;
     };
@@ -3312,7 +3325,7 @@ export class Engine {
       if (!(idx instanceof PointIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
       const masks = c.masks.get(seg.meta.id);
       // Assez de candidats pour remplir la page même si des versions masquées s'y trouvent.
-      const pos = await idx.search(rect, limit + 1 - ids.length + (masks?.size ?? 0));
+      const pos = await idx.search(rect, limit + 1 - ids.length + (masks?.size ?? 0), among === null ? null : await this.idSetBits(among, seg));
       if (pos.length === 0) continue;
       for (const id of await seg.idsAtPositions(pos)) if (!masks?.has(id)) ids.push(id);
     }
@@ -3330,9 +3343,10 @@ export class Engine {
    * les bords droit et bas comptent dans la dernière case. Exact (delta compris, versions masquées
    * écartées). `cols` et `rows` : de 1 à 4 096, 2^20 cases au plus.
    */
-  async gridCount(collection: string, name: string, rect: Rect, grid: { cols: number; rows: number }): Promise<{ counts: Uint32Array; total: number }> {
+  async gridCount(collection: string, name: string, rect: Rect, grid: { cols: number; rows: number }, q: { idSet?: string } = {}): Promise<{ counts: Uint32Array; total: number }> {
     const c = this.existing(collection);
     const spec = this.spec(c, 'point', (s) => s.name === name, `gridCount ${name}`);
+    const among = q.idSet === undefined ? null : this.idSetOf(q.idSet, 'gridCount');
     if (typeof rect !== 'object' || rect === null || ![rect.minX, rect.minY, rect.maxX, rect.maxY].every((v) => typeof v === 'number' && Number.isFinite(v)) || rect.minX > rect.maxX || rect.minY > rect.maxY) {
       throw new NeuroneDBError('INVALID', 'gridCount : rectangle { minX, minY, maxX, maxY } attendu, min ≤ max');
     }
@@ -3346,6 +3360,7 @@ export class Engine {
     const sy = rect.maxY > rect.minY ? rows / (rect.maxY - rect.minY) : 0;
     // Miroir du delta (il prime sur les segments, dont les versions retouchées sont masquées)
     for (const d of c.docs.values()) {
+      if (among !== null && !among.ids.has(d.id)) continue;
       const p = pointOf(d, spec);
       if (p === null || p.x < rect.minX || p.x > rect.maxX || p.y < rect.minY || p.y > rect.maxY) continue;
       counts[Math.min(rows - 1, Math.floor((p.y - rect.minY) * sy)) * cols + Math.min(cols - 1, Math.floor((p.x - rect.minX) * sx))]!++;
@@ -3361,9 +3376,55 @@ export class Engine {
         skip = new Set();
         for (const p of await seg.positions([...masks.byId.keys()])) if (p >= 0) skip.add(p);
       }
-      total += await idx.countGrid(rect, cols, rows, counts, skip);
+      total += await idx.countGrid(rect, cols, rows, counts, skip, among === null ? null : await this.idSetBits(among, seg));
     }
     return { counts, total };
+  }
+
+  // ---------- ensembles d'ids ----------
+
+  private idSets = new Map<string, IdSet>();
+  private nextIdSet = 1;
+
+  /**
+   * Garde un ensemble d'ids dans le moteur, pour limiter `inBox` et `gridCount` à ces documents
+   * (option `idSet`) sans renvoyer les ids à chaque appel : le résultat d'une requête montré sur une carte qui
+   * se déplace. Les ids ne sont liés à aucune collection ; leurs positions sont cherchées dans un
+   * segment la première fois qu'il est lu, puis gardées tant qu'il vit (un bit par document). Au plus
+   * ID_SET_MAX ensembles ; `dropIdSet` libère, la fermeture aussi.
+   */
+  idSet(ids: string[]): string {
+    this.check();
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) throw new NeuroneDBError('INVALID', 'idSet : tableau d\'ids (textes) attendu');
+    if (this.idSets.size >= ID_SET_MAX) throw new NeuroneDBError('INVALID', `idSet : ${ID_SET_MAX} ensembles au plus, libérer avec dropIdSet`);
+    const handle = `ids${this.nextIdSet++}`;
+    this.idSets.set(handle, { ids: new Set(ids), bits: new WeakMap() });
+    return handle;
+  }
+
+  /** Libère un ensemble d'ids ; faux s'il n'existait pas. */
+  dropIdSet(handle: string): boolean {
+    this.check();
+    return this.idSets.delete(handle);
+  }
+
+  private idSetOf(handle: unknown, op: string): IdSet {
+    const set = typeof handle === 'string' ? this.idSets.get(handle) : undefined;
+    if (set === undefined) throw new NeuroneDBError('INVALID', `${op} : ensemble d'ids inconnu (idSet)`);
+    return set;
+  }
+
+  /** Bits des positions du segment qui portent un id de l'ensemble, cherchés une fois par segment. */
+  private async idSetBits(set: IdSet, seg: Segment): Promise<Uint8Array> {
+    let bits = set.bits.get(seg);
+    if (bits !== undefined) return bits;
+    bits = new Uint8Array(Math.ceil(seg.meta.docs / 8));
+    const ids = [...set.ids].sort();
+    for (let i = 0; i < ids.length; i += ID_SET_BATCH) {
+      for (const p of await seg.positions(ids.slice(i, i + ID_SET_BATCH))) if (p >= 0) bits[p >>> 3]! |= 1 << (p & 7);
+    }
+    set.bits.set(seg, bits);
+    return bits;
   }
 
   // ---------- état ----------
@@ -3698,6 +3759,7 @@ export class Engine {
     if (this.closed) return;
     this.closed = true;
     this.subs.clear();
+    this.idSets.clear();
     this.dirty.clear();
     this.closeAll();
     this.manifest.ring?.close();

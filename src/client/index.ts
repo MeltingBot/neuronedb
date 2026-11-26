@@ -545,10 +545,26 @@ export class NeuroneDB {
 
   /**
    * Documents dont le point est dans le rectangle (bornes comprises), sans ordre particulier ; au plus
-   * `limit` (1 000 par défaut), `truncated` vrai s'il y en avait davantage (pas de curseur).
+   * `limit` (1 000 par défaut), `truncated` vrai s'il y en avait davantage (pas de curseur). `idSet` :
+   * seulement les documents d'un ensemble d'ids gardé par `idSet()`.
    */
-  inBox(collection: string, name: string, rect: Rect, q: { limit?: number } = {}): Promise<{ docs: Doc[]; truncated: boolean }> {
-    return this.call({ op: 'inBox', collection, name, rect, limit: q.limit });
+  inBox(collection: string, name: string, rect: Rect, q: { limit?: number; idSet?: string } = {}): Promise<{ docs: Doc[]; truncated: boolean }> {
+    return this.call({ op: 'inBox', collection, name, rect, limit: q.limit, ...(q.idSet === undefined ? {} : { idSet: q.idSet }) });
+  }
+
+  /**
+   * Garde un ensemble d'ids dans le Worker et rend son nom, à passer en option `idSet` à `inBox` et
+   * `gridCount` : les ids ne voyagent qu'une fois, quel que soit le nombre d'appels (une carte qui se
+   * déplace sur le résultat d'une requête). Les ids ne sont liés à aucune collection. Au plus 16
+   * ensembles à la fois (INVALID au-delà) ; `dropIdSet` libère, la fermeture aussi.
+   */
+  idSet(ids: string[]): Promise<string> {
+    return this.call({ op: 'idSet', ids });
+  }
+
+  /** Libère un ensemble d'ids (`idSet`) ; faux s'il n'existait pas. */
+  dropIdSet(set: string): Promise<boolean> {
+    return this.call({ op: 'dropIdSet', set });
   }
 
   /**
@@ -609,10 +625,11 @@ export class NeuroneDB {
   /**
    * Documents dont le point est dans le rectangle, comptés par case d'une grille `cols` × `rows` posée
    * sur lui (case (i, j) en `counts[j * cols + i]`), sans relire les documents : la densité d'une zone
-   * où il y en a trop pour `inBox`. Exact. `cols`, `rows` : de 1 à 4 096, 2^20 cases au plus.
+   * où il y en a trop pour `inBox`. Exact. `cols`, `rows` : de 1 à 4 096, 2^20 cases au plus. `idSet` :
+   * seulement les documents d'un ensemble d'ids gardé par `idSet()`.
    */
-  gridCount(collection: string, name: string, rect: Rect, grid: { cols: number; rows: number }): Promise<{ counts: Uint32Array; total: number }> {
-    return this.call({ op: 'gridCount', collection, name, rect, cols: grid.cols, rows: grid.rows });
+  gridCount(collection: string, name: string, rect: Rect, grid: { cols: number; rows: number }, q: { idSet?: string } = {}): Promise<{ counts: Uint32Array; total: number }> {
+    return this.call({ op: 'gridCount', collection, name, rect, cols: grid.cols, rows: grid.rows, ...(q.idSet === undefined ? {} : { idSet: q.idSet }) });
   }
 
   /**

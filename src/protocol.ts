@@ -55,8 +55,10 @@ export type Request =
   | { op: 'collections' }
   | { op: 'ensurePointIndex'; collection: string; name: string; x: string; y: string; where?: { path: string; equals: string } }
   | { op: 'ensureIntervalIndex'; collection: string; name: string; start: string; end?: string; expr?: IntervalExpr }
-  | { op: 'inBox'; collection: string; name: string; rect: Rect; limit?: number }
-  | { op: 'gridCount'; collection: string; name: string; rect: Rect; cols: number; rows: number }
+  | { op: 'inBox'; collection: string; name: string; rect: Rect; limit?: number; idSet?: string }
+  | { op: 'gridCount'; collection: string; name: string; rect: Rect; cols: number; rows: number; idSet?: string }
+  | { op: 'idSet'; ids: string[] }
+  | { op: 'dropIdSet'; set: string }
   | { op: 'ensureTextIndex'; collection: string; name: string; paths: string[] }
   | { op: 'similarNodes'; collection: string; id: string; k?: number; window?: TimeWindow }
   | { op: 'ensureVectorIndex'; collection: string; name: string; path: string; dims: number }
