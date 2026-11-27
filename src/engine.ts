@@ -18,7 +18,7 @@ import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { setBlockCompression } from './storage/writer';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
-import { decodeValue, encodedOfKey, encodeValue, foldCondition, foldScalar, valuesAt, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, valueAt, type Condition, type Scalar } from './indexes/fields';
+import { decodeValue, encodedOfKey, encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, valueAt, type Condition, type Scalar } from './indexes/fields';
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr, type PointWhere } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
@@ -2110,6 +2110,11 @@ export class Engine {
    * avant « Zoé ») ; il se fixe à la déclaration.
    */
   async ensureIndex(collection: string, path: string, opts: { fold?: Fold } & IndexExpr = {}): Promise<void> {
+    await this.declareIndex(collection, this.fieldSpec(path, opts, 'ensureIndex'));
+  }
+
+  /** Index de champ décrit par un chemin et ses options (repli, expression), validé : celui d'ensureIndex. */
+  private fieldSpec(path: string, opts: { fold?: Fold } & IndexExpr, what: string): Extract<IndexSpec, { kind: 'field' }> {
     if (path !== 'id') parsePath(path);
     const { fold, fallback, pick, cast, keyed } = opts;
     const expr: IndexExpr | undefined =
@@ -2122,11 +2127,11 @@ export class Engine {
       compileValue({ path, ...expr });
       if (expr.keyed !== undefined) {
         parsePath(expr.keyed);
-        if (expr.pick === undefined || expr.pick.field !== undefined) throw new NeuroneDBError('INVALID', 'ensureIndex : keyed avec un pick sans field');
+        if (expr.pick === undefined || expr.pick.field !== undefined) throw new NeuroneDBError('INVALID', `${what} : keyed avec un pick sans field`);
       }
     }
-    if (fold !== undefined && fold !== true && fold !== false && fold !== 'case') throw new NeuroneDBError('INVALID', "ensureIndex : fold true, false ou 'case'");
-    await this.declareIndex(collection, { kind: 'field', path, fold: fold ?? false, ...(expr ? { expr } : {}) });
+    if (fold !== undefined && fold !== true && fold !== false && fold !== 'case') throw new NeuroneDBError('INVALID', `${what} : fold true, false ou 'case'`);
+    return { kind: 'field', path, fold: fold ?? false, ...(expr ? { expr } : {}) };
   }
 
   /**
@@ -3162,23 +3167,28 @@ export class Engine {
    * Nombre de documents par valeur d'un champ indexé (un GROUP BY … COUNT), les plus fréquentes
    * d'abord (à égalité, dans l'ordre des valeurs), sans relire les documents : parcourt toutes les clés
    * de l'index, coût proportionnel à leur nombre. Un document compte une fois par valeur distincte du
-   * champ (un tableau, une fois par élément) ; un document sans valeur n'est dans aucun groupe. Sur un
-   * index replié (`fold`), un groupe réunit les écritures d'une même valeur repliée (« Lyon », « LYON ») :
-   * sa valeur rendue est celle d'un de ses documents, relue (un document par groupe rendu), la valeur
-   * repliée si elle ne se relit pas. `idSet` : limité à ces documents.
+   * champ (un tableau, une fois par élément) ; un document sans valeur n'est dans aucun groupe. L'index
+   * compté est celui que décrivent les options, comme pour `ensureIndex` (repli `fold`, conversion
+   * `cast`…) : un groupe réunit les valeurs que cet index tient pour égales, comme une requête qui s'en
+   * sert (« Lyon » et « LYON » repliés, 30007 et « 30007 » convertis en texte) ; sa valeur rendue est
+   * celle d'un de ses documents, relue (un document par groupe rendu), convertie mais non repliée, la
+   * valeur de l'index si elle ne se relit pas. `idSet` : limité à ces documents.
    * `total` : clés comptées, tous groupes ; `distinct` : nombre de valeurs ; au-delà de
    * COUNT_BY_DISTINCT_MAX valeurs, le comptage s'arrête (`tooMany`, sans groupe).
    */
-  async countBy(collection: string, path: string, q: { limit?: number; idSet?: string } = {}): Promise<{ groups: { value: Scalar; count: number }[]; distinct: number; total: number; tooMany: boolean; folded: boolean }> {
+  async countBy(collection: string, path: string, q: { limit?: number; idSet?: string } & { fold?: Fold } & IndexExpr = {}): Promise<{ groups: { value: Scalar; count: number }[]; distinct: number; total: number; tooMany: boolean; folded: boolean }> {
     const c = this.existing(collection);
     if (typeof path !== 'string') throw new NeuroneDBError('INVALID', 'countBy : chemin attendu');
-    parsePath(path);
+    const { limit: _limit, idSet: _idSet, ...index } = q;
+    const wanted = this.fieldSpec(path, index, 'countBy');
+    if (wanted.expr?.keyed !== undefined) throw new NeuroneDBError('INVALID', 'countBy : index par clé non pris en charge');
     const limit = q.limit ?? COUNT_BY_LIMIT;
     if (!Number.isInteger(limit) || limit < 1 || limit > COUNT_BY_LIMIT_MAX) throw new NeuroneDBError('INVALID', `countBy : limit entre 1 et ${COUNT_BY_LIMIT_MAX}`);
     const among = q.idSet === undefined ? null : this.idSetOf(q.idSet, 'countBy').ids;
-    const spec = this.spec(c, 'field', (s) => s.path === path && s.expr === undefined, `countBy sur ${path} (ensureIndex d'abord)`);
-    const key = specKey(spec);
-    const folded = spec.fold !== false;
+    const key = specKey(wanted);
+    // Même clé et même repli (la clé d'un index ne dit pas son repli)
+    const spec = this.spec(c, 'field', (s) => specKey(s) === key && s.fold === wanted.fold, `countBy sur ${path} (ensureIndex avec les mêmes options d'abord)`);
+    const folded = foldsAtCompare(spec) !== false;
     // Par valeur encodée : son nombre, et (index replié) un document qui la porte, pour la relire
     const counts = new Map<string, { n: number; id: string }>();
     let total = 0;
@@ -3215,14 +3225,14 @@ export class Engine {
     const top = [...counts]
       .sort((a, b) => b[1].n - a[1].n || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
       .slice(0, limit);
-    // Index replié : la valeur telle qu'écrite dans un document du groupe
+    // Index replié : la valeur telle qu'écrite dans un document du groupe (convertie comme l'index)
     const shown = new Map<string, Scalar>();
     if (folded) {
-      const parts = parsePath(path);
+      const fold = foldsAtCompare(spec);
       const docs = await this.getMany(collection, top.map(([, g]) => g.id));
       top.forEach(([e], i) => {
         const doc = docs[i];
-        const v = doc ? valuesAt(doc, parts).find((x) => encodeValue(foldScalar(x, spec.fold)) === e) : undefined;
+        const v = doc ? fieldValues(doc, spec).find((x) => encodeValue(foldScalar(x, fold)) === e) : undefined;
         if (v !== undefined) shown.set(e, v);
       });
     }

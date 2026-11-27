@@ -171,7 +171,7 @@ async function handle(req: Request, id: number): Promise<unknown> {
     case 'contacts':
       return need().contacts(req.collection, req.id, { window: req.window, limit: req.limit });
     case 'countBy':
-      return need().countBy(req.collection, req.path, { ...(req.limit === undefined ? {} : { limit: req.limit }), ...(req.idSet === undefined ? {} : { idSet: req.idSet }) });
+      return need().countBy(req.collection, req.path, { ...req.index, ...(req.limit === undefined ? {} : { limit: req.limit }), ...(req.idSet === undefined ? {} : { idSet: req.idSet }) });
     case 'gridCount':
       return need().gridCount(req.collection, req.name, req.rect, { cols: req.cols, rows: req.rows }, req.idSet === undefined ? {} : { idSet: req.idSet });
     case 'similarNodes':

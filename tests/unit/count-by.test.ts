@@ -80,12 +80,39 @@ describe('countBy', () => {
     await db.ensureCollection('c');
     await db.ensureIndex('c', 'town', { fold: true });
     await db.putMany('c', [{ id: 'a', town: 'Lyon' }, { id: 'b', town: 'LYON' }, { id: 'c', town: 'Brest' }]);
-    const r = await db.countBy('c', 'town');
+    const r = await db.countBy('c', 'town', { fold: true });
     expect(r.folded).toBe(true);
     expect(r.groups).toHaveLength(2);
     expect(r.groups[0]!.count).toBe(2);
     expect(['Lyon', 'LYON']).toContain(r.groups[0]!.value);
     expect(r.groups[1]).toEqual({ value: 'Brest', count: 1 });
+    await db.close();
+  });
+
+  it('compte par l\'index que décrivent ses options : majuscules et nombres écrits en texte réunis comme une requête qui s\'en sert', async () => {
+    const db = await Engine.open(new MemoryDir(), { key: null });
+    await db.ensureCollection('c');
+    await db.ensureIndex('c', 'code', { fold: false });
+    await db.ensureIndex('c', 'code', { fold: 'case', cast: ['text'] });
+    await db.putMany('c', [
+      { id: 'a', code: 'Lyon' }, { id: 'b', code: 'LYON' }, { id: 'c', code: 30007 }, { id: 'd', code: '30007' }, { id: 'e', code: 'Brest' },
+    ]);
+    // L'index exact : chaque écriture à part
+    const exact = await db.countBy('c', 'code');
+    expect(exact.folded).toBe(false);
+    expect(exact.distinct).toBe(5);
+    // Celui d'une requête qui compare en texte, sans les majuscules : 3 groupes, comme elle les trouve
+    const asQuery = await db.countBy('c', 'code', { fold: 'case', cast: ['text'] });
+    expect(asQuery.folded).toBe(true);
+    expect(asQuery.distinct).toBe(3);
+    const byCount = Object.fromEntries(asQuery.groups.map((g) => [String(g.value).toLowerCase(), g.count]));
+    expect(byCount).toEqual({ lyon: 2, '30007': 2, brest: 1 });
+    // La valeur rendue : écrite comme dans un document (convertie en texte, majuscules gardées)
+    expect(asQuery.groups.map((g) => g.value)).toEqual(expect.arrayContaining(['Brest', '30007']));
+    expect(['Lyon', 'LYON']).toContain(asQuery.groups.find((g) => String(g.value).toLowerCase() === 'lyon')!.value);
+    expect(await db.find('c', { where: { code: 'Lyon' } }).then((r) => r.docs.length)).toBe(1);
+    // Un index aux options non déclarées : refusé, aucun autre pris à sa place
+    await expect(db.countBy('c', 'code', { fold: true })).rejects.toMatchObject({ code: 'INVALID' });
     await db.close();
   });
 
