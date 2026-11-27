@@ -282,7 +282,7 @@ Le chiffrement est une **propriété du format**, réalisée dans le noyau : **a
   - les noms de fichiers sont opaques (ids aléatoires, jamais une période en clair) ;
   - les tailles de fichiers peuvent être arrondies par paliers, en option, parce que la taille d'une partition mensuelle trahit le volume d'activité ;
   - le nombre de segments reste visible.
-- **Retour arrière complet** : restaurer une ancienne copie entière de la base n'est pas détectable sans un compteur stocké ailleurs. L'hôte peut fournir ce compteur par un hook optionnel ; sinon, c'est une limite documentée.
+- **Retour arrière complet** : restaurer une ancienne copie entière de la base n'est pas détectable sans un compteur stocké ailleurs. L'hôte peut fournir ce compteur par un hook optionnel ; sinon, c'est une limite documentée. *Réponse (2026-11-27, choix de l'utilisateur) : limite documentée, pas de hook (DESIGN §10).*
 - **En mémoire** : les blocs déchiffrés ne vivent que dans le cache de pages du noyau, et les clés sont effacées (`zeroize`) à `close()`.
 
 **Sans clé**
@@ -778,7 +778,7 @@ Aucun budget de temps n'a été dépassé. Avec des blocs de 256 Kio, les chiffr
 - **Segments et compaction** : la granularité des partitions (semaine, mois) et la politique de compaction (par niveaux, par paliers). *Réponse en partie (2026-11-07) : compaction par niveaux (DESIGN §7, État de la P1) ; la granularité des partitions reste ouverte.*
 - **Format** : maison (des tampons de type Arrow dans des blocs chiffrés), parce que les bibliothèques JS de Parquet n'implémentent pas le chiffrement modulaire. L'interopérabilité passe par l'export en flux. *Réponse : format maison (DESIGN, décisions 2 et 18) ; export en flux par `exportCollection`, lecture Parquet en entrée (décision 20).*
 - **Retouches de l'hôte** sur des lignes de segment : une surcouche par id, fusionnée à la lecture, suffit-elle à tous les cas (suppression, déplacement, fusion de deux entités) ?
-- **Anti-retour arrière** : le compteur fourni par l'hôte doit-il être obligatoire ou optionnel ?
+- **Anti-retour arrière** : le compteur fourni par l'hôte doit-il être obligatoire ou optionnel ? *Réponse (2026-11-27, choix de l'utilisateur) : ni l'un ni l'autre ; hors périmètre en usage local, documenté (DESIGN §10).*
 - **Plongements** :
   - la dimension (128 ou 256) et les poids αₖ de FastRP ;
   - la résolution H3 et la durée des créneaux de `P` ;
