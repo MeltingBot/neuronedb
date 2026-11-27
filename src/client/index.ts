@@ -2,7 +2,7 @@
 // le Worker est créé à `open()` et terminé à `close()`.
 
 import type { CollectionInfo, CommitProgress, Contact, Doc, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
-import type { Condition } from '../indexes/fields';
+import type { Condition, Scalar } from '../indexes/fields';
 import type { QueryExpr } from '../planner/query';
 import type { IndexExpr, IntervalExpr } from '../indexes/specs';
 import type { Rect } from '../storage/points';
@@ -523,6 +523,18 @@ export class NeuroneDB {
    */
   count(collection: string, q: { where: Record<string, Condition> }): Promise<number> {
     return this.call({ op: 'count', collection, where: q.where });
+  }
+
+  /**
+   * Nombre de documents par valeur d'un champ indexé (GROUP BY … COUNT), les plus fréquentes d'abord,
+   * sans relire les documents : parcourt toutes les clés de l'index. Un document compte une fois par
+   * valeur distincte (un tableau, par élément) ; sans valeur, il n'est dans aucun groupe. Index replié
+   * (`fold`) : valeurs repliées (`folded`). `limit` : groupes rendus (100 par défaut, 10 000 au plus) ;
+   * `idSet` : limité à ces documents (un ensemble gardé par `idSet`). Au-delà de 200 000 valeurs
+   * distinctes : `tooMany`, sans groupe (un champ d'identifiants).
+   */
+  countBy(collection: string, path: string, q: { limit?: number; idSet?: string } = {}): Promise<{ groups: { value: Scalar; count: number }[]; distinct: number; total: number; tooMany: boolean; folded: boolean }> {
+    return this.call({ op: 'countBy', collection, path, ...(q.limit === undefined ? {} : { limit: q.limit }), ...(q.idSet === undefined ? {} : { idSet: q.idSet }) });
   }
 
   /**

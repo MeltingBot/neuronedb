@@ -130,6 +130,32 @@ export function keysOf(doc: Doc, parts: readonly string[], fold: Fold = false): 
   return [...new Set(valuesAt(doc, parts).map((v) => encodeValue(foldScalar(v, fold)) + SEP + doc.id))];
 }
 
+/** Valeur encodée d'une clé d'index (tout ce qui précède l'id). */
+export function encodedOfKey(key: string): string {
+  return key.slice(0, key.lastIndexOf(SEP));
+}
+
+/** Valeur d'une valeur encodée par encodeValue. */
+export function decodeValue(e: string): Scalar {
+  switch (e[0]) {
+    case '0': return null;
+    case '1': return e === '11';
+    case '2': {
+      let hi = parseInt(e.slice(1, 9), 16);
+      let lo = parseInt(e.slice(9, 17), 16);
+      if (hi & 0x80000000) hi ^= 0x80000000;
+      else {
+        hi = ~hi;
+        lo = ~lo;
+      }
+      view.setUint32(0, hi >>> 0);
+      view.setUint32(4, lo >>> 0);
+      return view.getFloat64(0);
+    }
+    default: return e.slice(1);
+  }
+}
+
 /** Id d'une clé d'index (les ids ne contiennent pas de NUL). */
 export function idOfKey(key: string): string {
   return key.slice(key.lastIndexOf(SEP) + 1);

@@ -170,6 +170,8 @@ async function handle(req: Request, id: number): Promise<unknown> {
       return need().histogram(req.collection, req.id, { window: req.window, buckets: req.buckets, direction: req.direction });
     case 'contacts':
       return need().contacts(req.collection, req.id, { window: req.window, limit: req.limit });
+    case 'countBy':
+      return need().countBy(req.collection, req.path, { ...(req.limit === undefined ? {} : { limit: req.limit }), ...(req.idSet === undefined ? {} : { idSet: req.idSet }) });
     case 'gridCount':
       return need().gridCount(req.collection, req.name, req.rect, { cols: req.cols, rows: req.rows }, req.idSet === undefined ? {} : { idSet: req.idSet });
     case 'similarNodes':
@@ -206,7 +208,7 @@ const pending: { id: number; req: Request }[] = [];
 let draining = false;
 
 /** Requêtes en lecture seule : servies aux points de pause d'une opération longue. */
-const READS = new Set<Request['op']>(['get', 'getMany', 'adjacent', 'find', 'findIds', 'count', 'scan', 'collections', 'inBox', 'query', 'reach', 'edgesAmong', 'histogram', 'contacts', 'gridCount', 'idSet', 'dropIdSet', 'search', 'inWindow', 'path', 'neighbors', 'stats', 'similar', 'similarNodes']);
+const READS = new Set<Request['op']>(['get', 'getMany', 'adjacent', 'find', 'findIds', 'count', 'countBy', 'scan', 'collections', 'inBox', 'query', 'reach', 'edgesAmong', 'histogram', 'contacts', 'gridCount', 'idSet', 'dropIdSet', 'search', 'inWindow', 'path', 'neighbors', 'stats', 'similar', 'similarNodes']);
 
 async function run({ id, req }: { id: number; req: Request }): Promise<void> {
   let reply: Reply;

@@ -18,7 +18,7 @@ import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { setBlockCompression } from './storage/writer';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
 import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
-import { encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, valueAt, type Condition, type Scalar } from './indexes/fields';
+import { decodeValue, encodedOfKey, encodeValue, foldCondition, foldScalar, valuesAt, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, valueAt, type Condition, type Scalar } from './indexes/fields';
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr, type PointWhere } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
 import { PointIndex, writePointIndex, type Rect } from './storage/points';
@@ -594,6 +594,11 @@ export interface Contact extends ContactSide {
 
 /** Ensembles d'ids gardés à la fois (`idSet`). */
 export const ID_SET_MAX = 16;
+/** countBy : groupes rendus par défaut, et au plus */
+export const COUNT_BY_LIMIT = 100;
+export const COUNT_BY_LIMIT_MAX = 10_000;
+/** countBy : valeurs distinctes comptées au plus ; au-delà, `tooMany` (un champ d'identifiants, sans groupe utile) */
+export const COUNT_BY_DISTINCT_MAX = 200_000;
 /** Ids cherchés à la fois dans un segment. */
 const ID_SET_BATCH = 50_000;
 
@@ -3151,6 +3156,78 @@ export class Engine {
       else n += r.docs.length;
       if ((after = r.next) === null) return multi ? many.size : n;
     }
+  }
+
+  /**
+   * Nombre de documents par valeur d'un champ indexé (un GROUP BY … COUNT), les plus fréquentes
+   * d'abord (à égalité, dans l'ordre des valeurs), sans relire les documents : parcourt toutes les clés
+   * de l'index, coût proportionnel à leur nombre. Un document compte une fois par valeur distincte du
+   * champ (un tableau, une fois par élément) ; un document sans valeur n'est dans aucun groupe. Sur un
+   * index replié (`fold`), un groupe réunit les écritures d'une même valeur repliée (« Lyon », « LYON ») :
+   * sa valeur rendue est celle d'un de ses documents, relue (un document par groupe rendu), la valeur
+   * repliée si elle ne se relit pas. `idSet` : limité à ces documents.
+   * `total` : clés comptées, tous groupes ; `distinct` : nombre de valeurs ; au-delà de
+   * COUNT_BY_DISTINCT_MAX valeurs, le comptage s'arrête (`tooMany`, sans groupe).
+   */
+  async countBy(collection: string, path: string, q: { limit?: number; idSet?: string } = {}): Promise<{ groups: { value: Scalar; count: number }[]; distinct: number; total: number; tooMany: boolean; folded: boolean }> {
+    const c = this.existing(collection);
+    if (typeof path !== 'string') throw new NeuroneDBError('INVALID', 'countBy : chemin attendu');
+    parsePath(path);
+    const limit = q.limit ?? COUNT_BY_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1 || limit > COUNT_BY_LIMIT_MAX) throw new NeuroneDBError('INVALID', `countBy : limit entre 1 et ${COUNT_BY_LIMIT_MAX}`);
+    const among = q.idSet === undefined ? null : this.idSetOf(q.idSet, 'countBy').ids;
+    const spec = this.spec(c, 'field', (s) => s.path === path && s.expr === undefined, `countBy sur ${path} (ensureIndex d'abord)`);
+    const key = specKey(spec);
+    const folded = spec.fold !== false;
+    // Par valeur encodée : son nombre, et (index replié) un document qui la porte, pour la relire
+    const counts = new Map<string, { n: number; id: string }>();
+    let total = 0;
+    const add = (k: string): boolean => {
+      const e = encodedOfKey(k);
+      const g = counts.get(e);
+      if (g !== undefined) g.n++;
+      else {
+        if (counts.size >= COUNT_BY_DISTINCT_MAX) return false;
+        counts.set(e, { n: 1, id: idOfKey(k) });
+      }
+      total++;
+      return true;
+    };
+    const tooMany = { groups: [], distinct: counts.size, total: 0, tooMany: true, folded };
+    for (const seg of c.segments) {
+      const idx = seg.indexes.get(key);
+      if (!(idx instanceof SortedIndex)) throw new NeuroneDBError('CORRUPT', `Index ${key} manquant dans un segment`);
+      const masks = c.masks.get(seg.meta.id);
+      for (let p = 0; p < idx.count; ) {
+        const part = await idx.read(p, Math.min(idx.count, p + 4096));
+        p += part.length;
+        for (const k of part) {
+          const id = idOfKey(k);
+          if (masks?.has(id) || (among !== null && !among.has(id))) continue;
+          if (!add(k)) return { ...tooMany, distinct: counts.size };
+        }
+      }
+    }
+    for (const doc of c.docs.values()) {
+      if (among !== null && !among.has(doc.id)) continue;
+      for (const k of fieldKeys(doc, spec)) if (!add(k)) return { ...tooMany, distinct: counts.size };
+    }
+    const top = [...counts]
+      .sort((a, b) => b[1].n - a[1].n || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .slice(0, limit);
+    // Index replié : la valeur telle qu'écrite dans un document du groupe
+    const shown = new Map<string, Scalar>();
+    if (folded) {
+      const parts = parsePath(path);
+      const docs = await this.getMany(collection, top.map(([, g]) => g.id));
+      top.forEach(([e], i) => {
+        const doc = docs[i];
+        const v = doc ? valuesAt(doc, parts).find((x) => encodeValue(foldScalar(x, spec.fold)) === e) : undefined;
+        if (v !== undefined) shown.set(e, v);
+      });
+    }
+    const groups = top.map(([e, g]) => ({ value: shown.has(e) ? shown.get(e)! : decodeValue(e), count: g.n }));
+    return { groups, distinct: counts.size, total, tooMany: false, folded };
   }
 
   /**
