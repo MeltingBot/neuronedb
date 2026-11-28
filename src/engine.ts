@@ -1219,13 +1219,15 @@ export class Engine {
       }
       const full = [...byLevel.entries()].filter(([, list]) => list.length >= fanout).sort((a, b) => a[0] - b[0])[0];
       if (full === undefined) break;
-      await this.mergeMembers(name, c, full[1]);
+      // Points de pause comme compact() : l'écriture qui a vidé le delta est validée et publiée, les
+      // lectures servies la voient (décision 23)
+      await this.mergeMembers(name, c, full[1], undefined, this.pausePoint);
     }
     // Place des suppressions : les segments surtout masqués sont réécrits sans leurs lignes mortes,
     // avec les segments de masques seuls (sans document), dont les masques visent surtout ceux-là.
     const doomed = c.segments.filter((seg) => this.reclaimable(c, seg));
     if (doomed.length === 0) return;
-    await this.mergeMembers(name, c, [...doomed, ...c.segments.filter((seg) => seg.meta.docs === 0 && !doomed.includes(seg))]);
+    await this.mergeMembers(name, c, [...doomed, ...c.segments.filter((seg) => seg.meta.docs === 0 && !doomed.includes(seg))], undefined, this.pausePoint);
   }
 
   /**

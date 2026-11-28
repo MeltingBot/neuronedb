@@ -65,6 +65,26 @@ describe('points de pause', () => {
     db.close();
   });
 
+  it('lectures pendant la compaction par niveaux qu’une écriture déclenche ; elles voient cette écriture', async () => {
+    const db = await Engine.open(new MemoryDir(), { key: new Uint8Array(32).fill(5), deltaMaxRows: 2000, maxSegments: 4 });
+    await db.ensureCollection('c');
+    await db.ensureIndex('c', 'k');
+    const seen: { k3: number; last: string | null }[] = [];
+    db.setPause(async () => {
+      const q = await db.query('c', { path: 'k', op: 'eq', value: 3 }, { limit: 100_000 });
+      const last = await db.get('c', 'd007999');
+      seen.push({ k3: q.ids.length, last: last?.id ?? null });
+    });
+    // Quatre lots de 2 000 : quatre vidages, le quatrième fusionne les quatre segments de niveau 0
+    for (let s = 0; s < 8000; s += 2000) await db.putMany('c', Array.from({ length: 2000 }, (_, k) => doc(s + k)));
+    expect(db.stats().collections.c!.segments).toBe(1);
+    expect(seen.length).toBeGreaterThan(0);
+    // L'écriture qui déclenche la fusion est validée avant elle : les lectures servies la voient
+    const k3 = (await db.query('c', { path: 'k', op: 'eq', value: 3 }, { limit: 100_000 })).ids.length;
+    expect(seen.every((x) => x.k3 === k3 && x.last === 'd007999')).toBe(true);
+    db.close();
+  });
+
   it('une lecture qui en chevauche une autre est refusée par le cache', async () => {
     const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 100 });
     await db.ensureCollection('c');
