@@ -1156,6 +1156,46 @@ export class Segment {
     checkTimes(t, starts);
     return { starts, nbr, t };
   }
+
+  /**
+   * Entrées du CSR du nœud `u` à la date `t` : leur position et leur voisin, sans copier sa plage. Une
+   * dichotomie sur les horodatages (la plage est triée par date, quelques blocs lus), puis les entrées
+   * de cette date lues par paquets. Sert à retrouver l'entrée origine d'une arête vue depuis son autre
+   * extrémité (edgesBetween, nœud très connecté).
+   */
+  async entriesAtTime(u: number, t: number): Promise<{ pos: number[]; nbr: number[] }> {
+    let lo = this.offsets[u]!;
+    const end = this.offsets[u + 1]!;
+    let hi = end;
+    const one = new Float64Array(1);
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      await this.cache.read([{ file: this.paged.t, from: mid * 8, to: mid * 8 + 8, out: bytesOf(one), outAt: 0 }]);
+      checkTimes(one);
+      if (one[0]! < t) lo = mid + 1;
+      else hi = mid;
+    }
+    const pos: number[] = [];
+    const nbr: number[] = [];
+    const STEP = 256;
+    for (let from = lo; from < end; from += STEP) {
+      const to = Math.min(end, from + STEP);
+      const ts = new Float64Array(to - from);
+      const vs = new Uint32Array(to - from);
+      await this.cache.read([
+        { file: this.paged.t, from: from * 8, to: to * 8, out: bytesOf(ts), outAt: 0 },
+        { file: this.paged.nbr, from: from * 4, to: to * 4, out: bytesOf(vs), outAt: 0 },
+      ]);
+      checkTimes(ts);
+      checkBelow(vs, this.meta.n, 'Voisin hors du dictionnaire');
+      for (let i = 0; i < ts.length; i++) {
+        if (ts[i]! !== t) return { pos, nbr };
+        pos.push(from + i);
+        nbr.push(vs[i]!);
+      }
+    }
+    return { pos, nbr };
+  }
 }
 
 /** Plages [début, fin] de valeurs triées, en fusionnant les écarts d'au plus `gap`. */
