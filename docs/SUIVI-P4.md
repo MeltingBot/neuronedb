@@ -1107,8 +1107,10 @@ NeuroneDB `bench/results/2026-11-29-*`.
   0,8 s, 14 Mio ajoutés), sans attendre une fusion de son gros segment ; y compris un dossier déjà passé au
   format 13 avant ce correctif.
 - [ ] Accueil bimodal à 5 000 éléments (environ 650 ou 1 100 ms), avant comme après la série : cause non
-  établie.
-- [ ] Le chargeur de développement des fadettes (`src/dev/massFadettes.ts`) ne déclare pas l'index de
-  date : son coût à l'import n'est pas dans le banc de masse de ZN (mesuré à part : 6,2 s pour 1 M de
-  lignes construites après coup).
+  établie ; écartés : l'état du journal avant le rechargement, l'attente par paliers de Playwright. Reste
+  à profiler le chargement de la page.
+- [x] Index de date (`timeOrder`) : déclaré à l'import, il coûtait un quart de plus à l'écriture des liens
+  et 9 Mio pour 1 M d'appels (banc de masse de ZN, dont le chargeur déclare désormais les index du vrai
+  import) ; construit au premier `inPeriod` seulement (choix de l'utilisateur ; 6,2 s pour 1 M de lignes,
+  une fois).
 - [ ] Traductions des 10 langues autres que le français non relues ; test ANB de ZN qui lit une pièce privée absente de la copie.
