@@ -1,6 +1,6 @@
 # Proposition : les arêtes d'un nœud en un appel (`entriesOf`)
 
-Note de conception. Les choix du §4 sont tranchés avec l'utilisateur (2026-11-29). Implémentée sur la branche `feat/entries-of` (commit `ed3bddc`) ; la note sera reprise en décision dans `DESIGN.md` à la fusion.
+Note de conception. Les choix du §4 sont tranchés avec l'utilisateur (2026-11-29). Implémentée (commits `ed3bddc` et `01b8779`) et reprise en décision 35 dans `DESIGN.md`.
 
 Date : 2026-11-29. Code de référence : NeuroneDB `main` au commit `b3c1356` (format 13).
 
