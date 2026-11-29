@@ -1,7 +1,7 @@
 // Client du thread principal : proxy RPC vers le Worker de la base. Rien n'est chargé à l'import ;
 // le Worker est créé à `open()` et terminé à `close()`.
 
-import type { CollectionInfo, CommitProgress, Contact, Doc, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
+import type { CollectionInfo, CommitProgress, Contact, Doc, EdgeCursor, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
 import type { Condition, Scalar } from '../indexes/fields';
 import type { QueryExpr } from '../planner/query';
 import type { IndexExpr, IntervalExpr } from '../indexes/specs';
@@ -624,6 +624,20 @@ export class NeuroneDB {
    */
   edgesAmong(collection: string, ids: string[], opts: { window?: TimeWindow } = {}): Promise<string[]> {
     return this.call({ op: 'edgesAmong', collection, ids, window: opts.window });
+  }
+
+  /**
+   * Arêtes entre deux nœuds, dans les deux sens, par date puis id (sans date après), page par page :
+   * `limit` au plus (1 000 par défaut), après le curseur `after` ; `next` pour la page suivante, null
+   * après la dernière. Aucune arête n'est sautée, quel que soit leur nombre à une même date.
+   */
+  edgesBetween(
+    collection: string,
+    a: string,
+    b: string,
+    opts: { window?: TimeWindow; limit?: number; after?: EdgeCursor } = {},
+  ): Promise<{ edges: { id: string; at: number | null }[]; next: EdgeCursor | null }> {
+    return this.call({ op: 'edgesBetween', collection, a, b, window: opts.window, limit: opts.limit, after: opts.after });
   }
 
   /**

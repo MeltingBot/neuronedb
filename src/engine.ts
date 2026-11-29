@@ -63,6 +63,11 @@ export interface EdgeInput extends Doc {
 
 /** Fenêtre de temps inclusive, en millisecondes. */
 export type TimeWindow = readonly [number, number];
+/** Où s'arrête une page d'arêtes rangées par date puis id (`at` null : sans date). */
+export interface EdgeCursor {
+  at: number | null;
+  id: string;
+}
 
 export interface EngineOptions {
   /** Clé brute de 32 octets ; absente : base en clair. */
@@ -3092,6 +3097,127 @@ export class Engine {
   }
 
   /**
+   * Arêtes entre deux nœuds, dans les deux sens (les boucles de `a` si `a` = `b`), par date puis id, les
+   * arêtes sans date (`at: null`) après les datées et hors de toute fenêtre finie : une page de `limit`
+   * arêtes au plus (1 000 par défaut, 100 000 au plus), après le curseur `after` (exclu), et le curseur
+   * de la page suivante (`next`, null après la dernière). Le curseur tient aux écritures : une arête
+   * écrite entre deux pages paraît à sa place si elle vient après lui. Exact (segments, versions
+   * masquées écartées, delta). Coût : les plages des deux nœuds dans le CSR, puis les ids des seules
+   * arêtes de la page (et de celles de la date de coupure) : une lecture de `docPos` (4 octets par
+   * document) de chaque segment où l'une d'elles est, arrêtée dès qu'elles sont toutes trouvées ;
+   * aucun document relu.
+   */
+  async edgesBetween(
+    collection: string,
+    a: string,
+    b: string,
+    opts: { window?: TimeWindow; limit?: number; after?: EdgeCursor } = {},
+  ): Promise<{ edges: { id: string; at: number | null }[]; next: EdgeCursor | null }> {
+    const c = this.edgeCollection(collection);
+    if (typeof a !== 'string' || typeof b !== 'string') throw new NeuroneDBError('INVALID', 'edgesBetween : deux ids de nœuds attendus');
+    const limit = Engine.limitOf(opts.limit, 1000, 100_000, 'edgesBetween');
+    const w = opts.window ?? ALL_TIME;
+    checkWindow(w);
+    const after = opts.after;
+    if (after !== undefined && (after === null || typeof after !== 'object' || typeof after.id !== 'string' || !(after.at === null || Number.isFinite(after.at)))) {
+      throw new NeuroneDBError('INVALID', 'edgesBetween : after attendu { at: nombre ou null, id }');
+    }
+    const afterAt = after === undefined ? -Infinity : (after.at ?? UNDATED);
+    const lo = Math.max(w[0], afterAt);
+    const past = (t: number, id: string) => after === undefined || t > afterAt || (t === afterAt && id > after.id);
+    // Candidats : une entrée partante du CSR (segment, position ; ses arêtes une fois lues) ou une arête
+    // du delta (son id)
+    type Cand = { t: number; seg: number; k: number; ids: string[] | null };
+    const cands: Cand[] = [];
+    const segs = c.segments;
+    for (let s = 0; s < segs.length; s++) {
+      const seg = segs[s]!;
+      if (seg.meta.edges === 0) continue;
+      const [ua, ub] = await seg.lookup(a === b ? [a] : [a, b]);
+      const va = ua!;
+      const vb = a === b ? va : ub!;
+      if (va < 0 || vb < 0) continue;
+      const nodes = a === b ? [va] : [va, vb];
+      const r = await seg.ranges(nodes);
+      const bits = await seg.outEntries();
+      nodes.forEach((u, i) => {
+        const other = u === va ? vb : va;
+        const first = seg.offsets[u]!;
+        for (let x = r.starts[i]!; x < r.starts[i + 1]!; x++) {
+          const t = r.t[x]!;
+          if (r.nbr[x] !== other || t < lo || t > w[1]) continue;
+          const k = first + (x - r.starts[i]!);
+          if ((bits[k >>> 3]! & (1 << (k & 7))) !== 0) cands.push({ t, seg: s, k, ids: null });
+        }
+      });
+      r.nbr.fill(0);
+      r.t.fill(0);
+    }
+    const fromDelta = new Set<string>();
+    for (const u of a === b ? [a] : [a, b]) {
+      const m = c.adj.get(u);
+      if (m === undefined) continue;
+      const other = u === a ? b : a;
+      for (const [id, e] of m) if (e.out && e.v === other && e.at >= lo && e.at <= w[1] && !fromDelta.has(id)) {
+        fromDelta.add(id);
+        cands.push({ t: e.at, seg: -1, k: -1, ids: [id] });
+      }
+    }
+    cands.sort((x, y) => x.t - y.t);
+    // Les ids des candidats, par dates croissantes, jusqu'à en avoir limit + 1 après le curseur : ceux de
+    // la date du curseur se départagent par id, ceux de la date de coupure aussi (tous lus)
+    const kept: { id: string; t: number }[] = [];
+    let resolved = 0;
+    let want = limit + 1 + cands.filter((x) => x.t === afterAt).length;
+    while (resolved < cands.length) {
+      let end = Math.min(cands.length, resolved + want);
+      while (end < cands.length && cands[end]!.t === cands[end - 1]!.t) end++;
+      await this.edgeIdsOf(c, cands.slice(resolved, end));
+      for (let i = resolved; i < end; i++) {
+        const x = cands[i]!;
+        for (const id of x.ids ?? []) if (past(x.t, id)) kept.push({ id, t: x.t });
+      }
+      resolved = end;
+      // Toute une date lue : la page est sûre dès qu'elle a limit + 1 arêtes après le curseur
+      if (kept.length > limit) break;
+      want = Math.max(want, limit + 1 - kept.length) * 2;
+    }
+    kept.sort((x, y) => x.t - y.t || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+    const page = kept.slice(0, limit);
+    const at = (t: number) => (t === UNDATED ? null : t);
+    const last = page[page.length - 1];
+    return {
+      edges: page.map((x) => ({ id: x.id, at: at(x.t) })),
+      next: kept.length > limit && last !== undefined ? { at: at(last.t), id: last.id } : null,
+    };
+  }
+
+  /**
+   * Arêtes des candidats d'edgesBetween pris dans les segments, par la position de leur entrée origine
+   * (plusieurs pour une entrée partagée : rowsOfEntries) ; une version masquée, ou réécrite dans le
+   * delta, est écartée.
+   */
+  private async edgeIdsOf(c: Collection, cands: { seg: number; k: number; ids: string[] | null }[]): Promise<void> {
+    const bySeg = new Map<number, Map<number, { ids: string[] | null }>>();
+    for (const x of cands) {
+      if (x.seg < 0) continue;
+      x.ids = [];
+      let m = bySeg.get(x.seg);
+      if (m === undefined) bySeg.set(x.seg, (m = new Map()));
+      m.set(x.k, x);
+    }
+    for (const [s, wanted] of bySeg) {
+      const seg = c.segments[s]!;
+      const { rows, entries } = await seg.rowsOfEntries(new Set(wanted.keys()));
+      const masks = c.masks.get(seg.meta.id);
+      const ids = await seg.idsAtPositions(rows);
+      ids.forEach((id, i) => {
+        if ((masks === undefined || !masks.has(id)) && !c.docs.has(id)) wanted.get(entries[i]!)!.ids!.push(id);
+      });
+    }
+  }
+
+  /**
    * Ids des arêtes dont les deux extrémités sont parmi ces nœuds (une boucle sur l'un d'eux comprise),
    * dans la fenêtre, triés : le sous-graphe induit par un ensemble de nœuds. Exact (segments, versions
    * masquées écartées, delta). Coût : les arêtes des nœuds, lues dans le CSR, puis une lecture des
@@ -3127,13 +3253,8 @@ export class Engine {
       r.nbr.fill(0);
       r.t.fill(0);
       if (positions.size === 0) continue;
-      // Les arêtes de ces entrées, par la position de leur entrée origine
-      const rows: number[] = [];
-      const STEP = 1 << 18;
-      for (let from = 0; from < seg.meta.docs && rows.length < positions.size; from += STEP) {
-        const pos = await seg.docPosAt(from, Math.min(seg.meta.docs, from + STEP));
-        for (let j = 0; j < pos.length; j++) if (positions.has(pos[j]!)) rows.push(from + j);
-      }
+      // Les arêtes de ces entrées, par la position de leur entrée origine (toutes celles d'une entrée partagée)
+      const { rows } = await seg.rowsOfEntries(positions);
       const masks = c.masks.get(seg.meta.id);
       for (const id of await seg.idsAtPositions(rows)) if (masks === undefined || !masks.has(id)) out.add(id);
     }
