@@ -57,6 +57,14 @@ export const MIGRATIONS: readonly Migration[] = [
     describe: 'vecteurs gardés par leur seule colonne : numéro de format seul',
     run: async (body) => body,
   },
+  {
+    // Index inverse des arêtes (`origins`, décision 34) : un moteur du format 12 ne le connaît pas, et
+    // une fusion qu'il ferait l'oublierait. Rien à réécrire : les segments du format 12 sont relus par
+    // docPos, et reçoivent l'index à leur prochaine fusion.
+    from: 12,
+    describe: 'index inverse des arêtes : numéro de format seul',
+    run: async (body) => body,
+  },
 ];
 
 /** Étapes de `found` à `current`, ou null s'il en manque une. */

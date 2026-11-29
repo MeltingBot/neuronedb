@@ -5,7 +5,7 @@ décrit que l'API publique (`src/index.ts`) et les règles d'usage ; le pourquoi
 [DESIGN.md](DESIGN.md), les limites assumées dans son §10. L'adaptateur côté ZN vit dans ZN : on ne
 l'écrit pas ici, et NeuroneDB n'importe jamais rien de ZN.
 
-État au 2026-11-18 : format 12 (§10), version 0.0.0 du paquet.
+État au 2026-11-29 : format 13 (§10), version 0.0.0 du paquet.
 
 ## 1. Rôle
 
@@ -288,9 +288,9 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
 - `NeuroneDB.copy(nom, copie)` : copie brute d'une base **fermée**, quel que soit son format ; la copie
   s'ouvre avec la même clé. Elle prend autant de place que la base (espace vérifié avant, sinon
   `QUOTA`) ; une copie qui échoue ne laisse rien.
-- Format courant : **12** (vecteurs gardés par leur seule colonne, DESIGN décision 29). Le format **9**
-  (blocs compressés avant d'être scellés, décision 18) est le premier gardé : une base des formats 9 à 11
-  se migre par le mécanisme ci-dessus (étapes 9 → 10 → 11 → 12, sans rien réécrire). Une base d'un
+- Format courant : **13** (index inverse des arêtes, DESIGN décision 34). Le format **9**
+  (blocs compressés avant d'être scellés, décision 18) est le premier gardé : une base des formats 9 à 12
+  se migre par le mécanisme ci-dessus (étapes 9 → 10 → 11 → 12 → 13, sans rien réécrire). Une base d'un
   format antérieur à 9 (jamais diffusé) est refusée par `FORMAT` avec `upgradable: false` ; l'hôte la
   supprime (`NeuroneDB.delete`) et réimporte.
 - **Compression** : chaque bloc de 64 Kio est compressé (deflate, `CompressionStream`) puis chiffré ;

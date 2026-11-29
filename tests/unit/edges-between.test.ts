@@ -65,13 +65,39 @@ describe('edgesBetween', () => {
     const dir = new MemoryDir();
     const from = join(import.meta.dirname, '../fixtures/shared-entries/clair');
     for (const name of await readdir(from)) dir.store(name, new Uint8Array(await readFile(join(from, name))));
-    const db = await Engine.open(dir, { key: null });
+    const db = await Engine.open(dir, { key: null, upgrade: true }); // format 12 : migrée (numéro seul)
     expect(await db.edgesAmong('e', ['n1', 'n2'])).toEqual(['a', 'c', 'd', 'f']);
     const all = await db.edgesBetween('e', 'n1', 'n2');
     expect(all).toEqual({ edges: [{ id: 'd', at: 4000 }, { id: 'a', at: 5000 }, { id: 'c', at: 5000 }, { id: 'f', at: 6000 }], next: null });
     const first = await db.edgesBetween('e', 'n2', 'n1', { limit: 2 });
     expect(first.edges.map((e) => e.id)).toEqual(['d', 'a']);
     expect((await db.edgesBetween('e', 'n2', 'n1', { limit: 2, after: first.next! })).edges.map((e) => e.id)).toEqual(['c', 'f']);
+    db.close();
+  });
+
+  it('format 13 : une base d’avant migrée, fusionnée ensuite (entrées partagées : sans index inverse), rend toujours toutes les arêtes', async () => {
+    const dir = new MemoryDir();
+    const from = join(import.meta.dirname, '../fixtures/shared-entries/clair');
+    for (const name of await readdir(from)) dir.store(name, new Uint8Array(await readFile(join(from, name))));
+    const db = await Engine.open(dir, { key: null, upgrade: true });
+    await db.putMany('e', [{ id: 'g', from: 'n1', to: 'n2', at: 7000 }]);
+    await db.flush();
+    await db.compact('e');
+    expect(await db.edgesAmong('e', ['n1', 'n2'])).toEqual(['a', 'c', 'd', 'f', 'g']);
+    expect((await db.edgesBetween('e', 'n2', 'n1')).edges.map((e) => e.id)).toEqual(['d', 'a', 'c', 'f', 'g']);
+    db.close();
+  });
+
+  it('format 13 : un segment neuf porte l’index inverse, et le garde à la fusion', async () => {
+    const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 10 });
+    await db.ensureCollection('e', { edges: DEFAULT_EDGE_FIELDS });
+    for (let r = 0; r < 3; r++) await db.putMany('e', Array.from({ length: 10 }, (_, i) => ({ id: `e${r}-${i}`, from: i % 2 ? 'a' : 'b', to: i % 2 ? 'b' : 'a', at: i })));
+    const metas = () => (db as unknown as { body: { collections: Record<string, { segments: { origins?: unknown }[] }> } }).body.collections.e!.segments;
+    expect(metas().length).toBeGreaterThan(0);
+    expect(metas().every((m) => m.origins !== undefined)).toBe(true);
+    await db.compact('e');
+    expect(metas().every((m) => m.origins !== undefined)).toBe(true);
+    expect((await db.edgesBetween('e', 'a', 'b')).edges).toHaveLength(30);
     db.close();
   });
 

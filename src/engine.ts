@@ -17,7 +17,7 @@ import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { setBlockCompression } from './storage/writer';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
-import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
+import { NAME_CACHE_ENTRIES, segmentFileNames, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { decodeValue, encodedOfKey, encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, valueAt, type Condition, type Scalar } from './indexes/fields';
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr, type PointWhere } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
@@ -806,17 +806,14 @@ export class Engine {
 
   /** Fichiers d'un segment et de ses index annexes. */
   private static segmentFiles(m: SegmentMeta): string[] {
-    return [...FILE_ROLES.map((r) => m.files[r]), ...Object.values(m.indexes ?? {}).flatMap(indexFileNames)];
+    return segmentFileNames(m);
   }
 
   private async removeOrphans(): Promise<void> {
     const live = new Set<string>(['manifest-0', 'manifest-1', ...this.unpublished]);
     if (this.body.journal !== null) live.add(this.body.journal);
     for (const { segments } of Object.values(this.body.collections)) {
-      for (const meta of segments) {
-        for (const role of FILE_ROLES) live.add(meta.files[role]);
-        for (const f of Object.values(meta.indexes ?? {})) for (const name of indexFileNames(f)) live.add(name);
-      }
+      for (const meta of segments) for (const name of segmentFileNames(meta)) live.add(name);
     }
     for (const seg of this.retained.keys()) for (const f of Engine.segmentFiles(seg.meta)) live.add(f); // images figées
     for (const name of await this.dir.list()) if (!live.has(name)) await this.dir.remove(name);
@@ -3158,9 +3155,11 @@ export class Engine {
     const afterAt = after === undefined ? -Infinity : (after.at ?? UNDATED);
     const lo = Math.max(w[0], afterAt);
     const past = (t: number, id: string) => after === undefined || t > afterAt || (t === afterAt && id > after.id);
-    // Candidats : une entrée partante du CSR (segment, position ; ses arêtes une fois lues) ou une arête
-    // du delta (son id)
-    type Cand = { t: number; seg: number; k: number; ids: string[] | null };
+    // Candidats : une entrée du CSR (segment, position de l'entrée origine ; ses arêtes une fois lues) ou
+    // une arête du delta (son id). Seule la plage du plus petit des deux nœuds est lue : chaque arête
+    // entre eux y est une fois, avec sa date ; celle qui part du grand nœud y arrive, et son entrée
+    // origine (`k`, dans la plage du grand) n'est cherchée que pour les candidats lus (edgeOriginsOf).
+    type Cand = { t: number; seg: number; k: number; ids: string[] | null; from?: { large: number; small: number } };
     const cands: Cand[] = [];
     const segs = c.segments;
     for (let s = 0; s < segs.length; s++) {
@@ -3170,19 +3169,20 @@ export class Engine {
       const va = ua!;
       const vb = a === b ? va : ub!;
       if (va < 0 || vb < 0) continue;
-      const nodes = a === b ? [va] : [va, vb];
-      const r = await seg.ranges(nodes);
+      const degree = (u: number) => seg.offsets[u + 1]! - seg.offsets[u]!;
+      const small = degree(va) <= degree(vb) ? va : vb;
+      const large = small === va ? vb : va;
+      const r = await seg.ranges([small]);
       const bits = await seg.outEntries();
-      nodes.forEach((u, i) => {
-        const other = u === va ? vb : va;
-        const first = seg.offsets[u]!;
-        for (let x = r.starts[i]!; x < r.starts[i + 1]!; x++) {
-          const t = r.t[x]!;
-          if (r.nbr[x] !== other || t < lo || t > w[1]) continue;
-          const k = first + (x - r.starts[i]!);
-          if ((bits[k >>> 3]! & (1 << (k & 7))) !== 0) cands.push({ t, seg: s, k, ids: null });
-        }
-      });
+      const first = seg.offsets[small]!;
+      for (let x = 0; x < r.starts[1]!; x++) {
+        const t = r.t[x]!;
+        if (r.nbr[x] !== large || t < lo || t > w[1]) continue;
+        const k = first + x;
+        if ((bits[k >>> 3]! & (1 << (k & 7))) !== 0) cands.push({ t, seg: s, k, ids: null });
+        // Une boucle (a = b) : sa première entrée part (gardée ci-dessus), la seconde arrive
+        else if (small !== large) cands.push({ t, seg: s, k: -1, ids: null, from: { large, small } });
+      }
       r.nbr.fill(0);
       r.t.fill(0);
     }
@@ -3205,7 +3205,9 @@ export class Engine {
     while (resolved < cands.length) {
       let end = Math.min(cands.length, resolved + want);
       while (end < cands.length && cands[end]!.t === cands[end - 1]!.t) end++;
-      await this.edgeIdsOf(c, cands.slice(resolved, end));
+      const slice = cands.slice(resolved, end);
+      await this.edgeOriginsOf(c, slice);
+      await this.edgeIdsOf(c, slice);
       for (let i = resolved; i < end; i++) {
         const x = cands[i]!;
         for (const id of x.ids ?? []) if (past(x.t, id)) kept.push({ id, t: x.t });
@@ -3226,6 +3228,32 @@ export class Engine {
   }
 
   /**
+   * Entrées origines des candidats d'edgesBetween vus depuis le petit nœud, l'arête partant du grand :
+   * par date, les entrées du grand nœud à cette date (dichotomie, entriesAtTime) vers le petit qui
+   * partent ; autant que de candidats à cette date. Une entrée partagée par un segment fusionné avant
+   * le correctif (une origine pour deux arêtes) en laisse un sans entrée : rowsOfEntries rend ses deux
+   * arêtes par l'autre.
+   */
+  private async edgeOriginsOf(c: Collection, cands: { t: number; seg: number; k: number; from?: { large: number; small: number } }[]): Promise<void> {
+    const groups = new Map<string, typeof cands>();
+    for (const x of cands) {
+      if (x.k >= 0 || x.from === undefined) continue;
+      const key = `${x.seg}:${x.from.large}:${x.from.small}:${x.t}`;
+      let g = groups.get(key);
+      if (g === undefined) groups.set(key, (g = []));
+      g.push(x);
+    }
+    for (const g of groups.values()) {
+      const { seg: s, from, t } = g[0]!;
+      const seg = c.segments[s]!;
+      const bits = await seg.outEntries();
+      const at = await seg.entriesAtTime(from!.large, t);
+      const origins = at.pos.filter((p, i) => at.nbr[i] === from!.small && (bits[p >>> 3]! & (1 << (p & 7))) !== 0);
+      g.forEach((x, i) => (x.k = origins[i] ?? -1));
+    }
+  }
+
+  /**
    * Arêtes des candidats d'edgesBetween pris dans les segments, par la position de leur entrée origine
    * (plusieurs pour une entrée partagée : rowsOfEntries) ; une version masquée, ou réécrite dans le
    * delta, est écartée.
@@ -3235,6 +3263,7 @@ export class Engine {
     for (const x of cands) {
       if (x.seg < 0) continue;
       x.ids = [];
+      if (x.k < 0) continue; // sans entrée origine trouvée : son arête vient avec une entrée partagée (rowsOfEntries)
       let m = bySeg.get(x.seg);
       if (m === undefined) bySeg.set(x.seg, (m = new Map()));
       m.set(x.k, x);

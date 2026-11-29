@@ -103,7 +103,7 @@ describe('Compaction', () => {
       await db.compact('c');
       await expectModel(db, model, nodes);
       // Les fichiers des anciens segments sont supprimés : il ne reste que le segment, son index et les manifestes.
-      expect((await dir.list()).length).toBe(2 + 1 + FILE_ROLES.length + 3); // manifestes, journal, segment, index
+      expect((await dir.list()).length).toBe(2 + 1 + FILE_ROLES.length + 2 + 3); // manifestes, journal, segment, son index inverse (format 13), index
       db.close();
     });
   }

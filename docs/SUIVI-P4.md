@@ -13,7 +13,7 @@ Décisions prises :
   ZN aurait été bloqué quel que soit le dossier ouvert). Les données communes à tous les dossiers restent
   dans une petite base IndexedDB, qui accepte plusieurs onglets ;
 - Y.js reste la référence des données éditées et de la collaboration ;
-- le format est versionné et migrable (DESIGN, décision 14) ; format courant : 12 (INTEGRATION §10) ;
+- le format est versionné et migrable (DESIGN, décision 14) ; format courant : 13 (INTEGRATION §10) ;
 - ordre de travail : palier 1, puis palier 2 (gros volumes), puis le moteur de requêtes, puis les analyses
   de graphe, puis le classement de la recherche ;
 - **NeuroneDB par défaut, sans retour vers Dexie** (2026-11-08) : plus de réglage ; Dexie ne garde que
