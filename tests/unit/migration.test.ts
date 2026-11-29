@@ -147,7 +147,12 @@ describe('Format et migrations', () => {
           expect(canonVecs(got)).toEqual(canonVecs(want));
         } else expect(got).toEqual(want);
         db.close();
-        expect((await Manifest.open<Body>(dir, key, FORMAT_VERSION))!.formatVersion).toBe(FORMAT_VERSION);
+        const migrated = (await Manifest.open<Body>(dir, key, FORMAT_VERSION))!;
+        expect(migrated.formatVersion).toBe(FORMAT_VERSION);
+        // Étape 12 → 13 : chaque segment d'arêtes a reçu son index inverse, sans être réécrit
+        const edgeSegs = Object.values(migrated.body.collections).flatMap((c) => c.segments).filter((m) => m.edges > 0);
+        expect(edgeSegs.length).toBeGreaterThan(0);
+        expect(edgeSegs.every((m) => m.origins !== undefined)).toBe(true);
       });
     }
   }

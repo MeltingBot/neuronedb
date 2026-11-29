@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { Engine, type Doc as EngineDoc } from '../../src/engine';
 import { MemoryDir } from '../../src/storage/fs';
 import { DEFAULT_EDGE_FIELDS } from '../../src/shared';
+import { Manifest } from '../../src/storage/manifest';
 import { createRng, randInt } from '../../generator/rng';
 
 type Doc = EngineDoc;
@@ -99,6 +100,34 @@ describe('edgesBetween', () => {
     expect(metas().every((m) => m.origins !== undefined)).toBe(true);
     expect((await db.edgesBetween('e', 'a', 'b')).edges).toHaveLength(30);
     db.close();
+  });
+
+  it('format 13 : une base déjà au format 13 sans index (migrée avant qu’il soit écrit) le reçoit à l’ouverture, une fois', async () => {
+    const dir = new MemoryDir();
+    let db = await Engine.open(dir);
+    await db.ensureCollection('e', { edges: DEFAULT_EDGE_FIELDS });
+    await db.putMany('e', Array.from({ length: 40 }, (_, i) => ({ id: `e${i}`, from: i % 2 ? 'a' : 'b', to: i % 2 ? 'b' : 'a', at: i })));
+    await db.flush();
+    db.close();
+    type B = { collections: Record<string, { segments: { origins?: unknown; edges: number }[] }> };
+    const opened = (await Manifest.open<B>(dir, null))!;
+    for (const c of Object.values(opened.body.collections)) for (const m of c.segments) delete m.origins;
+    await opened.manifest.publish(opened.body);
+    db = await Engine.open(dir);
+    db.close();
+    const segs = (await Manifest.open<B>(dir, null))!.body.collections.e!.segments.filter((m) => m.edges > 0);
+    expect(segs.length).toBeGreaterThan(0);
+    expect(segs.every((m) => m.origins && typeof m.origins === 'object')).toBe(true);
+    db = await Engine.open(dir);
+    expect((await db.edgesBetween('e', 'a', 'b')).edges).toHaveLength(40);
+    db.close();
+    // Un segment aux entrées partagées : marqué sans index, plus cherché
+    const shared = new MemoryDir();
+    const from = join(import.meta.dirname, '../fixtures/shared-entries/clair');
+    for (const name of await readdir(from)) shared.store(name, new Uint8Array(await readFile(join(from, name))));
+    (await Engine.open(shared, { key: null, upgrade: true })).close();
+    const marked = (await Manifest.open<B>(shared, null))!.body.collections.e!.segments.filter((m) => m.edges > 0);
+    expect(marked.map((m) => m.origins)).toEqual([null]);
   });
 
   it('refuse des arguments invalides et une collection sans arêtes', async () => {

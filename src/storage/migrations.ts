@@ -59,10 +59,11 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     // Index inverse des arêtes (`origins`, décision 34) : un moteur du format 12 ne le connaît pas, et
-    // une fusion qu'il ferait l'oublierait. Rien à réécrire : les segments du format 12 sont relus par
-    // docPos, et reçoivent l'index à leur prochaine fusion.
+    // une fusion qu'il ferait l'oublierait. Rien à réécrire ici : le moteur écrit l'index de chaque segment
+    // d'arêtes qui ne l'a pas à l'ouverture (Engine.backfillOrigins), donc aussi pour une base passée au
+    // format 13 avant qu'il le fasse.
     from: 12,
-    describe: 'index inverse des arêtes : numéro de format seul',
+    describe: 'index inverse des arêtes : numéro de format seul (index écrit à l’ouverture)',
     run: async (body) => body,
   },
 ];

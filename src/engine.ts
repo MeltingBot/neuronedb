@@ -17,7 +17,7 @@ import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { setBlockCompression } from './storage/writer';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
-import { NAME_CACHE_ENTRIES, segmentFileNames, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
+import { NAME_CACHE_ENTRIES, segmentFileNames, withOrigins, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { decodeValue, encodedOfKey, encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, valueAt, type Condition, type Scalar } from './indexes/fields';
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr, type PointWhere } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
@@ -668,6 +668,34 @@ export class Engine {
     private journal: Journal | null = null,
   ) {}
 
+  /**
+   * Index inverse des arêtes (format 13, décision 34) écrit à l'ouverture pour chaque segment d'arêtes qui
+   * ne l'a pas : celui d'une base migrée du format 12 (l'étape ne change que le numéro), ou migrée avant que
+   * l'index soit écrit ici. Calculé de son docPos, en deux fichiers neufs, le segment n'étant pas réécrit ;
+   * une fois par segment (`origins: null` quand ses entrées sont partagées, décision 32 : plus cherché).
+   * Stockage plein : la base s'ouvre sans, l'index s'écrira à une ouverture suivante.
+   */
+  private static async backfillOrigins(dir: Dir, manifest: Manifest<Body>, body: Body): Promise<Body> {
+    const missing = Object.values(body.collections).some((c) => c.segments.some((m) => m.edges > 0 && m.origins === undefined));
+    if (!missing) return body;
+    const next = structuredClone(body);
+    try {
+      for (const c of Object.values(next.collections)) {
+        for (let i = 0; i < c.segments.length; i++) {
+          const m = c.segments[i]!;
+          if (m.edges === 0 || m.origins !== undefined) continue;
+          const w = await withOrigins(dir, manifest.ring, next.blockBytes, m);
+          c.segments[i] = w.origins ? w : { ...m, origins: null };
+        }
+      }
+      await manifest.publish(next);
+      return next;
+    } catch (err) {
+      if (isQuota(err)) return body; // fichiers écrits sans publication : orphelins supprimés à l'ouverture
+      throw err;
+    }
+  }
+
   /** Migre le corps du manifeste jusqu'à `current`, étape par étape, chacune publiée aussitôt. */
   private static async migrate(dir: Dir, manifest: Manifest<Body>, body: unknown, found: number, current: number, opts: EngineOptions): Promise<Body> {
     const path = migrationPath(found, current, opts.formats?.migrations ?? MIGRATIONS, opts.formats?.oldest);
@@ -717,6 +745,7 @@ export class Engine {
       if (found.formatVersion < current) body = await Engine.migrate(dir, manifest, body, found.formatVersion, current, opts);
       const ok = Number.isInteger(body.flushedSeq) && 'journal' in body && typeof body.collections === 'object' && Object.values(body.collections).every((c) => c !== null && 'edges' in c && Array.isArray(c.segments) && Array.isArray(c.indexes) && c.indexes.every((x) => typeof x === 'object' && x !== null && 'kind' in x));
       if (!ok) throw new NeuroneDBError('FORMAT', "Manifeste d'une version antérieure du format, sans migration : base à recréer");
+      body = await Engine.backfillOrigins(dir, manifest, body);
     }
     const cache = new BlockCache(cacheBytes, body.blockBytes);
     const chunk = opts.bulkChunkDocs ?? DEFAULT_BULK_CHUNK_DOCS;
