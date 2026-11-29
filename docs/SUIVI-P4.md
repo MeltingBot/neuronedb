@@ -1110,4 +1110,4 @@ NeuroneDB `bench/results/2026-11-29-*`.
 - [ ] Le chargeur de développement des fadettes (`src/dev/massFadettes.ts`) ne déclare pas l'index de
   date : son coût à l'import n'est pas dans le banc de masse de ZN (mesuré à part : 6,2 s pour 1 M de
   lignes construites après coup).
-- [ ] Traductions des 10 langues autres que le français non relues ; ESLint et pièce ANB privée de ZN.
+- [ ] Traductions des 10 langues autres que le français non relues ; test ANB de ZN qui lit une pièce privée absente de la copie.
