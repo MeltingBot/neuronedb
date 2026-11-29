@@ -69,6 +69,7 @@ export type Request =
   | { op: 'path'; collection: string; a: string; b: string; maxDepth?: number; window?: TimeWindow }
   | { op: 'neighbors'; collection: string; id: string; depth?: number; window?: TimeWindow; limit?: number }
   | { op: 'contacts'; collection: string; id: string; window?: TimeWindow; limit?: number }
+  | { op: 'entriesOf'; collection: string; requests: { id: string; window?: TimeWindow }[]; direction?: 'out' | 'in' | 'both'; limit?: number }
   | { op: 'query'; collection: string; expr: QueryExpr; limit?: number; after?: string | null; indexOnly?: boolean }
   | { op: 'reach'; collection: string; ids: string[]; depth?: number; window?: TimeWindow }
   | { op: 'edgesAmong'; collection: string; ids: string[]; window?: TimeWindow }

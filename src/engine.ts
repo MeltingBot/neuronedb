@@ -31,7 +31,7 @@ import { compileValue, type ValuePick } from './planner/values';
 import { nearCover } from './indexes/spatial/geo';
 import { BloomFilter } from './storage/bloom';
 import { Dictionary } from './storage/dictionary';
-import { DEFAULT_EDGE_FIELDS, MAX_DATE, UNDATED, unpackAdjacent, type PackedAdjacent } from './shared';
+import { DEFAULT_EDGE_FIELDS, ENTRIES_LIMIT, ENTRIES_MAX, ENTRIES_REQUESTS_MAX, MAX_DATE, UNDATED, unpackAdjacent, type PackedAdjacent } from './shared';
 
 export { DEFAULT_EDGE_FIELDS, UNDATED, unpackAdjacent, type PackedAdjacent };
 
@@ -604,6 +604,28 @@ export interface ContactSide {
   count: number;
   first: number | null;
   last: number | null;
+}
+
+/** Une requête d'`entriesOf` : un nœud, et une fenêtre de temps facultative. */
+export interface EntriesRequest {
+  id: string;
+  window?: TimeWindow;
+}
+
+/**
+ * Entrées du CSR rendues par `entriesOf`, en colonnes : la requête i a les entrées `starts[i]` ..
+ * `starts[i + 1]`, par date croissante (sans date à la fin).
+ */
+export interface Entries {
+  /** Voisin de chaque entrée. */
+  nbr: string[];
+  /** Date de chaque entrée, null : sans date. */
+  at: (number | null)[];
+  /** 1 si l'arête part du nœud demandé (il en est l'origine `from`). */
+  out: Uint8Array;
+  starts: Uint32Array;
+  /** 1 si la requête i avait plus de `limit` entrées : seules ses `limit` premières par date sont rendues. */
+  truncated: Uint8Array;
 }
 
 /** Un correspondant d'un nœud (`contacts`) : les deux sens réunis, puis chacun. */
@@ -1533,16 +1555,16 @@ export class Engine {
   /**
    * Arêtes de `id` dans la fenêtre, segment par segment puis le delta, versions masquées écartées :
    * `visit(voisin, date)` une fois par arête (une boucle (id, id) une seule fois). Coût : les arêtes du
-   * nœud, lues dans le CSR sans relire les documents.
+   * nœud dans la fenêtre, lues dans le CSR (bornes par dichotomie) sans relire les documents.
    */
   private async eachEdgeOf(c: Collection, id: string, w: TimeWindow, visit: (v: string, at: number, out: boolean) => void): Promise<void> {
     for (const seg of c.segments) {
       if (seg.meta.edges === 0) continue;
       const [u] = await seg.lookup([id]);
       if (u === undefined || u < 0) continue;
-      const r = await seg.ranges([u]);
+      // Les seules entrées de la fenêtre (la plage est triée par date : bornes par dichotomie)
+      const r = await seg.rangeIn(u, w[0], w[1]);
       const bits = await seg.outEntries();
-      const first = seg.offsets[u]!;
       const masks = c.masks.get(seg.meta.id);
       // Entrées masquées de u, par sens : une version retouchée ou supprimée est sautée de son côté
       const skipBy = [masks?.bySide[0].get(u), masks?.bySide[1].get(u)];
@@ -1550,11 +1572,10 @@ export class Engine {
       const vs: number[] = [];
       const ts: number[] = [];
       const outs: boolean[] = [];
-      for (let x = r.starts[0]!; x < r.starts[1]!; x++) {
+      for (let x = 0; x < r.t.length; x++) {
         const t = r.t[x]!;
-        if (t < w[0] || t > w[1]) continue;
         const v = r.nbr[x]!;
-        const k = first + (x - r.starts[0]!);
+        const k = r.first + x;
         const out = (bits[k >>> 3]! & (1 << (k & 7))) !== 0;
         const side = out ? 0 : 1;
         const skipOf = skipBy[side];
@@ -1619,6 +1640,62 @@ export class Engine {
     const list: Contact[] = [...all].map(([v, s]) => ({ id: v, ...side(s.both), out: side(s.out), in: side(s.in) }));
     list.sort((a, b) => b.count - a.count || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return { contacts: list.slice(0, limit), total: list.length };
+  }
+
+  /**
+   * Entrées du CSR de plusieurs nœuds, chacun dans sa fenêtre : pour chaque arête, son voisin, sa date et
+   * son sens, sans son id ni son document. Les arêtes d'un numéro et leurs dates en un appel, là où
+   * `edgesBetween` coûte une recherche par correspondant pour retrouver les ids (décision 34).
+   * `direction` : 'out' les arêtes qui partent du nœud, 'in' celles qui y arrivent, 'both' (défaut)
+   * toutes. Par requête, les entrées par date croissante (sans date à la fin), puis par voisin, au plus
+   * `limit` (10 000 par défaut, 1 000 000 au plus), `truncated` si elle en avait plus. Au plus 100 000
+   * requêtes, et 1 000 000 d'entrées rendues par appel : au-delà, INVALID. Exact (segments, versions
+   * masquées écartées, delta ; une boucle (id, id) une fois, partante). Coût : par requête, les entrées
+   * de la fenêtre dans le CSR (bornes par dichotomie), sans relire les documents.
+   */
+  async entriesOf(collection: string, requests: readonly EntriesRequest[], opts: { direction?: Direction; limit?: number } = {}): Promise<Entries> {
+    const c = this.edgeCollection(collection);
+    if (!Array.isArray(requests) || requests.length > ENTRIES_REQUESTS_MAX) {
+      throw new NeuroneDBError('INVALID', `entriesOf : au plus ${ENTRIES_REQUESTS_MAX} requêtes { id, window? } attendues`);
+    }
+    for (const r of requests) {
+      if (r === null || typeof r !== 'object' || typeof r.id !== 'string') throw new NeuroneDBError('INVALID', 'entriesOf : requête { id, window? } attendue');
+      if (r.window !== undefined) checkWindow(r.window);
+    }
+    const direction = opts.direction ?? 'both';
+    if (direction !== 'out' && direction !== 'in' && direction !== 'both') throw new NeuroneDBError('INVALID', "entriesOf : direction 'out', 'in' ou 'both'");
+    const limit = Engine.limitOf(opts.limit, ENTRIES_LIMIT, ENTRIES_MAX, 'entriesOf');
+    const nbr: string[] = [];
+    const at: (number | null)[] = [];
+    const outs: number[] = [];
+    const starts = new Uint32Array(requests.length + 1);
+    const truncated = new Uint8Array(requests.length);
+    for (let i = 0; i < requests.length; i++) {
+      const r = requests[i]!;
+      const vs: string[] = [];
+      const ts: number[] = [];
+      const os: boolean[] = [];
+      await this.eachEdgeOf(c, r.id, r.window ?? ALL_TIME, (v, t, out) => {
+        if (direction !== 'both' && out !== (direction === 'out')) return;
+        vs.push(v);
+        ts.push(t);
+        os.push(out);
+      });
+      // Par date (sans date, UNDATED, à la fin), puis voisin, puis les partantes d'abord
+      const order = Array.from(vs, (_, k) => k);
+      order.sort((a, b) => ts[a]! - ts[b]! || (vs[a]! < vs[b]! ? -1 : vs[a]! > vs[b]! ? 1 : 0) || Number(os[b]!) - Number(os[a]!));
+      const n = Math.min(limit, order.length);
+      if (order.length > limit) truncated[i] = 1;
+      if (nbr.length + n > ENTRIES_MAX) throw new NeuroneDBError('INVALID', `entriesOf : plus de ${ENTRIES_MAX} entrées à rendre ; réduire les fenêtres ou limit`);
+      for (let k = 0; k < n; k++) {
+        const x = order[k]!;
+        nbr.push(vs[x]!);
+        at.push(ts[x] === UNDATED ? null : ts[x]!);
+        outs.push(os[x]! ? 1 : 0);
+      }
+      starts[i + 1] = nbr.length;
+    }
+    return { nbr, at, out: Uint8Array.from(outs), starts, truncated };
   }
 
   /**

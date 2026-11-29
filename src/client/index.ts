@@ -1,7 +1,7 @@
 // Client du thread principal : proxy RPC vers le Worker de la base. Rien n'est chargé à l'import ;
 // le Worker est créé à `open()` et terminé à `close()`.
 
-import type { CollectionInfo, CommitProgress, Contact, Doc, EdgeCursor, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
+import type { CollectionInfo, CommitProgress, Contact, Direction, Doc, EdgeCursor, Entries, EntriesRequest, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
 import type { Condition, Scalar } from '../indexes/fields';
 import type { QueryExpr } from '../planner/query';
 import type { IndexExpr, IntervalExpr } from '../indexes/specs';
@@ -590,6 +590,20 @@ export class NeuroneDB {
    */
   contacts(collection: string, id: string, opts: { window?: TimeWindow; limit?: number } = {}): Promise<{ contacts: Contact[]; total: number }> {
     return this.call({ op: 'contacts', collection, id, window: opts.window, limit: opts.limit });
+  }
+
+  /**
+   * Entrées du CSR de plusieurs nœuds (collection d'arêtes), chacun dans sa fenêtre : pour chaque arête,
+   * son voisin, sa date (null sans date) et son sens (`out` : 1 si elle part du nœud), en colonnes ;
+   * la requête i a les entrées `starts[i]` .. `starts[i + 1]`, par date croissante. Sans id d'arête :
+   * les arêtes d'un numéro et leurs dates en un appel. `direction` : 'out', 'in' ou 'both' (défaut).
+   * Au plus `limit` entrées par requête (10 000 par défaut, 1 000 000 au plus ; `truncated` au-delà),
+   * 100 000 requêtes et 1 000 000 d'entrées rendues par appel (INVALID au-delà). Exact.
+   *
+   *   const r = await db.entriesOf('appels', [{ id: '+33600000001', window: [t0, t1] }], { direction: 'out' });
+   */
+  entriesOf(collection: string, requests: EntriesRequest[], opts: { direction?: Direction; limit?: number } = {}): Promise<Entries> {
+    return this.call({ op: 'entriesOf', collection, requests, direction: opts.direction, limit: opts.limit });
   }
 
   /**
