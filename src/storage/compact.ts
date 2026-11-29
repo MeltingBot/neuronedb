@@ -311,8 +311,13 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   const entryMap = sources.map(({ seg }) => (opts.edges ? new Uint32Array(2 * seg.meta.edges).fill(NONE) : new Uint32Array(0)));
   // Un masque saute une entrée de son triplet (nœud, voisin, horodatage), pas forcément celle du document
   // masqué : quand deux arêtes ont le même triplet, l'entrée d'un document vivant peut avoir été sautée.
-  // Pour ces triplets seulement (bornés par les masques), on garde une entrée conservée de secours.
-  const spare = sources.map(() => new Map<string, number>());
+  // Les entrées d'un même triplet sont interchangeables : pour ces triplets seulement (bornés par les
+  // masques), les entrées conservées sont gardées en liste, et chaque arête vivante du triplet prend la
+  // suivante, qu'elle ait gardé son entrée ou non. Une entrée n'est l'origine que d'une arête (docPos
+  // injectif) : le sens de chacune reste juste (outEntries).
+  const spare = sources.map(() => new Map<string, number[]>());
+  // Nouvelle position d'une entrée conservée d'un de ces triplets → son triplet
+  const spareOf = sources.map(() => new Map<number, string>());
   const offsets = new Uint32Array(n + 1);
   const nbr = new NumStream(await ws.open(), new Uint32Array(CHUNK));
   const ts = new NumStream(await ws.open(), new Float64Array(CHUNK));
@@ -392,7 +397,12 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
         }
         list.sort((x, y) => x.t - y.t || x.s - y.s || x.old - y.old);
         for (const e of list) {
-          if (e.spare !== null) spare[e.s]!.set(e.spare, entries);
+          if (e.spare !== null) {
+            let l = spare[e.s]!.get(e.spare);
+            if (l === undefined) spare[e.s]!.set(e.spare, (l = []));
+            l.push(entries);
+            spareOf[e.s]!.set(entries, e.spare);
+          }
           entryMap[e.s]![e.old] = entries++;
           nbr.push(e.v);
           ts.push(e.t);
@@ -447,6 +457,8 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   for (const spec of opts.indexes) if (spec.kind === 'vector') vectors.push({ spec, parts: parsePath(spec.path), w: await VectorWriter.create(ws.dir, ws.ring, ws.blockBytes, spec.dims) });
   ws.vectors.push(...vectors.map((v) => v.w));
   let docs = 0;
+  // Entrées de secours déjà prises, par triplet
+  const taken = sources.map(() => new Map<string, number>());
   // Documents à relire (versions masquées comprises) : la borne de l'avancement
   const toRead = sources.reduce((n, { seg }) => n + seg.meta.docs, 0);
   let read = 0;
@@ -503,10 +515,17 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
     }
     if (opts.edges) {
       let np = entryMap[live.s]![live.pos]!;
+      let triplet = np === NONE ? null : (spareOf[live.s]!.get(np) ?? null);
       if (np === NONE) {
         // Son entrée a été sautée à la place de celle d'une arête masquée de même triplet.
         const [e] = await sources[live.s]!.seg.edgesAt([live.at]);
-        np = spare[live.s]!.get(`${e!.src}:${e!.dst}:${e!.at}`) ?? NONE;
+        triplet = `${e!.src}:${e!.dst}:${e!.at}`;
+      }
+      if (triplet !== null) {
+        // La suivante des entrées conservées de son triplet (aucune ne sert deux fois)
+        const n = taken[live.s]!.get(triplet) ?? 0;
+        np = spare[live.s]!.get(triplet)?.[n] ?? NONE;
+        taken[live.s]!.set(triplet, n + 1);
         if (np === NONE) throw new NeuroneDBError('CORRUPT', `Compaction : arête visible ${min} sans entrée dans le CSR`);
       }
       docPos.push(np);
