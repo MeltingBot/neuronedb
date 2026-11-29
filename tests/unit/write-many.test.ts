@@ -131,3 +131,33 @@ describe('writeMany', () => {
     db.close();
   });
 });
+
+describe('writeMany conditionnel (expect)', () => {
+  it('n’écrit que si les documents attendus sont tels quels (null : absent) ; sinon CONFLICT et rien d’écrit', async () => {
+    const db = await Engine.open(new MemoryDir(), { key: KEY, deltaMaxRows: 3 });
+    await db.ensureCollection('fiches');
+    await db.putMany('fiches', [{ id: 'a', nom: 'Dupont', p: { ville: 'Lyon' } }, { id: 'b', nom: 'Martin' }]);
+    await db.flush();
+    const [a] = await db.getMany('fiches', ['a']);
+    // Tel que lu (segment), et un absent attendu absent : écrit
+    await db.writeMany([{ collection: 'fiches', put: [{ ...a!, nom: 'Dupond' }, { id: 'c', nom: 'Neuf' }], expect: [{ id: 'a', doc: a! }, { id: 'c', doc: null }] }]);
+    expect((await db.getMany('fiches', ['a', 'c'])).map((d) => d?.nom)).toEqual(['Dupond', 'Neuf']);
+    // L'ancienne version attendue : refusé en entier, l'autre collection comprise
+    const stale = db.writeMany([
+      { collection: 'fiches', put: [{ id: 'a', nom: 'Durand' }], expect: [{ id: 'a', doc: a! }] },
+      { collection: 'liens', put: [{ id: 'l1' }] },
+    ]);
+    await expect(stale).rejects.toMatchObject({ code: 'CONFLICT', info: { ids: ['a'] } });
+    expect((await db.getMany('fiches', ['a']))[0]?.nom).toBe('Dupond');
+    expect(db.collections().map((c) => c.name)).not.toContain('liens');
+    // Attendu absent mais présent ; attendu présent dans une collection inconnue
+    await expect(db.writeMany([{ collection: 'fiches', put: [{ id: 'b', nom: 'X' }], expect: [{ id: 'b', doc: null }] }])).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(db.writeMany([{ collection: 'inconnue', put: [{ id: 'z' }], expect: [{ id: 'z', doc: { id: 'z' } }] }])).rejects.toMatchObject({ code: 'CONFLICT' });
+    // L'ordre des clés ne compte pas ; un expect mal formé est refusé
+    const [b] = await db.getMany('fiches', ['b']);
+    await db.writeMany([{ collection: 'fiches', delete: ['b'], expect: [{ id: 'b', doc: { nom: b!.nom, id: 'b' } as Doc }] }]);
+    expect((await db.getMany('fiches', ['b']))[0]).toBeNull();
+    await expect(db.writeMany([{ collection: 'fiches', put: [], expect: [{ id: 1 as never, doc: null }] }])).rejects.toMatchObject({ code: 'INVALID' });
+    db.close();
+  });
+});

@@ -205,3 +205,25 @@ describe('Compaction', () => {
     db.close();
   });
 });
+
+describe('compaction : arêtes de même triplet dont l’une est supprimée', () => {
+  // Un masque saute une entrée de son triplet (nœud, voisin, date), pas forcément celle de l'arête
+  // supprimée : les deux arêtes vivantes gardent chacune leur entrée, et leur sens.
+  for (const gone of ['b', 'a', 'c'] as const) {
+    it(`deux arêtes vivantes de n1 vers n2 à la même date, ${gone} supprimée : sens et sous-graphe exacts`, async () => {
+      const db = await Engine.open(new MemoryDir(), { deltaMaxRows: 1000 });
+      await db.ensureCollection('e', { edges: DEFAULT_EDGE_FIELDS });
+      await db.putMany('e', ['a', 'b', 'c'].map((id) => ({ id, from: 'n1', to: 'n2', at: 5000 })));
+      await db.flush();
+      await db.deleteMany('e', [gone]);
+      await db.flush();
+      await db.compact('e');
+      const live = ['a', 'b', 'c'].filter((x) => x !== gone);
+      expect(await db.edgesAmong('e', ['n1', 'n2'])).toEqual(live);
+      const out = await db.histogram('e', 'n1', { buckets: 1, direction: 'out' });
+      const inn = await db.histogram('e', 'n1', { buckets: 1, direction: 'in' });
+      expect([out.counts[0], inn.counts[0]]).toEqual([2, 0]);
+      db.close();
+    });
+  }
+});

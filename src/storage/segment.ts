@@ -987,10 +987,42 @@ export class Segment {
     const STEP = 1 << 20;
     for (let from = 0; from < this.meta.docs; from += STEP) {
       const pos = await this.docPosAt(from, Math.min(this.meta.docs, from + STEP));
-      for (const p of pos) bits[p >>> 3]! |= 1 << (p & 7);
+      for (const p of pos) {
+        // Déjà posé : l'entrée est l'origine de plusieurs documents (segment fusionné avant le correctif de
+        // compact.ts, deux arêtes de même triplet) ; comptée pour rowsOfEntries
+        if ((bits[p >>> 3]! & (1 << (p & 7))) !== 0) this.sharedExtra.set(p, (this.sharedExtra.get(p) ?? 0) + 1);
+        bits[p >>> 3]! |= 1 << (p & 7);
+      }
     }
     this.outBits = bits;
     return bits;
+  }
+
+  /** Entrées origines de plus d'un document : documents de plus (vide dans un segment écrit depuis le correctif). */
+  private readonly sharedExtra = new Map<number, number>();
+
+  /**
+   * Lignes (ordre des ids) des documents dont l'entrée origine est l'une de ces positions, croissantes,
+   * avec leur entrée : une lecture de `docPos` par tranches, arrêtée dès que toutes sont trouvées. Une
+   * entrée partagée par plusieurs documents (outEntries) les rend tous.
+   */
+  async rowsOfEntries(positions: ReadonlySet<number>): Promise<{ rows: number[]; entries: number[] }> {
+    await this.outEntries();
+    let want = positions.size;
+    for (const p of positions) want += this.sharedExtra.get(p) ?? 0;
+    const rows: number[] = [];
+    const entries: number[] = [];
+    const STEP = 1 << 18;
+    for (let from = 0; from < this.meta.docs && rows.length < want; from += STEP) {
+      const pos = await this.docPosAt(from, Math.min(this.meta.docs, from + STEP));
+      for (let j = 0; j < pos.length; j++) {
+        if (positions.has(pos[j]!)) {
+          rows.push(from + j);
+          entries.push(pos[j]!);
+        }
+      }
+    }
+    return { rows, entries };
   }
 
   /** Ids des documents dans [from, to) de l'ordre des ids (lecture séquentielle, pour un index ou un vidage). */

@@ -114,6 +114,16 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   - Entrées dans l'ordre ; dans une entrée, suppressions avant écritures ; pour un même id, la dernière
     action l'emporte.
   - Un document invalide fait refuser tout le lot (`INVALID`) : rien n'est écrit.
+  - **Écriture conditionnelle** (décision 33) : une entrée peut porter `expect: [{ id, doc }]`, les
+    documents tels que l'hôte les a lus (`doc: null` : absent ; l'ordre des clés ne compte pas). Tout le
+    lot n'est écrit que s'ils sont encore tels quels ; sinon `CONFLICT` (`info.ids` : ceux qui ont
+    changé), rien n'est écrit : relire, refaire le calcul, réécrire. Une lecture puis une écriture de
+    l'hôte ne perdent ainsi rien d'une autre écriture faite entre les deux.
+
+    ```ts
+    const [avant] = await db.getMany('elements', ['e1']);
+    await db.writeMany([{ collection: 'elements', put: [modifie(avant)], expect: [{ id: 'e1', doc: avant }] }]);
+    ```
 - `putMany(c, docs)` et `deleteMany(c, ids)` en sont deux cas particuliers. Écrire un document
   existant le remplace en entier (pas de fusion de champs).
 - **Imports massifs** (ForeNeurone) : `bulkLoad` sur une collection **neuve ou vide**, par lots de
@@ -193,6 +203,7 @@ for await (const { rows, done, total } of parquetRows(file, { batchRows: 5000, s
 | `query(c, expr, { limit, after, indexOnly })` | `{ ids, next, unplanned? }` | requête composée : `{ and }`, `{ or }`, `{ not }`, conditions `{ path, op, value?, fold?, flags?, fallback?, pick?, cast?, exists? }` (eq, neq, in, gt, gte, lt, lte, `between` ([début, fin] : une même valeur, début inclus, fin exclue), exists, contains, starts, ends, regex, `fuzzy` (texte approché : mots proches, sans casse ni accents), `near` (`[lat, lng, km]` sur un point `{ lat, lng }` ou une liste de points) ; fold `'case'` ou `'all'` ; chemin `id` : l'id du document, `in` jusqu'à 1 000 000 d'ids, vérifiés sans relire les documents ; `{ path: 'id', op: 'exists' }` : tous les ids) ; expression de valeur : `fallback` (chemins essayés ensuite si le champ est absent ou nul), `pick` (dans une liste d'objets, ceux dont `field` vaut `equals`, `fold: 'case'` sans les majuscules, puis `take`), `cast` (`text`, `number`, `instant`, `civil`, `day` ; une date s'écrit `{ $date: ISO }`) ; une condition est vraie si une valeur du champ la satisfait (`neq` : aucune n'est égale) ; égalités, `in` et intervalles sur un champ indexé par l'index, textes contenus, motifs et texte approché par un index de morceaux de mots, `not` d'une réponse exacte par complément des ids, le reste en relisant les documents ; un `and` lit d'abord la condition la plus étroite (comptée dans l'index sans le lire) et revérifie ses candidats sur leurs documents plutôt que de parcourir une condition 32 fois plus large (jusqu'à 20 000 candidats) ; les pages suivantes d'une même requête reprennent ses candidats tant que la collection n'a pas changé ; `indexOnly` : sans candidats des index, rien n'est relu et la réponse porte `unplanned` (l'hôte répond autrement) (toute la collection pour `not` ou des conditions non indexées seules : coût non mesuré à grande échelle) |
 | `reach(c, ids, { depth, window })` | ids | nœuds atteints depuis plusieurs nœuds en au plus `depth` sauts, sans le sens, départs compris |
 | `edgesAmong(c, ids, { window })` | ids | arêtes dont les deux extrémités sont parmi ces nœuds (boucles comprises) : le sous-graphe induit, sans relire les documents (avec `reach`, les liens d'un voisinage) |
+| `edgesBetween(c, a, b, { window, limit, after })` | `{ edges: [{ id, at }], next }` | arêtes entre deux nœuds, les deux sens, par date puis id (sans date après, `at: null`), `limit` au plus (1 000 par défaut, 100 000 au plus) ; `next` (`{ at, id }`) se repasse en `after` pour la page suivante, null après la dernière : aucune arête sautée, quel que soit leur nombre à une même date ; sans relire les documents (décision 32) |
 | `contacts(c, id, { window, limit })` | `{ contacts: [{ id, count, first, last, out, in }], total }` | correspondants d'un nœud : nombre d'arêtes et première et dernière date (null si aucune n'est datée), les deux sens réunis, puis `out` (partant du nœud : il en est l'origine `from`) et `in` (arrivant), chacun `{ count, first, last }` ; triés par nombre ; exact, sans relire les documents ; 1 000 par défaut, 100 000 au plus |
 | `histogram(c, id, { window, buckets, direction })` | `{ from, to, counts, undated }` | arêtes datées d'un nœud (toutes, ou `direction` `'out'` / `'in'`) comptées par tranche égale de la fenêtre (à défaut, de sa première à sa dernière date) ; `undated` : ses arêtes sans date ; exact, sans relire les documents ; 10 000 tranches au plus |
 | `neighbors(c, id, { depth, window, limit })` | ids atteints | `depth` 1 par défaut |
@@ -247,6 +258,7 @@ rejet typé.
 | `WRONG_KEY` | clé refusée, ou base chiffrée sans clé | redemander la clé |
 | `FORMAT` | format d'une autre version ; `info: { found, current, upgradable }` | §10 |
 | `QUOTA` | stockage du navigateur plein ; `info.committed` | §11 |
+| `CONFLICT` | écriture conditionnelle (`writeMany`, `expect`) : un document attendu a changé ; `info.ids` ; rien d'écrit | relire, refaire le calcul, réécrire |
 | `CORRUPT` | une donnée **lue sur le disque** a été vérifiée et refusée | données abîmées : proposer une sauvegarde ou une restauration |
 | `INTERNAL` | erreur du moteur lui-même (bug) ; les données ne sont pas en cause | **ne pas conclure à une corruption** ; garder le message pour le diagnostic |
 

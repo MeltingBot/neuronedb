@@ -1,6 +1,6 @@
 // Messages entre le client (thread principal) et le Worker.
 
-import type { Doc, EdgeFields, LiveQuery, TimeWindow, WriteOp } from './engine';
+import type { Doc, EdgeCursor, EdgeFields, LiveQuery, TimeWindow, WriteOp } from './engine';
 import type { Condition } from './indexes/fields';
 import type { Rect } from './storage/points';
 import type { QueryExpr } from './planner/query';
@@ -72,6 +72,7 @@ export type Request =
   | { op: 'query'; collection: string; expr: QueryExpr; limit?: number; after?: string | null; indexOnly?: boolean }
   | { op: 'reach'; collection: string; ids: string[]; depth?: number; window?: TimeWindow }
   | { op: 'edgesAmong'; collection: string; ids: string[]; window?: TimeWindow }
+  | { op: 'edgesBetween'; collection: string; a: string; b: string; window?: TimeWindow; limit?: number; after?: EdgeCursor }
   | { op: 'histogram'; collection: string; id: string; window?: TimeWindow; buckets: number; direction?: 'out' | 'in' | 'both' }
   | { op: 'stats' }
   | { op: 'close' };
