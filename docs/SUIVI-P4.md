@@ -1103,8 +1103,9 @@ NeuroneDB `bench/results/2026-11-29-*`.
   `canvas-overview`, `interaction-perf`, `tab-switch-perf`, `volume-limits` sous Firefox).
 - [ ] Liens d'un nœud de 5 M d'arêtes : 168 ms par page (p95 304 ms), au-dessus du seuil de 100 ms ; index
   sur toutes les entrées si un usage le demande (DESIGN §10, choix de l'utilisateur : s'arrêter là).
-- [ ] Un DataLake déjà importé garde l'ancienne lecture des liens (son gros segment n'a pas l'index du
-  format 13) jusqu'à une fusion complète (`compact`) ou un nouvel import.
+- [x] Un DataLake déjà importé reçoit l'index des liens du format 13 à sa première ouverture (5 M d'arêtes :
+  0,8 s, 14 Mio ajoutés), sans attendre une fusion de son gros segment ; y compris un dossier déjà passé au
+  format 13 avant ce correctif.
 - [ ] Accueil bimodal à 5 000 éléments (environ 650 ou 1 100 ms), avant comme après la série : cause non
   établie.
 - [ ] Le chargeur de développement des fadettes (`src/dev/massFadettes.ts`) ne déclare pas l'index de

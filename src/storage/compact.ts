@@ -632,6 +632,6 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
     maxKey: entries === 0 ? -1 : maxKey,
     files,
     indexes,
-    ...(origins ? { origins } : {}),
+    ...(origins ? { origins } : sharedOrigin ? { origins: null } : {}),
   };
 }

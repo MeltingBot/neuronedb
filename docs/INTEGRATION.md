@@ -290,7 +290,7 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
   `QUOTA`) ; une copie qui échoue ne laisse rien.
 - Format courant : **13** (index inverse des arêtes, DESIGN décision 34). Le format **9**
   (blocs compressés avant d'être scellés, décision 18) est le premier gardé : une base des formats 9 à 12
-  se migre par le mécanisme ci-dessus (étapes 9 → 10 → 11 → 12 → 13, sans rien réécrire). Une base d'un
+  se migre par le mécanisme ci-dessus (étapes 9 → 10 → 11 → 12 → 13, sans rien réécrire). Le moteur écrit ensuite, à l'ouverture, l'index inverse de chaque segment d'arêtes qui ne l'a pas (0,8 s pour 5 M d'arêtes, une fois). Une base d'un
   format antérieur à 9 (jamais diffusé) est refusée par `FORMAT` avec `upgradable: false` ; l'hôte la
   supprime (`NeuroneDB.delete`) et réimporte.
 - **Compression** : chaque bloc de 64 Kio est compressé (deflate, `CompressionStream`) puis chiffré ;

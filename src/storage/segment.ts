@@ -26,7 +26,7 @@ import { BloomFilter } from './bloom';
 import { PointIndex, type PointFiles } from './points';
 import { NgramIndex, type NgramFiles } from './ngrams';
 import { VectorIndex, type VectorFiles } from './vectors';
-import type { BlockCache, PagedFile } from './cache';
+import { BlockCache, type PagedFile } from './cache';
 import type { Dir, SyncFile } from './fs';
 
 /** Taille d'un groupe de l'index trié : une chaîne sur FENCE reste en mémoire. */
@@ -97,7 +97,7 @@ function checkMeta(meta: SegmentMeta): void {
     new Set(FILE_ROLES.map((r) => meta.files[r])).size === FILE_ROLES.length &&
     (meta.indexes === undefined || (typeof meta.indexes === 'object' && meta.indexes !== null)) &&
     (meta.stripped === undefined || (Array.isArray(meta.stripped) && meta.stripped.every((p) => typeof p === 'string' && p !== ''))) &&
-    (meta.origins === undefined || (typeof meta.origins === 'object' && meta.origins !== null && typeof meta.origins.bits === 'string' && typeof meta.origins.rows === 'string'));
+    (meta.origins === undefined || meta.origins === null || (typeof meta.origins === 'object' && typeof meta.origins.bits === 'string' && typeof meta.origins.rows === 'string'));
   if (!ok) throw new NeuroneDBError('CORRUPT', 'Description de segment invalide dans le manifeste');
 }
 
@@ -173,10 +173,12 @@ export interface SegmentMeta {
   /**
    * Index inverse des arêtes (format 13, décision 34) : `bits`, un bit par entrée du CSR (1 : l'entrée
    * origine d'une arête) ; `rows`, pour chaque entrée origine dans l'ordre du CSR, la ligne de son arête
-   * (u32). Une arête se retrouve ainsi par son entrée sans relire `docPos`. Absent : segment d'avant le
-   * format 13 (relu par `docPos` jusqu'à sa prochaine fusion), ou sans arête.
+   * (u32). Une arête se retrouve ainsi par son entrée sans relire `docPos`. Absent : segment sans arête,
+   * ou d'avant le format 13 (l'index lui est écrit à l'ouverture, Engine.backfillOrigins). null : index
+   * impossible (deux arêtes partagent une entrée, segment fusionné avant le correctif des triplets,
+   * décision 32), le segment est relu par `docPos`.
    */
-  origins?: { bits: string; rows: string };
+  origins?: { bits: string; rows: string } | null;
 }
 
 /** Fichiers d'un segment, index annexes compris : ceux que la base garde tant qu'il est publié. */
@@ -205,15 +207,45 @@ const POP = Uint8Array.from({ length: 256 }, (_, i) => {
  * L'index inverse d'un segment d'arêtes (format 13) à partir de `docPos` (ligne → entrée origine) :
  * le bit de chaque entrée origine, et la ligne de chacune dans l'ordre du CSR.
  */
-export function originIndex(docPos: Uint32Array, entries: number): { bits: Uint8Array; rows: Uint32Array } {
+export function originIndex(docPos: Uint32Array, entries: number): { bits: Uint8Array; rows: Uint32Array } | null {
   const NONE = 0xffffffff;
   const inv = new Uint32Array(entries).fill(NONE);
   for (let row = 0; row < docPos.length; row++) {
     const k = docPos[row]!;
-    if (inv[k] !== NONE) throw new NeuroneDBError('CORRUPT', 'Entrée du CSR origine de deux arêtes');
+    if (k >= entries) throw new NeuroneDBError('CORRUPT', 'Position du CSR hors du segment');
+    // Une entrée origine de deux arêtes (segment fusionné avant le correctif des triplets, décision 32)
+    if (inv[k] !== NONE) return null;
     inv[k] = row;
   }
   return compactOrigins(inv);
+}
+
+/**
+ * Un segment d'arêtes d'avant le format 13 avec son index inverse (migration 12 → 13) : `docPos` relu par
+ * paquets à travers un petit cache, les deux fichiers écrits ; le segment lui-même n'est pas réécrit.
+ * Le même segment s'il a déjà l'index, n'a pas d'arête, ou partage une entrée (relu par docPos).
+ */
+export async function withOrigins(dir: Dir, ring: KeyRing | null, blockBytes: number, meta: SegmentMeta): Promise<SegmentMeta> {
+  if (meta.origins !== undefined || meta.edges === 0) return meta;
+  const cache = new BlockCache(4 << 20, blockBytes);
+  const name = meta.files.docPos;
+  const f = await dir.open(name, false);
+  let o: ReturnType<typeof originIndex>;
+  try {
+    const file = await cache.add(f, await fileCipher(ring, name), name);
+    if (file.bytes !== 4 * meta.edges) throw new NeuroneDBError('CORRUPT', 'Segment incohérent avec le manifeste');
+    const docPos = new Uint32Array(meta.edges);
+    const STEP = 1 << 18;
+    for (let from = 0; from < meta.edges; from += STEP) {
+      const to = Math.min(meta.edges, from + STEP);
+      await cache.read([{ file, from: from * 4, to: to * 4, out: bytesOf(docPos), outAt: from * 4 }]);
+    }
+    o = originIndex(docPos, 2 * meta.edges);
+  } finally {
+    f.close();
+  }
+  if (o === null) return meta;
+  return { ...meta, origins: { bits: await writeSealed(dir, ring, blockBytes, o.bits), rows: await writeSealed(dir, ring, blockBytes, bytesOf(o.rows)) } };
 }
 
 /** Bits et lignes des entrées origines d'un inverse dense (entrée → ligne, 0xffffffff : pas une origine). */
@@ -654,6 +686,7 @@ export async function writeSegment(dir: Dir, ring: KeyRing | null, blockBytes: n
   let origins: SegmentMeta['origins'];
   if (m > 0) {
     const o = originIndex(docPos, 2 * m);
+    if (o === null) throw new NeuroneDBError('CORRUPT', 'Entrée du CSR origine de deux arêtes');
     origins = { bits: await writeSealed(dir, ring, blockBytes, o.bits), rows: await writeSealed(dir, ring, blockBytes, bytesOf(o.rows)) };
   }
   // Segment sans arête (il ne porte que des masques) : bornes vides, mais finies pour le JSON du manifeste.
@@ -749,7 +782,7 @@ export class Segment {
         throw err;
       }
       const seg = new Segment(meta, cache, paged, handles, offsets, fence, docFence, nameCap, masks, bloom, indexes);
-      if (meta.origins !== undefined) {
+      if (meta.origins) {
         // Index inverse (format 13) : les bits résidents (ils servent aussi d'outEntries), les lignes paginées
         const open = async (name: string) => {
           const f = await dir.open(name, false);
