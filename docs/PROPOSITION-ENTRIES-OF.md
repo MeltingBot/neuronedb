@@ -1,6 +1,6 @@
 # Proposition : les arêtes d'un nœud en un appel (`entriesOf`)
 
-Note de conception. Rien n'est écrit. Les choix du §4 sont tranchés avec l'utilisateur (2026-11-29) ; la note sera reprise en décision dans `DESIGN.md` à l'implémentation.
+Note de conception. Les choix du §4 sont tranchés avec l'utilisateur (2026-11-29). Implémentée sur la branche `feat/entries-of` (commit `ed3bddc`) ; la note sera reprise en décision dans `DESIGN.md` à la fusion.
 
 Date : 2026-11-29. Code de référence : NeuroneDB `main` au commit `b3c1356` (format 13).
 
@@ -59,7 +59,7 @@ entriesOf(collection: string, requests: { id: string; window?: TimeWindow }[], o
 2. **Plusieurs requêtes sur le même nœud : une lecture par requête.** Avec la lecture bornée, chaque fenêtre ne lit que sa partie ; le cache de blocs évite de redéchiffrer des blocs proches. Pas de regroupement par nœud.
 3. **Limites : une limite par requête et un plafond par appel.**
    - `limit` par requête, 10 000 par défaut. Au-delà, la requête rend ses `limit` premières entrées par date, et `truncated[i] = 1`.
-   - Plafond de 1 000 000 d'entrées rendues par appel, toutes requêtes confondues. Au-delà, l'appel est refusé (`INVALID`) avant d'être servi : la somme des `limit` est connue d'avance.
+   - Plafond de 1 000 000 d'entrées rendues par appel, toutes requêtes confondues. Au-delà, l'appel est refusé (`INVALID`) : le compte se fait sur les entrées réellement rendues, au fil des requêtes. Un refus sur la somme des `limit`, connue d'avance, aurait rejeté l'étape 3 du §1 elle-même : 5 159 requêtes à 10 000 par défaut font 51 M. L'hôte qui reçoit le refus découpe ses requêtes en lots plus petits.
    - Pas de curseur : sans id, il n'y a pas de clé stable, puisque plusieurs arêtes peuvent avoir même voisin et même date. L'hôte réduit la fenêtre pour lire la suite.
 4. **Nom : `entriesOf`.** Il dit qu'on lit les entrées du CSR, pas les arêtes-documents, et évite la confusion avec `edgesAmong` et `edgesBetween`, qui rendent des ids.
 

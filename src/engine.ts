@@ -1665,12 +1665,16 @@ export class Engine {
     const direction = opts.direction ?? 'both';
     if (direction !== 'out' && direction !== 'in' && direction !== 'both') throw new NeuroneDBError('INVALID', "entriesOf : direction 'out', 'in' ou 'both'");
     const limit = Engine.limitOf(opts.limit, ENTRIES_LIMIT, ENTRIES_MAX, 'entriesOf');
-    const nbr: string[] = [];
-    const at: (number | null)[] = [];
-    const outs: number[] = [];
-    const starts = new Uint32Array(requests.length + 1);
+    // Servies dans l'ordre des ids : des nœuds voisins dans le dictionnaire et le CSR partagent leurs
+    // blocs, qu'un cache trop petit pour la base ne relit plus d'une requête à l'autre (sept fois moins
+    // de blocs lus pour 5 000 fenêtres sur des nœuds pris au hasard, cache de 8 Mio, base de 2 M d'arêtes).
+    const order = Array.from(requests, (_, i) => i);
+    order.sort((a, b) => (requests[a]!.id < requests[b]!.id ? -1 : requests[a]!.id > requests[b]!.id ? 1 : 0) || a - b);
+    // Les seules entrées gardées de chaque requête (mémoire bornée par le plafond)
+    const per: { vs: string[]; ts: number[]; os: boolean[] }[] = new Array(requests.length);
     const truncated = new Uint8Array(requests.length);
-    for (let i = 0; i < requests.length; i++) {
+    let rendered = 0;
+    for (const i of order) {
       const r = requests[i]!;
       const vs: string[] = [];
       const ts: number[] = [];
@@ -1682,20 +1686,33 @@ export class Engine {
         os.push(out);
       });
       // Par date (sans date, UNDATED, à la fin), puis voisin, puis les partantes d'abord
-      const order = Array.from(vs, (_, k) => k);
-      order.sort((a, b) => ts[a]! - ts[b]! || (vs[a]! < vs[b]! ? -1 : vs[a]! > vs[b]! ? 1 : 0) || Number(os[b]!) - Number(os[a]!));
-      const n = Math.min(limit, order.length);
-      if (order.length > limit) truncated[i] = 1;
-      if (nbr.length + n > ENTRIES_MAX) throw new NeuroneDBError('INVALID', `entriesOf : plus de ${ENTRIES_MAX} entrées à rendre ; réduire les fenêtres ou limit`);
-      for (let k = 0; k < n; k++) {
-        const x = order[k]!;
-        nbr.push(vs[x]!);
-        at.push(ts[x] === UNDATED ? null : ts[x]!);
-        outs.push(os[x]! ? 1 : 0);
+      const keep = Array.from(vs, (_, k) => k);
+      keep.sort((a, b) => ts[a]! - ts[b]! || (vs[a]! < vs[b]! ? -1 : vs[a]! > vs[b]! ? 1 : 0) || Number(os[b]!) - Number(os[a]!));
+      if (keep.length > limit) {
+        truncated[i] = 1;
+        keep.length = limit;
       }
-      starts[i + 1] = nbr.length;
+      rendered += keep.length;
+      if (rendered > ENTRIES_MAX) throw new NeuroneDBError('INVALID', `entriesOf : plus de ${ENTRIES_MAX} entrées à rendre ; réduire les fenêtres ou limit`);
+      per[i] = { vs: keep.map((x) => vs[x]!), ts: keep.map((x) => ts[x]!), os: keep.map((x) => os[x]!) };
     }
-    return { nbr, at, out: Uint8Array.from(outs), starts, truncated };
+    // Dans l'ordre des requêtes
+    const nbr: string[] = new Array(rendered);
+    const at: (number | null)[] = new Array(rendered);
+    const out = new Uint8Array(rendered);
+    const starts = new Uint32Array(requests.length + 1);
+    let n = 0;
+    for (let i = 0; i < requests.length; i++) {
+      const { vs, ts, os } = per[i]!;
+      for (let k = 0; k < vs.length; k++) {
+        nbr[n] = vs[k]!;
+        at[n] = ts[k] === UNDATED ? null : ts[k]!;
+        out[n] = os[k]! ? 1 : 0;
+        n++;
+      }
+      starts[i + 1] = n;
+    }
+    return { nbr, at, out, starts, truncated };
   }
 
   /**
