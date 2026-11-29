@@ -2,7 +2,7 @@
 // le stockage ne sont créés qu'à `NeuroneDB.open()`.
 
 export { NeuroneDB, BulkLoad, type EmbeddingProvider, type OpenOptions } from './client/index';
-export { NeuroneDBError, WrongKeyError, type ErrorCode, type FormatInfo } from './errors';
+export { NeuroneDBError, WrongKeyError, type ConflictInfo, type ErrorCode, type FormatInfo } from './errors';
 export { DEFAULT_EDGE_FIELDS, UNDATED } from './shared';
 export type { CollectionInfo, CollectionStats, CommitProgress, Contact, ContactSide, Direction, Doc, EdgeCursor, EdgeFields, EdgeInput, EngineStats, Json, LiveQuery, TimeWindow, WriteOp } from './engine';
 export type { IndexExpr, IndexSpec, IntervalExpr } from './indexes/specs';

@@ -37,6 +37,7 @@ await load.commit({ onProgress });                  // un segment par lot de bul
 await db.putMany('calls', docs);                    // une transaction du delta par appel (grouper les écritures)
 await db.deleteMany('calls', ids);
 await db.writeMany([{ collection: 'liens', delete: ids }, { collection: 'fiches', put: docs }]); // plusieurs collections, une transaction
+await db.writeMany([{ collection: 'fiches', put: [modifie], expect: [{ id, doc: lu }] }]); // conditionnelle : CONFLICT si lu a changé
 await db.get('calls', id); await db.getMany('calls', ids);
 await db.flush();                                   // sinon automatique au-delà de deltaMaxRows (50 000)
 await db.compact('calls');                          // un seul segment, à lancer au repos ; après un vidage, compaction par niveaux (maxSegments, 8)

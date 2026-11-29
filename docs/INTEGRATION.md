@@ -114,6 +114,16 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   - Entrées dans l'ordre ; dans une entrée, suppressions avant écritures ; pour un même id, la dernière
     action l'emporte.
   - Un document invalide fait refuser tout le lot (`INVALID`) : rien n'est écrit.
+  - **Écriture conditionnelle** (décision 33) : une entrée peut porter `expect: [{ id, doc }]`, les
+    documents tels que l'hôte les a lus (`doc: null` : absent ; l'ordre des clés ne compte pas). Tout le
+    lot n'est écrit que s'ils sont encore tels quels ; sinon `CONFLICT` (`info.ids` : ceux qui ont
+    changé), rien n'est écrit : relire, refaire le calcul, réécrire. Une lecture puis une écriture de
+    l'hôte ne perdent ainsi rien d'une autre écriture faite entre les deux.
+
+    ```ts
+    const [avant] = await db.getMany('elements', ['e1']);
+    await db.writeMany([{ collection: 'elements', put: [modifie(avant)], expect: [{ id: 'e1', doc: avant }] }]);
+    ```
 - `putMany(c, docs)` et `deleteMany(c, ids)` en sont deux cas particuliers. Écrire un document
   existant le remplace en entier (pas de fusion de champs).
 - **Imports massifs** (ForeNeurone) : `bulkLoad` sur une collection **neuve ou vide**, par lots de
@@ -248,6 +258,7 @@ rejet typé.
 | `WRONG_KEY` | clé refusée, ou base chiffrée sans clé | redemander la clé |
 | `FORMAT` | format d'une autre version ; `info: { found, current, upgradable }` | §10 |
 | `QUOTA` | stockage du navigateur plein ; `info.committed` | §11 |
+| `CONFLICT` | écriture conditionnelle (`writeMany`, `expect`) : un document attendu a changé ; `info.ids` ; rien d'écrit | relire, refaire le calcul, réécrire |
 | `CORRUPT` | une donnée **lue sur le disque** a été vérifiée et refusée | données abîmées : proposer une sauvegarde ou une restauration |
 | `INTERNAL` | erreur du moteur lui-même (bug) ; les données ne sont pas en cause | **ne pas conclure à une corruption** ; garder le message pour le diagnostic |
 

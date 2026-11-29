@@ -23,6 +23,11 @@ export type ErrorCode =
    * Rien d'autre n'est écrit ; la base reste cohérente, et réessayer après avoir libéré de la place suffit.
    */
   | 'QUOTA'
+  /**
+   * Écriture conditionnelle refusée (`writeMany`, `expect`) : un document attendu n'est plus tel quel.
+   * Rien n'est écrit ; `info.ids` : ceux qui ont changé. À relire, puis à réécrire.
+   */
+  | 'CONFLICT'
   /** Erreur du moteur lui-même (bug) : les données ne sont pas en cause. Le message garde le détail. */
   | 'INTERNAL';
 
@@ -40,7 +45,13 @@ export interface QuotaInfo {
   committed: boolean;
 }
 
-export type ErrorInfo = FormatInfo | QuotaInfo;
+/** Détail d'une erreur CONFLICT. */
+export interface ConflictInfo {
+  /** Documents attendus qui ne sont plus tels quels. */
+  ids: string[];
+}
+
+export type ErrorInfo = FormatInfo | QuotaInfo | ConflictInfo;
 
 /** Erreur QUOTA d'une écriture refusée par le stockage du navigateur (opération non gardée). */
 export function quotaError(what: string): NeuroneDBError {

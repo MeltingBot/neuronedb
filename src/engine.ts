@@ -214,6 +214,24 @@ export interface WriteOp {
   collection: string;
   put?: readonly Doc[];
   delete?: readonly string[];
+  /**
+   * Écriture conditionnelle : tout le lot n'est écrit que si chacun de ces documents est encore tel
+   * quel (`doc` : tel que lu, l'ordre des clés ne compte pas ; null : absent) ; sinon CONFLICT, rien
+   * d'écrit. Une lecture puis une écriture de l'hôte ne perdent ainsi rien d'une autre écriture faite
+   * entre les deux.
+   */
+  expect?: readonly { id: string; doc: Doc | null }[];
+}
+
+/** Même valeur JSON, sans tenir compte de l'ordre des clés. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === (b as unknown[]).length && a.every((x, i) => sameJson(x, (b as unknown[])[i]));
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && sameJson((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
 }
 
 /** Déclaration d'une collection, rangée dans le manifeste. */
@@ -995,6 +1013,9 @@ export class Engine {
       if (this.loading.has(op.collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${op.collection}`);
       if (op.put !== undefined && !Array.isArray(op.put)) throw new NeuroneDBError('INVALID', 'Tableau de documents attendu');
       if (op.delete !== undefined && (!Array.isArray(op.delete) || op.delete.some((id: unknown) => typeof id !== 'string'))) throw new NeuroneDBError('INVALID', "Tableau d'ids attendu");
+      if (op.expect !== undefined && (!Array.isArray(op.expect) || op.expect.some((e: unknown) => typeof e !== 'object' || e === null || typeof (e as { id?: unknown }).id !== 'string' || !('doc' in e)))) {
+        throw new NeuroneDBError('INVALID', 'expect : tableau de { id, doc } attendu (doc : document ou null)');
+      }
       const edges = this.colls.get(op.collection)?.edges ?? null;
       const vecs = vectorPathsOf(this.colls.get(op.collection)?.meta.indexes ?? []);
       let f = finals.get(op.collection);
@@ -1009,6 +1030,18 @@ export class Engine {
         f.set(d.id, { doc, text });
       }
     }
+    // 1 bis. Écriture conditionnelle : les documents attendus, relus maintenant (le Worker ne sert rien
+    // d'autre d'ici à l'écriture de la trame)
+    const changed: string[] = [];
+    for (const op of ops) {
+      const expected: readonly { id: string; doc: Doc | null }[] = op.expect ?? [];
+      if (expected.length === 0) continue;
+      const now = this.colls.has(op.collection) ? await this.getMany(op.collection, expected.map((e) => e.id)) : expected.map(() => null);
+      expected.forEach((e, i) => {
+        if (!sameJson(now[i] ?? null, e.doc ?? null)) changed.push(e.id);
+      });
+    }
+    if (changed.length > 0) throw new NeuroneDBError('CONFLICT', `Écriture conditionnelle refusée : ${changed.length} document(s) changé(s) depuis leur lecture`, { ids: changed });
     // 2. Collections à créer (documents simples) : seulement celles qui reçoivent des documents.
     for (const [name, f] of finals) {
       if (!this.colls.has(name) && [...f.values()].some((x) => x !== null)) await this.ensureCollection(name);
