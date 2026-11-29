@@ -1076,3 +1076,38 @@ moteur.
     `relayNotKeeping` ; un seul processus relais par Redis ; épingler `yjs` à `~13.6` ?
   - Compatibilité figée : `relay/legacy/index-3.js` (relais d'avant) et
     `legacyRelay.integration.test.ts` (nouveau client face à lui).
+
+## Série DataLake du 2026-11-29 (revue critique, corrections, format 13)
+
+Fusionnée dans `main` des trois dépôts (NeuroneDB 64e5267 puis 2555344, ZN 913898e8, ForeNeurone 4702347) ;
+ZN `fix/suite-tests` ensuite (tests et bancs). Mesures : ZN `docs/bench/2026-11-29-serie-datalake.md`,
+NeuroneDB `bench/results/2026-11-29-*`.
+
+- [x] Moteur : pause pendant la compaction par niveaux qu'une écriture déclenche (attente au pire d'une
+  lecture 10,8 → 1,0 s) ; défaut ancien de la fusion corrigé (deux arêtes vivantes de même triplet
+  prenaient la même entrée du CSR : sens faux) ; `edgesBetween` paginé par un curseur (décision 32) ;
+  écriture conditionnelle `expect` (décision 33) ; format 13, index inverse des arêtes (décision 34).
+- [x] ZN : une ré-analyse garde les corrections faites à la main ; annulation champ par champ ; correction
+  et réécriture sans course (écriture conditionnelle) ; contrat 5 d'`api.datalake` (`linksBetween` et
+  `inPeriod` par curseur, les plus anciens d'abord, index de date `timeOrder`) ; écritures du dossier qui
+  échouent signalées ; édition en lot en une écriture ; erreurs du stockage traduites avec quoi faire
+  (11 langues). L'avis de stockage persistant refusé, ajouté puis retiré : la fenêtre de stockage donne
+  déjà l'état et le bouton « Protéger ».
+- [x] ForeNeurone : fil sans message sauté à une même milliseconde ; fil et trace GPS par le curseur du
+  contrat 5 ; repli inchangé pour un hôte plus ancien.
+- [x] Migration 12 → 13 vérifiée par ZN de bout en bout : un dossier écrit par ZN 661daff2 (éléments et
+  DataLake de 220 000 lignes) rouvert par le nouveau ZN, copie avant migration supprimée ensuite.
+- [x] Non-régression : vitest des trois dépôts, tests navigateur du moteur (Chromium, Firefox), e2e de ZN
+  sous Chromium et Firefox (339 réussis au premier passage, 14 échecs dont 8 réussis à la reprise ; les 6
+  qui restent échouent aussi sur 661daff2 : `canvas-link-multiplicity` (Chromium et Firefox),
+  `canvas-overview`, `interaction-perf`, `tab-switch-perf`, `volume-limits` sous Firefox).
+- [ ] Liens d'un nœud de 5 M d'arêtes : 168 ms par page (p95 304 ms), au-dessus du seuil de 100 ms ; index
+  sur toutes les entrées si un usage le demande (DESIGN §10, choix de l'utilisateur : s'arrêter là).
+- [ ] Un DataLake déjà importé garde l'ancienne lecture des liens (son gros segment n'a pas l'index du
+  format 13) jusqu'à une fusion complète (`compact`) ou un nouvel import.
+- [ ] Accueil bimodal à 5 000 éléments (environ 650 ou 1 100 ms), avant comme après la série : cause non
+  établie.
+- [ ] Le chargeur de développement des fadettes (`src/dev/massFadettes.ts`) ne déclare pas l'index de
+  date : son coût à l'import n'est pas dans le banc de masse de ZN (mesuré à part : 6,2 s pour 1 M de
+  lignes construites après coup).
+- [ ] Traductions des 10 langues autres que le français non relues ; test ANB de ZN qui lit une pièce privée absente de la copie.
