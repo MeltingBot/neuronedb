@@ -17,7 +17,7 @@ import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { setBlockCompression } from './storage/writer';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
-import { FILE_ROLES, indexFileNames, NAME_CACHE_ENTRIES, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
+import { NAME_CACHE_ENTRIES, segmentFileNames, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { decodeValue, encodedOfKey, encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, valueAt, type Condition, type Scalar } from './indexes/fields';
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr, type PointWhere } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
@@ -806,17 +806,14 @@ export class Engine {
 
   /** Fichiers d'un segment et de ses index annexes. */
   private static segmentFiles(m: SegmentMeta): string[] {
-    return [...FILE_ROLES.map((r) => m.files[r]), ...Object.values(m.indexes ?? {}).flatMap(indexFileNames)];
+    return segmentFileNames(m);
   }
 
   private async removeOrphans(): Promise<void> {
     const live = new Set<string>(['manifest-0', 'manifest-1', ...this.unpublished]);
     if (this.body.journal !== null) live.add(this.body.journal);
     for (const { segments } of Object.values(this.body.collections)) {
-      for (const meta of segments) {
-        for (const role of FILE_ROLES) live.add(meta.files[role]);
-        for (const f of Object.values(meta.indexes ?? {})) for (const name of indexFileNames(f)) live.add(name);
-      }
+      for (const meta of segments) for (const name of segmentFileNames(meta)) live.add(name);
     }
     for (const seg of this.retained.keys()) for (const f of Engine.segmentFiles(seg.meta)) live.add(f); // images figées
     for (const name of await this.dir.list()) if (!live.has(name)) await this.dir.remove(name);

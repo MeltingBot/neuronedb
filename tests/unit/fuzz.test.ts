@@ -17,7 +17,7 @@ import { DEFAULT_EDGE_FIELDS, Engine, type Doc, type EngineOptions } from '../..
 import { NeuroneDBError } from '../../src/errors';
 import { MemoryDir } from '../../src/storage/fs';
 import { Manifest } from '../../src/storage/manifest';
-import { indexFileNames, type SegmentMeta } from '../../src/storage/segment';
+import { segmentFileNames, type SegmentMeta } from '../../src/storage/segment';
 
 const CASES = Number(process.env.FUZZ_CASES ?? 300);
 const OPTS: EngineOptions = { blockBytes: 512, deltaMaxRows: 200, maxSegments: 4, bulkChunkDocs: 300 };
@@ -246,7 +246,7 @@ describe('Fuzzing des décodeurs', () => {
     const body = found!.body;
     const segs = Object.values(body.collections).flatMap((c) => c.segments);
     expect(segs.length).toBeGreaterThan(2);
-    const files = segs.flatMap((s) => [...Object.values(s.files), ...Object.values(s.indexes ?? {}).flatMap(indexFileNames)]);
+    const files = segs.flatMap(segmentFileNames);
     // La base intacte passe toutes les opérations.
     expect((await exercise(clone(base, names))).bad).toEqual([]);
     const rng = createRng('fuzz', 'cas');

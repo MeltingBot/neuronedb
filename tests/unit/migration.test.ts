@@ -41,6 +41,7 @@ function referenced(body: Body): Set<string> {
   for (const c of Object.values(body.collections)) {
     for (const s of c.segments) {
       for (const f of Object.values(s.files)) live.add(f);
+      if (s.origins) live.add(s.origins.bits).add(s.origins.rows);
       for (const i of Object.values(s.indexes ?? {})) for (const f of indexFileNames(i)) live.add(f);
     }
   }
@@ -126,7 +127,7 @@ describe('Format et migrations', () => {
   }
 
   for (const variant of ['clair', 'cle'] as const) {
-    for (const from of [9, 10, 11]) {
+    for (const from of [9, 10, 11, 12]) {
       it(`${variant} : la base figée au format ${from}, migrée au format ${FORMAT_VERSION} par les vraies étapes (rien réécrit), identique`, async () => {
         const key = variant === 'cle' ? FIXTURE_KEY : null;
         const dir = await fixture(from, variant);

@@ -8,7 +8,7 @@ import { DEFAULT_EDGE_FIELDS, Engine, type Doc, type EngineOptions, type WriteOp
 import { NeuroneDBError } from '../../src/errors';
 import { MemoryDir, OpfsDir } from '../../src/storage/fs';
 import { Manifest } from '../../src/storage/manifest';
-import { indexFileNames, type SegmentMeta } from '../../src/storage/segment';
+import { segmentFileNames, type SegmentMeta } from '../../src/storage/segment';
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 17 + 29) & 0xff);
 interface Body {
@@ -22,8 +22,7 @@ async function referenced(dir: MemoryDir, key: Uint8Array | null): Promise<Set<s
   if (body.journal !== null) live.add(body.journal);
   for (const c of Object.values(body.collections)) {
     for (const s of c.segments) {
-      for (const f of Object.values(s.files)) live.add(f);
-      for (const i of Object.values(s.indexes ?? {})) for (const f of indexFileNames(i)) live.add(f);
+      for (const f of segmentFileNames(s)) live.add(f);
     }
   }
   return live;

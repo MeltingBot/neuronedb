@@ -96,7 +96,8 @@ function checkMeta(meta: SegmentMeta): void {
     FILE_ROLES.every((r) => typeof meta.files[r] === 'string') &&
     new Set(FILE_ROLES.map((r) => meta.files[r])).size === FILE_ROLES.length &&
     (meta.indexes === undefined || (typeof meta.indexes === 'object' && meta.indexes !== null)) &&
-    (meta.stripped === undefined || (Array.isArray(meta.stripped) && meta.stripped.every((p) => typeof p === 'string' && p !== '')));
+    (meta.stripped === undefined || (Array.isArray(meta.stripped) && meta.stripped.every((p) => typeof p === 'string' && p !== ''))) &&
+    (meta.origins === undefined || (typeof meta.origins === 'object' && meta.origins !== null && typeof meta.origins.bits === 'string' && typeof meta.origins.rows === 'string'));
   if (!ok) throw new NeuroneDBError('CORRUPT', 'Description de segment invalide dans le manifeste');
 }
 
@@ -169,6 +170,65 @@ export interface SegmentMeta {
   minKey: number;
   maxKey: number;
   files: Record<FileRole, string>;
+  /**
+   * Index inverse des arêtes (format 13, décision 34) : `bits`, un bit par entrée du CSR (1 : l'entrée
+   * origine d'une arête) ; `rows`, pour chaque entrée origine dans l'ordre du CSR, la ligne de son arête
+   * (u32). Une arête se retrouve ainsi par son entrée sans relire `docPos`. Absent : segment d'avant le
+   * format 13 (relu par `docPos` jusqu'à sa prochaine fusion), ou sans arête.
+   */
+  origins?: { bits: string; rows: string };
+}
+
+/** Fichiers d'un segment, index annexes compris : ceux que la base garde tant qu'il est publié. */
+export function segmentFileNames(m: SegmentMeta): string[] {
+  return [
+    ...FILE_ROLES.map((r) => m.files[r]),
+    ...(m.origins ? [m.origins.bits, m.origins.rows] : []),
+    ...Object.values(m.indexes ?? {}).flatMap(indexFileNames),
+  ];
+}
+
+/** Entrées du CSR par repère de rang (un compte cumulé des entrées origines tous les RANK_STEP). */
+const RANK_STEP = 512;
+
+/** Bit de l'entrée k. */
+const bitAt = (bits: Uint8Array, k: number) => (bits[k >>> 3]! & (1 << (k & 7))) !== 0;
+
+/** Nombre de bits à 1 d'un octet. */
+const POP = Uint8Array.from({ length: 256 }, (_, i) => {
+  let n = 0;
+  for (let x = i; x > 0; x >>= 1) n += x & 1;
+  return n;
+});
+
+/**
+ * L'index inverse d'un segment d'arêtes (format 13) à partir de `docPos` (ligne → entrée origine) :
+ * le bit de chaque entrée origine, et la ligne de chacune dans l'ordre du CSR.
+ */
+export function originIndex(docPos: Uint32Array, entries: number): { bits: Uint8Array; rows: Uint32Array } {
+  const NONE = 0xffffffff;
+  const inv = new Uint32Array(entries).fill(NONE);
+  for (let row = 0; row < docPos.length; row++) {
+    const k = docPos[row]!;
+    if (inv[k] !== NONE) throw new NeuroneDBError('CORRUPT', 'Entrée du CSR origine de deux arêtes');
+    inv[k] = row;
+  }
+  return compactOrigins(inv);
+}
+
+/** Bits et lignes des entrées origines d'un inverse dense (entrée → ligne, 0xffffffff : pas une origine). */
+export function compactOrigins(inv: Uint32Array): { bits: Uint8Array; rows: Uint32Array } {
+  const bits = new Uint8Array(Math.ceil(inv.length / 8));
+  let count = 0;
+  for (let k = 0; k < inv.length; k++) if (inv[k] !== 0xffffffff) count++;
+  const rows = new Uint32Array(count);
+  let r = 0;
+  for (let k = 0; k < inv.length; k++) {
+    if (inv[k] === 0xffffffff) continue;
+    bits[k >>> 3]! |= 1 << (k & 7);
+    rows[r++] = inv[k]!;
+  }
+  return { bits, rows };
 }
 
 const encoder = new TextEncoder();
@@ -590,8 +650,14 @@ export async function writeSegment(dir: Dir, ring: KeyRing | null, blockBytes: n
   };
   const files = {} as Record<FileRole, string>;
   for (const role of FILE_ROLES) files[role] = await writeSealed(dir, ring, blockBytes, contents[role]);
+  // Index inverse des arêtes (format 13) : l'arête d'une entrée origine sans relire docPos
+  let origins: SegmentMeta['origins'];
+  if (m > 0) {
+    const o = originIndex(docPos, 2 * m);
+    origins = { bits: await writeSealed(dir, ring, blockBytes, o.bits), rows: await writeSealed(dir, ring, blockBytes, bytesOf(o.rows)) };
+  }
   // Segment sans arête (il ne porte que des masques) : bornes vides, mais finies pour le JSON du manifeste.
-  return { kind: 'edges', id: opaqueName(), n, edges: m, docs: d, hasBodies, minKey: m === 0 ? 0 : g.minKey, maxKey: m === 0 ? -1 : g.maxKey, files };
+  return { kind: 'edges', id: opaqueName(), n, edges: m, docs: d, hasBodies, minKey: m === 0 ? 0 : g.minKey, maxKey: m === 0 ? -1 : g.maxKey, files, ...(origins ? { origins } : {}) };
 }
 
 /** Segment ouvert : fichiers paginés, plus ce qui reste résident (offsets du CSR, bornes de l'index trié). */
@@ -682,11 +748,50 @@ export class Segment {
         for (const i of indexes.values()) i.close();
         throw err;
       }
-      return new Segment(meta, cache, paged, handles, offsets, fence, docFence, nameCap, masks, bloom, indexes);
+      const seg = new Segment(meta, cache, paged, handles, offsets, fence, docFence, nameCap, masks, bloom, indexes);
+      if (meta.origins !== undefined) {
+        // Index inverse (format 13) : les bits résidents (ils servent aussi d'outEntries), les lignes paginées
+        const open = async (name: string) => {
+          const f = await dir.open(name, false);
+          handles.push(f);
+          return cache.add(f, await fileCipher(ring, name), name);
+        };
+        const bitsFile = await open(meta.origins.bits);
+        const rowsFile = await open(meta.origins.rows);
+        if (bitsFile.bytes !== Math.ceil((2 * e) / 8) || rowsFile.bytes !== 4 * e) throw new NeuroneDBError('CORRUPT', 'Index inverse des arêtes incohérent avec le manifeste');
+        const bits = new Uint8Array(bitsFile.bytes);
+        await cache.read([{ file: bitsFile, from: 0, to: bits.length, out: bits, outAt: 0 }]);
+        const rank = new Uint32Array(Math.ceil((2 * e) / RANK_STEP) + 1);
+        let count = 0;
+        for (let k = 0; k < 2 * e; k++) {
+          if (k % RANK_STEP === 0) rank[k / RANK_STEP] = count;
+          if (bitAt(bits, k)) count++;
+        }
+        if (count !== e) throw new NeuroneDBError('CORRUPT', 'Index inverse des arêtes : une entrée origine par arête attendue');
+        seg.outBits = bits;
+        seg.originRank = rank;
+        seg.originRows = rowsFile;
+      }
+      return seg;
     } catch (err) {
       for (const h of handles) h.close();
       throw err;
     }
+  }
+
+  /** Index inverse (format 13) : rang cumulé des entrées origines tous les RANK_STEP, et lignes paginées. */
+  private originRank: Uint32Array | null = null;
+  private originRows: PagedFile | null = null;
+
+  /** Rang de l'entrée origine k parmi les entrées origines (ordre du CSR) : repère, puis les bits qui suivent. */
+  private rankOf(k: number): number {
+    const bits = this.outBits!;
+    const base = Math.floor(k / RANK_STEP) * RANK_STEP;
+    let r = this.originRank![base / RANK_STEP]!;
+    let i = base;
+    for (; i + 8 <= k; i += 8) r += POP[bits[i >>> 3]!]!;
+    for (; i < k; i++) if (bitAt(bits, i)) r++;
+    return r;
   }
 
   /** Octets résidents en permanence (hors cache). */
@@ -696,7 +801,8 @@ export class Segment {
     // Cache d'identifiants : anneau, et deux entrées de Map par nom gardé (chaîne comprise)
     let names = this.order.byteLength;
     for (const v of this.nameOf.values()) names += 2 * (40 + v.length + 24);
-    return this.offsets.byteLength + this.fence.residentBytes + this.docFence.residentBytes + this.bloom.bytes + idx + names;
+    const origins = (this.originRank?.byteLength ?? 0) + (this.originRank !== null ? (this.outBits?.byteLength ?? 0) : 0);
+    return this.offsets.byteLength + this.fence.residentBytes + this.docFence.residentBytes + this.bloom.bytes + idx + names + origins;
   }
 
   close(): void {
@@ -1007,6 +1113,19 @@ export class Segment {
    * entrée partagée par plusieurs documents (outEntries) les rend tous.
    */
   async rowsOfEntries(positions: ReadonlySet<number>): Promise<{ rows: number[]; entries: number[] }> {
+    if (this.originRank !== null && this.originRows !== null && this.outBits !== null) {
+      // Index inverse (format 13) : la ligne de chaque entrée origine par son rang, une lecture chacune
+      const bits = this.outBits;
+      const wanted = [...positions].filter((k) => k >= 0 && k < 8 * bits.length && bitAt(bits, k));
+      const found = new Uint32Array(wanted.length);
+      await this.cache.read(wanted.map((k, i) => {
+        const r = this.rankOf(k);
+        return { file: this.originRows!, from: r * 4, to: r * 4 + 4, out: bytesOf(found), outAt: i * 4 };
+      }));
+      checkBelow(found, this.meta.docs, 'Ligne hors du segment');
+      const order = wanted.map((_, i) => i).sort((x, y) => found[x]! - found[y]!);
+      return { rows: order.map((i) => found[i]!), entries: order.map((i) => wanted[i]!) };
+    }
     await this.outEntries();
     let want = positions.size;
     for (const p of positions) want += this.sharedExtra.get(p) ?? 0;

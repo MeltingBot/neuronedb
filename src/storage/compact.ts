@@ -16,7 +16,7 @@ import { writeNgramIndex } from './ngrams';
 import { rowValue, setVector, stripVectors, VectorIndex, VectorWriter, type VectorPath } from './vectors';
 import { BloomFilter } from './bloom';
 import type { Dir } from './fs';
-import { checkRows, FENCE, parseBody, opaqueName, SortedIndex, type FileRole, type IndexFiles, type Segment, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './segment';
+import { checkRows, compactOrigins, FENCE, parseBody, opaqueName, SortedIndex, type FileRole, type IndexFiles, type Segment, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './segment';
 import { StreamWriter } from './writer';
 
 const encoder = new TextEncoder();
@@ -457,6 +457,12 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   for (const spec of opts.indexes) if (spec.kind === 'vector') vectors.push({ spec, parts: parsePath(spec.path), w: await VectorWriter.create(ws.dir, ws.ring, ws.blockBytes, spec.dims) });
   ws.vectors.push(...vectors.map((v) => v.w));
   let docs = 0;
+  // Index inverse (format 13) : la ligne de chaque entrée origine, en mémoire (4 octets par entrée, comme
+  // entryMap), écrit après les documents
+  const originOf = opts.edges ? new Uint32Array(entries).fill(NONE) : null;
+  // Une entrée origine de deux arêtes (segment fusionné avant le correctif des triplets, décision 32) :
+  // le segment fusionné est écrit sans index inverse, relu par docPos qui tolère ce partage
+  let sharedOrigin = false;
   // Entrées de secours déjà prises, par triplet
   const taken = sources.map(() => new Map<string, number>());
   // Documents à relire (versions masquées comprises) : la borne de l'avancement
@@ -528,6 +534,8 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
         taken[live.s]!.set(triplet, n + 1);
         if (np === NONE) throw new NeuroneDBError('CORRUPT', `Compaction : arête visible ${min} sans entrée dans le CSR`);
       }
+      if (originOf![np] !== NONE) sharedOrigin = true;
+      originOf![np] = docs;
       docPos.push(np);
     }
     docs++;
@@ -542,6 +550,12 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
   [files.docBytes, files.docOffsets] = ids.names;
   files.docFence = await ws.whole(encoder.encode(JSON.stringify(ids.fence)));
   files.docPos = docPos.w.name;
+  let origins: SegmentMeta['origins'];
+  if (originOf !== null && docs > 0 && !sharedOrigin) {
+    const o = compactOrigins(originOf);
+    originOf.fill(0);
+    origins = { bits: await ws.whole(o.bits), rows: await ws.whole(new Uint8Array(o.rows.buffer)) };
+  }
   if (bodies !== null) [files.bodyBytes, files.bodyOffsets] = bodies.names;
   else {
     files.bodyBytes = await ws.whole(new Uint8Array(0));
@@ -618,5 +632,6 @@ async function merge(ws: Writers, sources: MergeSource[], opts: MergeOptions): P
     maxKey: entries === 0 ? -1 : maxKey,
     files,
     indexes,
+    ...(origins ? { origins } : {}),
   };
 }

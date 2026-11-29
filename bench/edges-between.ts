@@ -82,14 +82,19 @@ try {
   const targets = Array.from({ length: SAMPLES }, (_, k) => peer((k * 7919) % P));
   const oldMs: number[] = [];
   const newMs: number[] = [];
+  // Chaque méthode sur tous les échantillons, l'une après l'autre : l'une ne vide pas le cache de l'autre
+  const got = new Map<string, number>();
   for (const p of targets) {
-    let t = performance.now();
-    const o = await oldFirstPage(db, 'dev', p, LIMIT);
-    oldMs.push(performance.now() - t);
-    t = performance.now();
+    const t = performance.now();
     const n = await db.edgesBetween('e', 'dev', p, { limit: LIMIT });
     newMs.push(performance.now() - t);
-    if (n.edges.length !== Math.min(LIMIT, o)) throw new Error(`Pages différentes pour ${p} : ${n.edges.length} contre ${o}`);
+    got.set(p, n.edges.length);
+  }
+  for (const p of targets) {
+    const t = performance.now();
+    const o = await oldFirstPage(db, 'dev', p, LIMIT);
+    oldMs.push(performance.now() - t);
+    if (got.get(p) !== Math.min(LIMIT, o)) throw new Error(`Pages différentes pour ${p} : ${got.get(p)} contre ${o}`);
   }
   // Tout un fil, page par page
   const threadMs: number[] = [];
@@ -129,7 +134,7 @@ try {
     date, machine, versions: { neuronedb: '0.0.0' }, params: { edges: N, peers: P, samples: SAMPLES, limit: LIMIT },
     notes: [
       'Base chiffrée sur disque, cache par défaut (64 Mio). Un nœud dev porte toutes les arêtes ; trois arêtes par seconde.',
-      'old : la lecture de ZN avant le contrat 5 (edgesAmong sur des fenêtres coupées en deux), ids seulement ; edgesBetween : une page, ids et dates.',
+      'old : la lecture de ZN avant le contrat 5 (edgesAmong sur des fenêtres coupées en deux), ids seulement ; edgesBetween : une page, ids et dates. Depuis le format 13, chaque méthode est mesurée sur tous les échantillons à la suite (avant : alternées, l’une vidait le cache de l’autre).',
       'Temps en ms ; p50, p95 et max sur les échantillons.',
     ],
     cases: out,
