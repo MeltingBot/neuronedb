@@ -31,3 +31,10 @@ export function unpackAdjacent(ids: readonly string[], p: PackedAdjacent): [stri
   for (let k = 0; k < ids.length; k++) for (let j = 0; j < p.counts[k]!; j++) out[at] = [ids[k]!, p.neighbors[at++]!];
   return out;
 }
+
+/** entriesOf : entrées par requête par défaut. */
+export const ENTRIES_LIMIT = 10_000;
+/** entriesOf : entrées rendues au plus par appel, toutes requêtes confondues ; au-delà, l'appel est refusé. */
+export const ENTRIES_MAX = 1_000_000;
+/** entriesOf : requêtes au plus par appel. */
+export const ENTRIES_REQUESTS_MAX = 100_000;

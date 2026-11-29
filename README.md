@@ -28,7 +28,7 @@ l'application.
   - plein texte (`search`).
 - **Graphe** : une collection peut être déclarée d'arêtes (`from`, `to`, date facultative). Voisinage
   sur plusieurs sauts, plus court chemin, atteignables depuis un ensemble, sous-graphe induit,
-  correspondants d'un nœud avec le sens, histogramme dans le temps, nœuds au voisinage proche
+  correspondants d'un nœud avec le sens, arêtes de plusieurs nœuds en un appel (voisin, date, sens), histogramme dans le temps, nœuds au voisinage proche
   (`similarNodes`) ; fenêtres de temps partout.
 - **Vecteurs** (`similar`, `similarText`) : les plus proches voisins de vecteurs calculés par l'hôte,
   gardés quantifiés (int8), préfiltrés par des ids ou une requête.

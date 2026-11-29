@@ -63,6 +63,7 @@ await db.neighbors('calls', id, { depth, window, limit });
 await db.path('calls', a, b, { maxDepth, window });  // plus court chemin (nœuds, extrémités comprises) ou null
 await db.edgesAmong('calls', ids, { window });      // arêtes entre ces nœuds (sous-graphe induit), ids triés
 await db.edgesBetween('calls', a, b, { limit, after }); // arêtes entre deux nœuds, par date puis id, { edges, next } (curseur)
+await db.entriesOf('calls', [{ id: a, window: [t0, t1] }], { direction: 'out' }); // voisin, date et sens des arêtes, sans id, en colonnes { nbr, at, out, starts, truncated }
 await db.scan('fiches', { limit, after });          // parcours complet sans index, ordre des ids ; { docs, next }
 for await (const docs of db.exportCollection('fiches', { batch })) {} // export en flux (lots), cohérent (image figée), pour un ZIP
 await db.collections();                             // [{ name, edges, indexes }] : de quoi recréer les collections

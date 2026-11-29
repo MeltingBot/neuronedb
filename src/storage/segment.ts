@@ -1310,6 +1310,45 @@ export class Segment {
   }
 
   /**
+   * Plage du nœud `u` bornée à la fenêtre [w0, w1] : la position (dans le CSR) de sa première entrée
+   * copiée, puis voisins et dates des seules entrées de la fenêtre. La plage est triée par date : ses
+   * deux bornes se trouvent par dichotomie (quelques blocs lus), sans copier le reste. Une fenêtre infinie
+   * des deux côtés copie toute la plage, comme `ranges`.
+   */
+  async rangeIn(u: number, w0: number, w1: number): Promise<{ first: number; nbr: Uint32Array; t: Float64Array }> {
+    const start = this.offsets[u]!;
+    const end = this.offsets[u + 1]!;
+    const one = new Float64Array(1);
+    // Première position de [start, end) dont la date vérifie `past` (faux puis vrai le long de la plage)
+    const bound = async (past: (x: number) => boolean): Promise<number> => {
+      let lo = start;
+      let hi = end;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        await this.cache.read([{ file: this.paged.t, from: mid * 8, to: mid * 8 + 8, out: bytesOf(one), outAt: 0 }]);
+        checkTimes(one);
+        if (past(one[0]!)) hi = mid;
+        else lo = mid + 1;
+      }
+      return lo;
+    };
+    const lo = w0 === -Infinity ? start : await bound((x) => x >= w0);
+    const hi = w1 === Infinity ? end : await bound((x) => x > w1);
+    const n = Math.max(0, hi - lo);
+    const nbr = new Uint32Array(n);
+    const t = new Float64Array(n);
+    if (n > 0) {
+      await this.cache.read([
+        { file: this.paged.nbr, from: lo * 4, to: hi * 4, out: bytesOf(nbr), outAt: 0 },
+        { file: this.paged.t, from: lo * 8, to: hi * 8, out: bytesOf(t), outAt: 0 },
+      ]);
+      checkBelow(nbr, this.meta.n, 'Voisin hors du dictionnaire');
+      checkTimes(t, Uint32Array.of(0, n));
+    }
+    return { first: lo, nbr, t };
+  }
+
+  /**
    * Entrées du CSR du nœud `u` à la date `t` : leur position et leur voisin, sans copier sa plage. Une
    * dichotomie sur les horodatages (la plage est triée par date, quelques blocs lus), puis les entrées
    * de cette date lues par paquets. Sert à retrouver l'entrée origine d'une arête vue depuis son autre
