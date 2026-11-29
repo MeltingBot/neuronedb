@@ -36,11 +36,22 @@ try {
     check(JSON.stringify((await db.inBox('elements', 'canevas', { minX: 0, minY: -10, maxX: 100, maxY: 0 })).docs.map((d) => d.id)) === '["e1"]', 'inBox');
     check(JSON.stringify((await db.inWindow('elements', 'chrono', [150, 600])).docs.map((d) => d.id)) === '["e1","e2"]', 'inWindow');
     check(JSON.stringify((await db.search('elements', 'texte', 'emilie dup')).docs.map((d) => d.id)) === '["e1"]', 'search');
+    check(JSON.stringify(await db.edgesBetween('liens', 'B', 'A')) === '{"edges":[{"id":"l1","at":1000}],"next":null}', 'edgesBetween');
+    check(JSON.stringify(await db.edgesBetween('liens', 'C', 'B', { limit: 1 })) === '{"edges":[{"id":"l2","at":null}],"next":null}', 'edgesBetween sans date');
   };
   await verify();
   await db.flush();
   await db.compact('liens');
   await verify();
+  // Écriture conditionnelle : écrite si le document attendu est tel que lu, CONFLICT sinon (rien d'écrit)
+  const zoe = await db.get('elements', 'e3');
+  await db.writeMany([{ collection: 'elements', put: [{ ...zoe, label: 'Zoé B.' }], expect: [{ id: 'e3', doc: zoe }] }]);
+  const stale = await db.writeMany([{ collection: 'elements', put: [{ ...zoe, label: 'Zoé C.' }], expect: [{ id: 'e3', doc: zoe }] }]).then(
+    () => null,
+    (e) => `${e.code}:${JSON.stringify(e.info?.ids)}`,
+  );
+  check(stale === 'CONFLICT:["e3"]' && (await db.get('elements', 'e3')).label === 'Zoé B.', `écriture conditionnelle : ${stale}`);
+  await db.putMany('elements', [zoe]);
   await db.close();
   db = await NeuroneDB.open({ name, key });
   await verify();
