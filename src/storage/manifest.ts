@@ -105,6 +105,8 @@ export class Manifest<T> {
           const wrapped = unb64(h.wrappedKey ?? '');
           const ring = await KeyRing.unwrap(key, wrapped);
           const cipher = await ring.cipher('manifest');
+          // Corps plus court que nonce et étiquette (écriture déchirée) : emplacement corrompu, on essaie l'autre
+          if (c.body.length < cipher.nonceBytes + cipher.tagBytes) continue;
           const plain = new Uint8Array(c.body.length - cipher.nonceBytes - cipher.tagBytes);
           try {
             await cipher.open(c.body, c.headerBytes, plain);

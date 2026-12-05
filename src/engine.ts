@@ -1277,7 +1277,8 @@ export class Engine {
     this.journalText = 0;
     old.close();
     this.afterFlushPublish?.();
-    await this.dir.remove(old.name);
+    // L'état en mémoire suit le manifeste publié avant toute suppression : un échec plus loin ne laisse
+    // pas un segment publié inconnu ici (le vidage suivant réécrirait le delta : deux versions visibles).
     for (const [name, meta] of written) {
       const c = this.colls.get(name)!;
       c.meta = collections[name]!;
@@ -1287,6 +1288,8 @@ export class Engine {
       c.clearDelta();
     }
     this.lastFlushed = [...written.keys()];
+    // Plus référencé : s'il ne part pas maintenant, il part à la prochaine ouverture (removeOrphans)
+    await this.dir.remove(old.name).catch(() => {});
   }
 
   /**
