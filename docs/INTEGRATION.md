@@ -169,7 +169,7 @@ const stop = db.onLeaderChange(() => { /* recréer idSet, abonnements, chargemen
   un symbole, un bigint, `NaN` ou `Infinity`, `undefined` dans une liste, un objet d'une autre classe ;
   rien n'est écrit du lot. Une propriété `undefined` vaut une propriété absente.
 - **Demi-paire de substitution isolée** (un emoji coupé par un `slice`) : remplacée par U+FFFD dans
-  les documents écrits, comme dans les ids et valeurs cherchés (décision 38). La relecture rend U+FFFD
+  les documents écrits, comme dans les ids et valeurs cherchés et les déclarations d'index (décision 38). La relecture rend U+FFFD
   à sa place ; une recherche faite avec la chaîne d'origine retrouve le document. Une paire valide n'est
   pas touchée.
 - **Imports massifs** (ForeNeurone) : `bulkLoad` sur une collection **neuve ou vide**, par lots de

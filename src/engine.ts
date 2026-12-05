@@ -2106,6 +2106,7 @@ export class Engine {
    * segment, l'index est construit en mémoire (comme un chargement en masse).
    */
   private async declareIndex(collection: string, spec: IndexSpec): Promise<void> {
+    spec = wellFormedValue(spec); // chemins, noms et valeurs filtrées comparés aux documents nettoyés
     const c = this.existing(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     const key = specKey(spec);
@@ -2226,6 +2227,8 @@ export class Engine {
    * l'index plein texte de ce nom (`path` est alors son nom), pour le redéclarer sur d'autres champs.
    */
   async dropIndex(collection: string, path: string, opts: IndexExpr & { kind?: 'field' | 'ngram' | 'words' | 'geo' | 'text' | 'point' | 'vector'; discard?: boolean } = {}): Promise<boolean> {
+    path = wellFormed(path);
+    opts = wellFormedValue(opts);
     const c = this.existing(collection);
     if (this.loading.has(collection)) throw new NeuroneDBError('INVALID', `Chargement en masse en cours : ${collection}`);
     const { fallback, pick, cast, keyed } = opts;
@@ -2384,6 +2387,7 @@ export class Engine {
    * ce début peut alors ressortir d'une page à l'autre. Pagination : `after` ← `next` (`limit` 100).
    */
   async search(collection: string, name: string, text: string, q: { limit?: number; after?: string | null; prefix?: boolean; rank?: boolean } = {}): Promise<{ docs: Doc[]; next: string | null; scores?: number[]; partial?: true }> {
+    name = wellFormed(name);
     text = wellFormed(text);
     const c = this.existing(collection);
     const spec = this.spec(c, 'text', (s) => s.name === name, `search ${name}`);
@@ -2529,6 +2533,7 @@ export class Engine {
    * sont relus et renotés en flottants, versions masquées écartées.
    */
   async similar(collection: string, name: string, vector: ArrayLike<number>, opts: { k?: number; among?: string[]; where?: QueryExpr } = {}): Promise<{ ids: string[]; scores: number[]; partial?: true }> {
+    name = wellFormed(name);
     opts = wellFormedValue(opts);
     const c = this.existing(collection);
     const spec = this.spec(c, 'vector', (x) => x.name === name, `similar ${name}`);
@@ -3512,6 +3517,8 @@ export class Engine {
    * COUNT_BY_DISTINCT_MAX valeurs, le comptage s'arrête (`tooMany`, sans groupe).
    */
   async countBy(collection: string, path: string, q: { limit?: number; idSet?: string } & { fold?: Fold } & IndexExpr = {}): Promise<{ groups: { value: Scalar; count: number }[]; distinct: number; total: number; tooMany: boolean; folded: boolean }> {
+    path = wellFormed(path);
+    q = wellFormedValue(q);
     const c = this.existing(collection);
     if (typeof path !== 'string') throw new NeuroneDBError('INVALID', 'countBy : chemin attendu');
     const { limit: _limit, idSet: _idSet, ...index } = q;
@@ -3687,6 +3694,7 @@ export class Engine {
    * très long intervalle dans un segment y fait balayer plus loin en arrière (borne : sa durée).
    */
   async inWindow(collection: string, name: string, window: TimeWindow, q: { limit?: number; after?: string | null } = {}): Promise<{ docs: Doc[]; next: string | null }> {
+    name = wellFormed(name);
     const c = this.existing(collection);
     checkWindow(window);
     const spec = this.spec(c, 'interval', (s) => s.name === name, `inWindow ${name}`);
@@ -3725,6 +3733,7 @@ export class Engine {
    * y en avait davantage. Pas de curseur : la courbe de chaque segment n'a pas d'ordre global.
    */
   async inBox(collection: string, name: string, rect: Rect, q: { limit?: number; idSet?: string } = {}): Promise<{ docs: Doc[]; truncated: boolean }> {
+    name = wellFormed(name);
     const c = this.existing(collection);
     const spec = this.spec(c, 'point', (s) => s.name === name, `inBox ${name}`);
     const limit = Engine.limitOf(q.limit, 1000, 100_000, 'inBox');
@@ -3766,6 +3775,7 @@ export class Engine {
    * écartées). `cols` et `rows` : de 1 à 4 096, 2^20 cases au plus.
    */
   async gridCount(collection: string, name: string, rect: Rect, grid: { cols: number; rows: number }, q: { idSet?: string } = {}): Promise<{ counts: Uint32Array; total: number }> {
+    name = wellFormed(name);
     const c = this.existing(collection);
     const spec = this.spec(c, 'point', (s) => s.name === name, `gridCount ${name}`);
     const among = q.idSet === undefined ? null : this.idSetOf(q.idSet, 'gridCount');

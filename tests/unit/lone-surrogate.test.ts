@@ -11,6 +11,7 @@ import { MemoryDir } from '../../src/storage/fs';
 const HALF = 'ab\ud83d'; // demi-paire haute en fin de chaîne
 const LOW = '\ude00cd'; // demi-paire basse en tête
 const ID = 'x\ud83d';
+const BOX = { minX: -10, minY: -10, maxX: 10, maxY: 10 };
 const CLEAN = (s: string) => s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '�');
 
 async function observe(db: Engine) {
@@ -30,6 +31,11 @@ async function observe(db: Engine) {
     scan: (await db.scan('c', { limit: 100 })).docs,
     neighbors: await db.neighbors('e', HALF),
     neighborsBack: await db.neighbors('e', 'b'),
+    contacts: (await db.contacts('e', HALF)).contacts.map((c) => c.id),
+    path: await db.path('e', HALF, 'b'),
+    edgesBetween: (await db.edgesBetween('e', HALF, 'b')).edges.map((e) => e.id),
+    inBox: ids(await db.inBox('c', 'pts', BOX)),
+    inBoxSet: ids(await db.inBox('c', 'all', BOX, { idSet: db.idSet([ID]) })),
   };
 }
 
@@ -41,17 +47,19 @@ describe('demi-paire de substitution isolée', () => {
       await db.ensureCollection('c');
       await db.ensureIndex('c', 'g');
       await db.ensureIndex('c', 'tags');
+      await db.ensurePointIndex('c', 'pts', { x: 'x', y: 'y', where: { path: 'g', equals: HALF } }); // un index par valeur
+      await db.ensurePointIndex('c', 'all', { x: 'x', y: 'y' });
       await db.ensureCollection('e', { edges: DEFAULT_EDGE_FIELDS });
       await db.putMany('c', [
-        { id: ID, g: HALF, tags: [HALF, 'ok'], p: { n: LOW } },
-        { id: 'y', g: LOW, tags: [], emoji: 'é😀' },
+        { id: ID, g: HALF, tags: [HALF, 'ok'], p: { n: LOW }, x: 1, y: 1 },
+        { id: 'y', g: LOW, tags: [], emoji: 'é😀', x: 2, y: 2 },
       ]);
       await db.putMany('e', [{ id: 'l1', from: HALF, to: 'b', at: 1 }]);
 
       const before = await observe(db);
-      expect(before.get).toEqual({ id: CLEAN(ID), g: CLEAN(HALF), tags: [CLEAN(HALF), 'ok'], p: { n: CLEAN(LOW) } });
+      expect(before.get).toEqual({ id: CLEAN(ID), g: CLEAN(HALF), tags: [CLEAN(HALF), 'ok'], p: { n: CLEAN(LOW) }, x: 1, y: 1 });
       expect(before.getClean).toEqual(before.get);
-      expect(before.getMany).toEqual([before.get, { id: 'y', g: CLEAN(LOW), tags: [], emoji: 'é😀' }]);
+      expect(before.getMany).toEqual([before.get, { id: 'y', g: CLEAN(LOW), tags: [], emoji: 'é😀', x: 2, y: 2 }]);
       expect(before.find).toEqual([CLEAN(ID)]);
       expect(before.findLow).toEqual(['y']);
       expect(before.findTag).toEqual([CLEAN(ID)]);
@@ -59,6 +67,11 @@ describe('demi-paire de substitution isolée', () => {
       expect(before.queryId).toEqual([CLEAN(ID)]);
       expect(before.neighbors).toEqual(['b']);
       expect(before.neighborsBack).toEqual([CLEAN(HALF)]);
+      expect(before.contacts).toEqual(['b']);
+      expect(before.path).toEqual([CLEAN(HALF), 'b']);
+      expect(before.edgesBetween).toEqual(['l1']);
+      expect(before.inBox).toEqual([CLEAN(ID)]);
+      expect(before.inBoxSet).toEqual([CLEAN(ID)]);
 
       await db.flush();
       expect(await observe(db)).toEqual(before);
