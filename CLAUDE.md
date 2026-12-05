@@ -40,7 +40,7 @@ NeuroneDB → n'importe JAMAIS rien de ZN, ni d'aucun plugin
 - `open({ key })` accepte une **clé brute** de 32 octets, ou aucune clé. **NeuroneDB ne dérive jamais de clé et ne gère aucun mot de passe.**
 - Y.js reste la source de vérité : NeuroneDB est une persistance et un moteur d'index, sans notion de CRDT. Écritures en lot idempotentes.
 - **Package ESM, `sideEffects: false`, rien n'est chargé à l'import** ; le Worker n'est créé qu'à `open()`. Aucun WASM.
-- Une base n'est ouverte que par un onglet : le second reçoit `BUSY` tout de suite.
+- Une base n'est ouverte que par un onglet : le second reçoit `BUSY` tout de suite, sauf en mode partagé (`open({ shared: true })`, DESIGN décision 36), où il passe par l'onglet meneur.
 - Mêmes versions que ZN : TypeScript ~5.9, Vite 7 (mode bibliothèque), Vitest 4, Playwright. Aucune dépendance à React.
 
 ## Principes d'architecture

@@ -417,8 +417,13 @@ function admit(clientId: string, session: Session | null): void {
     channel,
     session,
     send: (m) => {
-      if (session === null) channel.postMessage({ t: 'msg', m } satisfies LeaderFrame);
-      else void session.seal(m, (n, data) => channel.postMessage({ t: 'msg', n, data } satisfies LeaderFrame)).catch(() => {});
+      // Canal fermé (suiveur parti, ou meneur en fermeture) : le message est perdu, le suiveur le traitera à la relève.
+      try {
+        if (session === null) channel.postMessage({ t: 'msg', m } satisfies LeaderFrame);
+        else void session.seal(m, (n, data) => channel.postMessage({ t: 'msg', n, data } satisfies LeaderFrame)).catch(() => {});
+      } catch {
+        // rien à faire
+      }
     },
   };
   s.followers.set(clientId, client);

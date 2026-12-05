@@ -53,7 +53,7 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   base pour tous les dossiers, un second onglet ne pourrait ouvrir aucun dossier. Une base par dossier
   laisse deux dossiers dans deux onglets ; supprimer le dossier supprime alors sa base (§12).
 
-## 4. Un seul onglet par base
+## 4. Un seul onglet par base, ou mode partagé
 
 - Le second onglet qui ouvre une base déjà ouverte reçoit **`BUSY` tout de suite** (verrou Web Locks).
   Pour ZN : c'est le signal de basculer sur son mode collaboratif.
@@ -61,6 +61,37 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   ferme ou plante, le navigateur libère le verrou.
 - Dans un même onglet, l'hôte et ses plugins **partagent la même instance** : ne pas ouvrir deux
   fois la même base.
+
+### Mode partagé (`shared: true`)
+
+Pour une base que plusieurs onglets doivent lire et écrire en même temps (DESIGN, décision 36) :
+
+```ts
+const db = await NeuroneDB.open({ name, key, shared: true }); // sharedTimeoutMs : 30 000 par défaut
+db.role;                                   // 'leader' | 'follower', change à la relève
+const stop = db.onLeaderChange(() => { /* recréer idSet, abonnements, chargements en cours */ });
+```
+
+- Le premier onglet tient la base (**meneur**) ; les suivants (**suiveurs**) passent par son Worker,
+  même API. Tous doivent l'ouvrir en mode partagé et **avec la même clé** (sinon `WRONG_KEY`). Une base
+  ouverte sans `shared` dans un autre onglet donne toujours `BUSY`, et inversement.
+- Base chiffrée : un suiveur prouve qu'il détient la clé, puis ses échanges avec le meneur sont
+  chiffrés (AES-256-GCM, clé de session). Un onglet sans la clé ne lit rien.
+- **Relève** : si le meneur ferme ou si son onglet part, un suiveur rouvre la base et devient meneur
+  (40 à 90 ms mesurés). Ce qui est propre à chaque client est **perdu** : ensembles d'ids, abonnements,
+  chargements en masse en cours, images figées ; `onLeaderChange` le signale. Une lecture en cours est
+  renvoyée au nouveau meneur ; une écriture en cours échoue en **`UNKNOWN_OUTCOME`** : elle est atomique,
+  donc à relire, ou à rejouer (`putMany` par id peut l'être sans risque). Ne jamais la rejouer en
+  silence quand l'utilisateur doit savoir.
+- `idSet` : 16 par onglet, 64 pour la base (`ID_SET_PER_CLIENT`, `ID_SET_SHARED_MAX`). Un onglet ne
+  peut pas citer l'`idSet` d'un autre.
+- Meneur silencieux pendant `sharedTimeoutMs` alors que des requêtes attendent : elles échouent en
+  `CLOSED` (« onglet meneur injoignable ») ; ouverture sans réponse dans ce délai : `CLOSED` aussi.
+- Autre version de NeuroneDB dans un autre onglet (après une mise à jour) : `FORMAT`, « recharger les
+  autres onglets ». Seul le meneur migre une base.
+- Coût : un suiveur passe par le meneur (copie des messages entre onglets, chiffrement) ; environ
+  30 % de plus sur un `getMany` de 4 000 documents, 15 à 20 % sur un `bulkLoad` (mesuré, décision 36).
+- `NeuroneDB.copy` et `NeuroneDB.delete` demandent toujours la base fermée partout (`BUSY` sinon).
 
 ## 5. Modèle de données
 
@@ -254,8 +285,9 @@ rejet typé.
 | Code | Sens | Que faire côté hôte |
 |---|---|---|
 | `INVALID` | argument invalide, ou limite du format (2^31 − 1 documents par segment) | bug de l'appelant : corriger l'appel |
-| `CLOSED` | base fermée, chargement déjà terminé | rouvrir |
-| `BUSY` | base ouverte dans un autre onglet | mode collaboratif (ZN) |
+| `CLOSED` | base fermée, chargement déjà terminé ; mode partagé : onglet meneur injoignable, ou état perdu à la relève | rouvrir ; recommencer |
+| `BUSY` | base ouverte dans un autre onglet (sans mode partagé de part ou d'autre) | mode collaboratif (ZN), ou mode partagé (§4) |
+| `UNKNOWN_OUTCOME` | mode partagé : le meneur a changé pendant une écriture | relire, ou rejouer (écriture atomique) |
 | `WRONG_KEY` | clé refusée, ou base chiffrée sans clé | redemander la clé |
 | `FORMAT` | format d'une autre version ; `info: { found, current, upgradable }` | §10 |
 | `QUOTA` | stockage du navigateur plein ; `info.committed` | §11 |

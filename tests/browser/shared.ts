@@ -245,6 +245,12 @@ export async function sharedTests(name: string, browser: Browser, newContext: (n
       const la = await time(a);
       const lb = await time(b);
       report(`${name} : partagé, getMany de 4 000 documents (ms, moyenne de 5)`, true, `meneur ${la.toFixed(1)}, suiveur ${lb.toFixed(1)}`);
+      // Chargement en masse : 5 lots de 10 000 documents, depuis le meneur puis depuis un suiveur.
+      const load = (p: Page, coll: string) =>
+        ev<number>(p, `const t = performance.now(); const l = await db.bulkLoad(${JSON.stringify(coll)}); for (let k = 0; k < 5; k++) await l.add(Array.from({ length: 10000 }, (_, i) => ({ id: 'b' + (k * 10000 + i), label: 'Élément ' + i, props: { a: i, b: 'x'.repeat(40) } }))); await l.commit(); return performance.now() - t;`);
+      const ba = await load(a, 'masseA');
+      const bb = await load(b, 'masseB');
+      report(`${name} : partagé, bulkLoad de 50 000 documents (ms)`, true, `meneur ${ba.toFixed(0)}, suiveur ${bb.toFixed(0)}`);
     } finally {
       await ctx.close();
     }
