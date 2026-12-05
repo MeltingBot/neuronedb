@@ -548,7 +548,8 @@ export class NeuroneDB {
 
   private async takeOver(locks: LockManager, releaseBase: () => void): Promise<void> {
     const names = lockNames(this.openArgs!.name);
-    const marker = (await acquire(locks, names.shared, { ifAvailable: true })) ?? (() => {});
+    // La marque n'est tenue que par un meneur, qui la rend juste avant le verrou de la base : on l'attend.
+    const marker = (await acquire(locks, names.shared)) ?? (() => {});
     let worker: Worker;
     try {
       ({ worker } = await NeuroneDB.start({ ...this.openArgs!, shared: { clientId: this.clientId! } }, this.key));

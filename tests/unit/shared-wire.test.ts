@@ -3,12 +3,12 @@ import { decodeValue, encodeValue, importSharedKey, Session, TO_FOLLOWER, TO_LEA
 
 const KEY = new Uint8Array(32).map((_, i) => i + 1);
 const OTHER = new Uint8Array(32).fill(7);
-const NONCE = new Uint8Array(32).fill(3);
+const NONCES = { follower: new Uint8Array(32).fill(3), leader: new Uint8Array(32).fill(4) };
 
 /** Les deux côtés d'une session : suiveur et meneur. */
 async function pair(followerKey = KEY, leaderKey = KEY): Promise<{ f: Session; l: Session }> {
-  const f = await Session.derive(await importSharedKey(followerKey), NONCE, 'client-1', TO_LEADER);
-  const l = await Session.derive(await importSharedKey(leaderKey), NONCE, 'client-1', TO_FOLLOWER);
+  const f = await Session.derive(await importSharedKey(followerKey), NONCES, 'client-1', TO_LEADER);
+  const l = await Session.derive(await importSharedKey(leaderKey), NONCES, 'client-1', TO_FOLLOWER);
   return { f, l };
 }
 
@@ -55,10 +55,24 @@ describe('encodage des messages entre onglets', () => {
 describe('session chiffrée entre onglets', () => {
   it('preuve de la clé : acceptée avec la même clé, refusée avec une autre', async () => {
     const ok = await pair();
-    expect(await ok.l.verify(await ok.f.proof())).toBe(true);
+    expect(await ok.l.verify('hello', await ok.f.proof('hello'))).toBe(true);
     const ko = await pair(OTHER, KEY);
-    expect(await ko.l.verify(await ko.f.proof())).toBe(false);
-    expect(await ko.l.verify('pas des octets')).toBe(false);
+    expect(await ko.l.verify('hello', await ko.f.proof('hello'))).toBe(false);
+    expect(await ko.l.verify('hello', 'pas des octets')).toBe(false);
+  });
+
+  it('preuve d’accueil du meneur distincte de celle du suiveur', async () => {
+    const { f, l } = await pair();
+    expect(await f.verify('welcome', await l.proof('welcome'))).toBe(true);
+    expect(await f.verify('welcome', await f.proof('hello'))).toBe(false);
+  });
+
+  it('un autre nonce de suiveur donne une autre clé (un défi rejoué ne redonne pas une clé déjà employée)', async () => {
+    const base = await importSharedKey(KEY);
+    const f1 = await Session.derive(base, NONCES, 'client-1', TO_LEADER);
+    const l2 = await Session.derive(base, { follower: new Uint8Array(32).fill(9), leader: NONCES.leader }, 'client-1', TO_FOLLOWER);
+    const m = await sealed(f1, 'secret');
+    expect(await l2.open(m.n, m.data)).toBeNull();
   });
 
   it('messages dans les deux sens, dans l’ordre', async () => {

@@ -4,7 +4,7 @@
 
 import { NeuroneDBError } from '../errors';
 import { FORMAT_VERSION, SHARED_PROTOCOL } from '../shared';
-import { channelNames, importSharedKey, Session, TO_LEADER, type AnnounceMsg, type FollowerFrame, type FollowerMsg, type LeaderFrame, type LeaderMsg, type LeaderOpenMsg } from '../sharedWire';
+import { channelNames, importSharedKey, randomNonce, Session, TO_LEADER, type AnnounceMsg, type FollowerFrame, type FollowerMsg, type LeaderFrame, type LeaderMsg, type LeaderOpenMsg } from '../sharedWire';
 
 /** Intervalle de renvoi de `hello` tant que le meneur ne répond pas, en ms. */
 const HELLO_EVERY_MS = 250;
@@ -27,6 +27,8 @@ export class FollowerLink {
   /** Clé de la base importée pour HKDF (non extractible), ou null pour une base en clair. */
   private base: CryptoKey | null = null;
   private session: Session | null = null;
+  /** Nonce de l'ouverture en cours (dans `hello`), neuf à chaque ouverture. */
+  private nonce = randomNonce();
   private leader: string | null = null;
   private connected = false;
   private closed = false;
@@ -77,9 +79,13 @@ export class FollowerLink {
     w?.reject(err);
   }
 
+  /** Nouvelle ouverture : nouveau nonce, plus de session ; `hello` renvoyé jusqu'à la réponse. */
   private startHello(): void {
     this.stopHello();
-    const send = () => this.toLeader.postMessage({ t: 'hello', c: this.clientId, protocol: SHARED_PROTOCOL, format: FORMAT_VERSION, keyed: this.keyed });
+    this.session = null;
+    this.nonce = randomNonce();
+    const nonce = this.nonce;
+    const send = () => this.toLeader.postMessage({ t: 'hello', c: this.clientId, protocol: SHARED_PROTOCOL, format: FORMAT_VERSION, keyed: this.keyed, nonce });
     send();
     this.hello = setInterval(send, HELLO_EVERY_MS);
   }
@@ -121,7 +127,6 @@ export class FollowerLink {
     const sent = this.sent;
     this.sent = new Set();
     this.connected = false;
-    this.session = null;
     this.leader = null;
     // Ce qui attendait l'accueil part au nouveau meneur avec le reste.
     this.queue = [];
@@ -135,17 +140,25 @@ export class FollowerLink {
     const msg = data as LeaderOpenMsg | LeaderFrame;
     switch (msg.t) {
       case 'challenge': {
-        if (this.connected || this.base === null || !(msg.nonce instanceof Uint8Array)) return;
+        // Un seul défi par ouverture : un second (rejoué, ou répété) ne remplace pas la session.
+        if (this.connected || this.base === null || this.session !== null || !(msg.nonce instanceof Uint8Array) || msg.nonce.length !== 32) return;
+        const nonce = this.nonce;
+        const session = await Session.derive(this.base, { follower: nonce, leader: msg.nonce }, this.clientId, TO_LEADER);
+        if (this.nonce !== nonce || this.session !== null || this.connected) return; // ouverture recommencée entre-temps
         this.stopHello();
-        const session = await Session.derive(this.base, msg.nonce, this.clientId, TO_LEADER);
         this.session = session;
         this.leader = msg.leader;
-        this.toLeader.postMessage({ t: 'proof', c: this.clientId, mac: await session.proof() });
+        this.toLeader.postMessage({ t: 'proof', c: this.clientId, mac: await session.proof('hello') });
         return;
       }
       case 'welcome': {
         if (this.connected) return;
-        if (this.base !== null && (this.session === null || this.leader !== msg.leader)) return; // accueil sans défi : refusé
+        if (this.base !== null) {
+          // Base chiffrée : l'accueil doit prouver la session de cette ouverture.
+          const session = this.session;
+          if (session === null || this.leader !== msg.leader || !(await session.verify('welcome', msg.mac))) return;
+          if (this.session !== session || this.connected) return;
+        }
         this.stopHello();
         this.leader = msg.leader;
         this.connected = true;
@@ -163,6 +176,15 @@ export class FollowerLink {
       }
       case 'denied': {
         if (this.connected) return;
+        if (this.waiting === null) {
+          // Déjà ouvert : réouverture après un changement de meneur (vrai ou annoncé à tort). Un refus ne
+          // la laisse pas bloquée : on recommence dans une seconde.
+          this.stopHello();
+          setTimeout(() => {
+            if (!this.closed && !this.connected) this.startHello();
+          }, 1000);
+          return;
+        }
         if (msg.reason === 'key') {
           this.stopHello();
           this.fail(new NeuroneDBError('WRONG_KEY', `Base ${this.name} : clé refusée par l'onglet meneur`));

@@ -46,7 +46,7 @@ export const FORMAT_VERSION = 13;
 
 /** Version du protocole entre onglets : un onglet d'une autre version est refusé (`denied: 'version'`). */
 export const SHARED_PROTOCOL = 1;
-/** Silence du meneur au-delà duquel un suiveur le tient pour injoignable, en ms (décision D8 de l'hôte : 30 s). */
+/** Silence du meneur au-delà duquel un suiveur le tient pour injoignable, en ms (DESIGN, décision 36). */
 export const DEFAULT_SHARED_TIMEOUT_MS = 30_000;
 /** Ensembles d'ids (`idSet`) au plus par client en mode partagé, et au total pour la base. */
 export const ID_SET_PER_CLIENT = 16;

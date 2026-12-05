@@ -14,7 +14,7 @@ import type { LiveEvent, ProgressEvent, Reply, Request } from '../protocol';
 import { copyBase } from '../storage/copy';
 import { OpfsDir } from '../storage/fs';
 import { FORMAT_VERSION, ID_SET_PER_CLIENT, ID_SET_SHARED_MAX, isBaseName, READ_OPS, SHARED_PROTOCOL } from '../shared';
-import { challengeNonce, channelNames, importSharedKey, lockNames, Session, TO_FOLLOWER, type FollowerFrame, type FollowerMsg, type HelloMsg, type LeaderFrame, type LeaderMsg, type LeaderOpenMsg, type ProofMsg } from '../sharedWire';
+import { channelNames, importSharedKey, lockNames, Session, TO_FOLLOWER, type FollowerFrame, type FollowerMsg, type HelloMsg, type LeaderFrame, type LeaderMsg, type LeaderOpenMsg, type ProofMsg, randomNonce } from '../sharedWire';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -60,8 +60,8 @@ let shared: {
   toLeader: BroadcastChannel;
   announce: BroadcastChannel;
   followers: Map<string, Client>;
-  /** Défis en cours, par client. */
-  challenges: Map<string, { nonce: Uint8Array; session: Promise<Session> }>;
+  /** Défis en cours, par client : nonce du suiveur (de son `hello`), le nôtre, la session qui en dérive. */
+  challenges: Map<string, { follower: string; nonce: Uint8Array; session: Promise<Session> }>;
   closing: boolean;
 } | null = null;
 
@@ -405,6 +405,20 @@ function replyOpen(clientId: string, msg: LeaderOpenMsg): void {
   c.close();
 }
 
+/** Accueil d'un client : prouvé par la session (base chiffrée), pour qu'il ne puisse pas être imité. */
+function welcome(client: Client): void {
+  const s = shared!;
+  const post = (mac?: Uint8Array) => {
+    try {
+      client.channel?.postMessage({ t: 'welcome', leader: s.leader, ...(mac ? { mac } : {}) } satisfies LeaderOpenMsg);
+    } catch {
+      // suiveur parti
+    }
+  };
+  if (client.session === null) post();
+  else void client.session.proof('welcome').then(post, () => {});
+}
+
 function admit(clientId: string, session: Session | null): void {
   const s = shared!;
   const channel = new BroadcastChannel(channelNames(s.name).toClient(clientId));
@@ -419,15 +433,16 @@ function admit(clientId: string, session: Session | null): void {
     send: (m) => {
       // Canal fermé (suiveur parti, ou meneur en fermeture) : le message est perdu, le suiveur le traitera à la relève.
       try {
-        if (session === null) channel.postMessage({ t: 'msg', m } satisfies LeaderFrame);
-        else void session.seal(m, (n, data) => channel.postMessage({ t: 'msg', n, data } satisfies LeaderFrame)).catch(() => {});
+        const sess = client.session;
+        if (sess === null) channel.postMessage({ t: 'msg', m } satisfies LeaderFrame);
+        else void sess.seal(m, (n, data) => channel.postMessage({ t: 'msg', n, data } satisfies LeaderFrame)).catch(() => {});
       } catch {
         // rien à faire
       }
     },
   };
   s.followers.set(clientId, client);
-  channel.postMessage({ t: 'welcome', leader: s.leader } satisfies LeaderOpenMsg);
+  welcome(client);
   // Départ du suiveur : son verrou de client, pris avant `hello`, nous est accordé quand il le rend.
   void navigator.locks
     .request(lockNames(s.name).client(clientId), () => {
@@ -445,30 +460,37 @@ async function onFollowerMessage(data: unknown): Promise<void> {
   switch (msg.t) {
     case 'hello': {
       const h = data as HelloMsg;
-      if (s.followers.has(clientId)) {
-        // Hello répété d'un client déjà admis : rien ne change (une session ne se réinitialise pas sur demande).
-        if (s.key === null) replyOpen(clientId, { t: 'welcome', leader: s.leader });
-        return;
-      }
       if (h.protocol !== SHARED_PROTOCOL || h.format !== FORMAT_VERSION) return replyOpen(clientId, { t: 'denied', reason: 'version', leader: s.leader });
       if (h.keyed !== (s.key !== null)) return replyOpen(clientId, { t: 'denied', reason: 'key', leader: s.leader });
-      if (s.key === null) return admit(clientId, null);
+      const admitted = s.followers.get(clientId);
+      if (s.key === null) {
+        // Base en clair : un client déjà admis (après une fausse annonce, par exemple) est accueilli de nouveau.
+        if (admitted !== undefined) return welcome(admitted);
+        return admit(clientId, null);
+      }
+      if (!(h.nonce instanceof Uint8Array) || h.nonce.length !== 32) return;
+      // Nouveau défi pour chaque nonce de suiveur ; le même `hello` répété reçoit le même défi. Un client
+      // déjà admis garde sa session (et son état) tant qu'il n'a pas prouvé de nouveau qu'il a la clé.
+      const follower = Array.from(h.nonce).join(',');
       let ch = s.challenges.get(clientId);
-      if (ch === undefined) {
-        const nonce = challengeNonce();
-        ch = { nonce, session: Session.derive(s.key, nonce, clientId, TO_FOLLOWER) };
+      if (ch === undefined || ch.follower !== follower) {
+        const nonce = randomNonce();
+        ch = { follower, nonce, session: Session.derive(s.key, { follower: h.nonce, leader: nonce }, clientId, TO_FOLLOWER) };
         s.challenges.set(clientId, ch);
       }
       return replyOpen(clientId, { t: 'challenge', nonce: ch.nonce, leader: s.leader });
     }
     case 'proof': {
       const ch = s.challenges.get(clientId);
-      if (ch === undefined || s.followers.has(clientId)) return;
+      if (ch === undefined) return;
       s.challenges.delete(clientId);
       const session = await ch.session;
-      if (await session.verify((data as ProofMsg).mac)) admit(clientId, session);
-      else replyOpen(clientId, { t: 'denied', reason: 'key', leader: s.leader });
-      return;
+      if (!(await session.verify('hello', (data as ProofMsg).mac))) return replyOpen(clientId, { t: 'denied', reason: 'key', leader: s.leader });
+      const admitted = s.followers.get(clientId);
+      if (admitted === undefined) return admit(clientId, session);
+      // Client déjà admis qui a rouvert sa session : il garde son état.
+      admitted.session = session;
+      return welcome(admitted);
     }
     case 'msg': {
       const client = s.followers.get(clientId);

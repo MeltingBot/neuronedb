@@ -122,8 +122,10 @@ export function importSharedKey(raw: Uint8Array): Promise<CryptoKey> {
 }
 
 /**
- * Session d'un suiveur avec le meneur : deux clés dérivées de la clé de la base, du nonce du défi et du
- * client (HKDF-SHA-256), l'une pour la preuve (HMAC), l'autre pour les messages (AES-256-GCM).
+ * Session d'un suiveur avec le meneur : deux clés dérivées de la clé de la base, des nonces des deux
+ * côtés (celui du `hello` du suiveur, celui du défi du meneur) et du client (HKDF-SHA-256), l'une pour
+ * les preuves (HMAC), l'autre pour les messages (AES-256-GCM). Le nonce du suiveur, neuf à chaque
+ * ouverture, fait qu'un défi rejoué ne redonne jamais une clé déjà employée.
  * Envois et réceptions sont mis en file : les compteurs restent dans l'ordre malgré le chiffrement
  * asynchrone. Un message dont le compteur n'est pas plus grand que le dernier reçu est refusé.
  */
@@ -142,22 +144,25 @@ export class Session {
     private readonly side: typeof TO_LEADER | typeof TO_FOLLOWER,
   ) {}
 
-  static async derive(base: CryptoKey, nonce: Uint8Array, clientId: string, side: typeof TO_LEADER | typeof TO_FOLLOWER): Promise<Session> {
-    const params = (what: string) => ({ name: 'HKDF', hash: 'SHA-256', salt: nonce as Uint8Array<ArrayBuffer>, info: encoder.encode(`neuronedb:shared:${clientId}:${what}`) });
+  static async derive(base: CryptoKey, nonces: { follower: Uint8Array; leader: Uint8Array }, clientId: string, side: typeof TO_LEADER | typeof TO_FOLLOWER): Promise<Session> {
+    const salt = new Uint8Array(nonces.leader.length + nonces.follower.length);
+    salt.set(nonces.leader, 0);
+    salt.set(nonces.follower, nonces.leader.length);
+    const params = (what: string) => ({ name: 'HKDF', hash: 'SHA-256', salt, info: encoder.encode(`neuronedb:shared:${clientId}:${what}`) });
     const mac = await crypto.subtle.deriveKey(params('mac'), base, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign', 'verify']);
     const enc = await crypto.subtle.deriveKey(params('enc'), base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
     return new Session(mac, enc, side);
   }
 
-  /** Preuve de détention de la clé, envoyée par le suiveur. */
-  async proof(): Promise<Uint8Array> {
-    return new Uint8Array(await crypto.subtle.sign('HMAC', this.mac, encoder.encode('hello')));
+  /** Preuve de détention de la clé : `hello` pour celle du suiveur, `welcome` pour l'accueil du meneur. */
+  async proof(what: 'hello' | 'welcome'): Promise<Uint8Array> {
+    return new Uint8Array(await crypto.subtle.sign('HMAC', this.mac, encoder.encode(what)));
   }
 
-  /** Vérifie la preuve d'un suiveur (temps constant, WebCrypto). */
-  verify(mac: unknown): Promise<boolean> {
+  /** Vérifie une preuve de l'autre côté (temps constant, WebCrypto). */
+  verify(what: 'hello' | 'welcome', mac: unknown): Promise<boolean> {
     if (!(mac instanceof Uint8Array)) return Promise.resolve(false);
-    return crypto.subtle.verify('HMAC', this.mac, mac as Uint8Array<ArrayBuffer>, encoder.encode('hello'));
+    return crypto.subtle.verify('HMAC', this.mac, mac as Uint8Array<ArrayBuffer>, encoder.encode(what));
   }
 
   private static iv(side: number, n: number): Uint8Array<ArrayBuffer> {
@@ -206,8 +211,8 @@ export class Session {
   }
 }
 
-/** Nonce aléatoire du défi (32 octets). */
-export function challengeNonce(): Uint8Array {
+/** Nonce aléatoire d'une ouverture (32 octets), de chaque côté. */
+export function randomNonce(): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(32));
 }
 
@@ -228,7 +233,7 @@ export const lockNames = (name: string) => ({
 });
 
 /** Du suiveur au meneur, en clair (ouverture). */
-export type HelloMsg = { t: 'hello'; c: string; protocol: number; format: number; keyed: boolean };
+export type HelloMsg = { t: 'hello'; c: string; protocol: number; format: number; keyed: boolean; nonce: Uint8Array };
 export type ProofMsg = { t: 'proof'; c: string; mac: Uint8Array };
 /** Du suiveur au meneur après l'accueil : chiffré (`n`, `data`) avec une clé, sinon `m` en clair. */
 export type FollowerFrame = { t: 'msg'; c: string; n?: number; data?: Uint8Array; m?: FollowerMsg };
@@ -236,7 +241,8 @@ export type FollowerFrame = { t: 'msg'; c: string; n?: number; data?: Uint8Array
 export type FollowerMsg = { k: 'req'; id: number; req: unknown } | { k: 'ping' } | { k: 'bye' };
 
 /** Du meneur à un suiveur, en clair (ouverture). */
-export type LeaderOpenMsg = { t: 'challenge'; nonce: Uint8Array; leader: string } | { t: 'welcome'; leader: string } | { t: 'denied'; reason: 'version' | 'key' | 'closing'; leader: string };
+/** `welcome.mac` : preuve du meneur (base chiffrée), sur la session de cette ouverture. */
+export type LeaderOpenMsg = { t: 'challenge'; nonce: Uint8Array; leader: string } | { t: 'welcome'; leader: string; mac?: Uint8Array } | { t: 'denied'; reason: 'version' | 'key' | 'closing'; leader: string };
 export type LeaderFrame = { t: 'msg'; n?: number; data?: Uint8Array; m?: LeaderMsg };
 /** Contenu d'un message du meneur à un suiveur : réponse, avancement, abonnement, présence. */
 export type LeaderMsg = { k: 'reply'; reply: unknown } | { k: 'progress'; ev: unknown } | { k: 'live'; ev: unknown } | { k: 'pong' };

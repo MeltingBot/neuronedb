@@ -186,6 +186,11 @@ export async function sharedTests(name: string, browser: Browser, newContext: (n
         return db.role + ':' + window.ok.length + ':' + window.unknown + ':' + lost + ':' + window.other.join(',');`);
       const [role, okN, , lost, other] = r.split(':');
       report(`${name} : partagé, relève après fermeture brutale du meneur`, role === 'leader' && Number(okN) > 20 && lost === '0' && other === '', `${r} (rôle:confirmées:inconnues:perdues:autres), ${ms} ms`);
+      // Un onglet de plus après la relève : il suit le nouveau meneur (la marque du mode partagé a été reprise).
+      const c = await open(ctx);
+      const rc = await join(c, 'brutal');
+      const rcRead = await ev<string>(c, `return JSON.stringify((await db.get('c', 'w0'))?.v ?? null);`);
+      report(`${name} : partagé, nouvel onglet après la relève`, rc === 'follower' && rcRead === '0', `${rc}, ${rcRead}`);
     } finally {
       await ctx.close();
     }
@@ -226,6 +231,121 @@ export async function sharedTests(name: string, browser: Browser, newContext: (n
       const r = await join(b, 'muet', 'K', ', sharedTimeoutMs: 1000');
       const ms = Date.now() - t0;
       report(`${name} : partagé, meneur muet : refus après le délai`, r === 'ERR:CLOSED' && ms >= 900 && ms < 5000, `${r}, ${ms} ms`);
+    } finally {
+      await ctx.close();
+    }
+  }
+
+  // 9. Ouverture attaquée (base chiffrée) : fausse annonce d'un meneur, défi rejoué, accueil sans preuve.
+  //    Le suiveur rouvre sa session avec le vrai meneur (nouvelle clé), sans rien accepter de l'attaquant.
+  {
+    const ctx = await newContext(name, browser);
+    try {
+      const a = await open(ctx);
+      const b = await open(ctx);
+      const spy = await open(ctx);
+      await ev(spy, `
+        window.got = { hello: null, challenge: null, frames: [] };
+        const req = new BroadcastChannel('neuronedb:attaque:req');
+        req.onmessage = (e) => {
+          if (e.data.t === 'hello' && window.got.hello === null) {
+            window.got.hello = e.data.c;
+            const inbox = new BroadcastChannel('neuronedb:attaque:to:' + e.data.c);
+            inbox.onmessage = (m) => { if (m.data.t === 'challenge' && window.got.challenge === null) window.got.challenge = m.data; };
+            window.inbox = inbox;
+          }
+          if (e.data.t === 'msg') window.got.frames.push(e.data);
+        };
+        return 1;`);
+      await join(a, 'attaque');
+      await join(b, 'attaque');
+      await ev(b, `await db.putMany('c', [{ id: 'avant', v: 1 }]); return 1;`);
+      const attack = await ev<string>(spy, `
+        const g = window.got;
+        if (g.challenge === null) return 'pas de défi capté';
+        new BroadcastChannel('neuronedb:attaque').postMessage({ t: 'leader', leader: 'faux-meneur' });
+        const to = new BroadcastChannel('neuronedb:attaque:to:' + g.hello);
+        await new Promise((r) => setTimeout(r, 20));
+        to.postMessage(g.challenge);
+        to.postMessage({ t: 'welcome', leader: g.challenge.leader });
+        return 'ok:' + g.frames.length;`);
+      // Le suiveur doit retrouver le vrai meneur (au besoin après un refus : nouvel essai dans une seconde).
+      const after = await ev<string>(b, `
+        const t = performance.now();
+        for (;;) {
+          try { await db.putMany('c', [{ id: 'apres', v: 2 }]); break; }
+          catch (e) { if (performance.now() - t > 10000) return 'ERR:' + e.code; await new Promise((r) => setTimeout(r, 200)); }
+        }
+        return db.role + ':' + Math.round(performance.now() - t);`);
+      // Les messages captés avant l'attaque (ancienne session), rejoués : ignorés.
+      await ev(a, `await db.deleteMany('c', ['avant']); return 1;`);
+      await ev(spy, `const ch = new BroadcastChannel('neuronedb:attaque:req'); for (const f of window.got.frames) ch.postMessage(f); return 1;`);
+      await new Promise((r) => setTimeout(r, 500));
+      const seen = await ev<string>(a, `return JSON.stringify([await db.get('c', 'avant'), (await db.get('c', 'apres'))?.v]);`);
+      report(`${name} : partagé, ouverture attaquée (annonce, défi rejoué, faux accueil)`, attack.startsWith('ok:') && after.startsWith('follower:') && seen === '[null,2]', `${attack} | ${after} ms | ${seen}`);
+    } finally {
+      await ctx.close();
+    }
+  }
+
+  // 10. Meneur qui accueille puis se tait (faux meneur en clair) : les requêtes échouent après le délai (CLOSED).
+  {
+    const ctx = await newContext(name, browser);
+    try {
+      const a = await open(ctx);
+      const b = await open(ctx);
+      await ev(a, `
+        for (const n of ['neuronedb:silence', 'neuronedb:silence:shared']) navigator.locks.request(n, () => new Promise(() => {}));
+        const req = new BroadcastChannel('neuronedb:silence:req');
+        req.onmessage = (e) => { if (e.data.t === 'hello') new BroadcastChannel('neuronedb:silence:to:' + e.data.c).postMessage({ t: 'welcome', leader: 'muet' }); };
+        window.req = req;
+        await new Promise((r) => setTimeout(r, 100));
+        return 1;`);
+      const role = await join(b, 'silence', null, ', sharedTimeoutMs: 1000');
+      const r = await ev<string>(b, `const t = performance.now(); try { await db.get('c', 'x'); return 'lu'; } catch (e) { return e.code + ':' + Math.round(performance.now() - t); }`);
+      const [code, ms] = r.split(':');
+      report(`${name} : partagé, meneur silencieux après l'accueil : CLOSED après le délai`, role === 'follower' && code === 'CLOSED' && Number(ms) >= 900 && Number(ms) < 4000, `${role}, ${r} ms`);
+    } finally {
+      await ctx.close();
+    }
+  }
+
+  // 11. Présence du meneur pendant une opération longue (validation d'un chargement en masse de plusieurs
+  //     lots, fusionnés) : un suiveur au délai court lit sans cesse ; plus longue attente relevée.
+  for (const keyed of [false, true]) {
+    const ctx = await newContext(name, browser);
+    try {
+      const a = await open(ctx);
+      const b = await open(ctx);
+      const key = keyed ? 'K' : null;
+      await join(a, 'longue', key, ', bulkChunkDocs: 50000');
+      await join(b, 'longue', key, ', sharedTimeoutMs: 2000');
+      await ev(a, `await db.putMany('c', [{ id: 'x', v: 1 }]); return 1;`);
+      await ev(a, `
+        window.loading = (async () => {
+          const l = await db.bulkLoad('masse');
+          for (let k = 0; k < 40; k++) await l.add(Array.from({ length: 10000 }, (_, i) => ({ id: 'm' + String(k * 10000 + i).padStart(7, '0'), label: 'Élément ' + i, props: { a: i, b: 'x'.repeat(40) } })));
+          const t = performance.now();
+          await l.commit();
+          return performance.now() - t;
+        })();
+        return 1;`);
+      await ev(b, `
+        window.reading = (async () => {
+          let worst = 0, n = 0;
+          const errors = [];
+          while (!window.stopReading) {
+            const t = performance.now();
+            try { await db.get('c', 'x'); } catch (e) { errors.push(e.code); }
+            worst = Math.max(worst, performance.now() - t); n++;
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          return Math.round(worst) + ':' + n + ':' + errors.join(',');
+        })();
+        return 1;`);
+      const commitMs = await ev<number>(a, `return await window.loading;`);
+      const r = await ev<string>(b, `window.stopReading = true; return await window.reading;`);
+      report(`${name} : partagé, présence du meneur pendant une opération longue (${keyed ? 'chiffrée' : 'en clair'})`, !r.includes('CLOSED'), `validation ${Math.round(commitMs)} ms ; attente la plus longue d'une lecture du suiveur:lectures:erreurs = ${r}`);
     } finally {
       await ctx.close();
     }
