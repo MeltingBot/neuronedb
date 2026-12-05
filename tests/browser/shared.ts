@@ -36,12 +36,20 @@ export async function sharedTests(name: string, browser: Browser, newContext: (n
       const ra = await join(a, 'partage');
       const rb = await join(b, 'partage');
       report(`${name} : partagé, rôles`, ra === 'leader' && rb === 'follower', `${ra}/${rb}`);
-      await ev(b, `await db.putMany('c', [{ id: 'x', v: 1, d: new Date(5), n: NaN, u: [undefined] }]);`);
+      await ev(b, `await db.putMany('c', [{ id: 'x', v: 1, d: new Date(5), u: undefined }]);`);
       const seenA = await ev<string>(a, `const d = await db.get('c', 'x'); return JSON.stringify(d);`);
+      // Ce qui n'est pas du JSON est refusé dans l'onglet, chez le suiveur comme chez le meneur (rien d'écrit)
+      const refused = await Promise.all([b, a].map((p) => ev<string>(p, `
+        const out = [];
+        for (const doc of [{ id: 'bad', n: NaN }, { id: 'bad', u: [undefined] }, { id: 'bad', f: () => 1 }]) {
+          try { await db.putMany('c', [doc]); out.push('écrit'); } catch (e) { out.push(e.code); }
+        }
+        return out.join(',') + ':' + JSON.stringify(await db.get('c', 'bad'));`)));
+      report(`${name} : partagé, documents non JSON refusés (suiveur, meneur)`, refused.every((r) => r === 'INVALID,INVALID,INVALID:null'), refused.join(' | '));
       await ev(a, `await db.putMany('c', [{ id: 'y', v: 2 }]);`);
       const seenB = await ev<string>(b, `const d = await db.get('c', 'y'); const x = await db.get('c', 'x'); return JSON.stringify(d) + '|' + JSON.stringify(x);`);
-      // Le suiveur lit exactement ce que lit le meneur (documents rangés en JSON : la date en texte, NaN en null).
-      report(`${name} : partagé, écritures croisées`, seenA.includes('"v":1') && seenB === `{"id":"y","v":2}|${seenA}`, `${seenA} | ${seenB}`);
+      // Le suiveur lit exactement ce que lit le meneur (documents rangés en JSON : la date en texte).
+      report(`${name} : partagé, écritures croisées`, seenA.includes('"v":1') && seenA.includes('"d":"1970-01-01T00:00:00.005Z"') && seenB === `{"id":"y","v":2}|${seenA}`, `${seenA} | ${seenB}`);
       const typed = await ev<string>(b, `
         await db.ensureCollection('e', { edges: { from: 'from', to: 'to', at: 'at' } });
         await db.putMany('e', [{ id: 'e1', from: 'p', to: 'q', at: 10 }, { id: 'e2', from: 'p', to: 'r', at: 20 }]);

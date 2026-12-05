@@ -166,6 +166,33 @@ try {
   check(readDuring?.k === 3 && readAfter?.k === 9, `valeurs lues : ${readDuring?.k}, ${readAfter?.k}`);
   await db.close();
   check((await NeuroneDB.delete(big)) === true, 'suppression de la base de la pause');
+  // Motif à retour arrière exponentiel (`(a+)+$` sur des textes qui ne le satisfont pas) : évalué en temps
+  // linéaire dans le Worker, il répond vite au lieu de bloquer la page ; une référence arrière est refusée.
+  // Documents qui ne sont pas du JSON : refusés dans l'onglet (INVALID), avant tout envoi au Worker.
+  const guard = `${name}-garde`;
+  db = await NeuroneDB.open({ name: guard, key });
+  await db.ensureCollection('t');
+  await db.putMany('t', Array.from({ length: 2000 }, (_, i) => ({ id: `t${i}`, txt: 'a'.repeat(60) + 'z' })));
+  const t0 = performance.now();
+  const hits = await db.query('t', { path: 'txt', op: 'regex', value: '(a+)+$' });
+  check(hits.ids.length === 0 && performance.now() - t0 < 10_000, `regex à retour arrière : ${hits.ids.length} ids en ${Math.round(performance.now() - t0)} ms`);
+  check((await db.query('t', { path: 'txt', op: 'regex', value: 'a{60}z$' }, { limit: 5000 })).ids.length === 2000, 'regex linéaire : réponses');
+  const codeOf = (p) => p.then(() => 'ok', (e) => e.code ?? String(e));
+  check((await codeOf(db.query('t', { path: 'txt', op: 'regex', value: '(a)\\1' }))) === 'INVALID', 'référence arrière refusée');
+  let deep = { id: 'deep' };
+  for (let k = 0, cur = deep; k < 5000; k++) cur = cur.x = {};
+  const load2 = await db.bulkLoad('u');
+  for (const [what, p] of [
+    ['fonction (putMany)', db.putMany('t', [{ id: 'f', f: () => 1 }])],
+    ['NaN (putMany)', db.putMany('t', [{ id: 'n', n: Number.NaN }])],
+    ['5 000 niveaux (putMany)', db.putMany('t', [deep])],
+    ['fonction (writeMany)', db.writeMany([{ collection: 't', put: [{ id: 'f', f: () => 1 }] }])],
+    ['fonction (bulkLoad)', load2.add([{ id: 'f', f: () => 1 }])],
+  ]) check((await codeOf(p)) === 'INVALID', `document refusé : ${what}`);
+  await load2.abort();
+  check((await db.get('t', 'f')) === null && (await db.get('t', 'n')) === null, 'rien écrit');
+  await db.close();
+  check((await NeuroneDB.delete(guard)) === true, 'suppression de la base de garde');
   window.__result = { ok: true };
 } catch (e) {
   window.__result = { ok: false, message: String(e), stack: e.stack };

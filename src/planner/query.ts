@@ -15,7 +15,8 @@
 //   between                `value` [début, fin] de même type : une même valeur v avec début <= v < fin
 //   exists                 au moins une valeur non nulle
 //   contains, starts, ends texte (repliés selon `fold`)
-//   regex                  expression régulière (`flags` de JavaScript), sur les textes
+//   regex                  expression régulière (`flags` i, m, s, u de JavaScript), sur les textes, en temps
+//                          linéaire : sans références arrière ni assertions avant/arrière (linearRegex.ts)
 //   fuzzy                  texte approché, sans majuscules ni accents : le texte contient la valeur, ou
 //                          chaque mot de la valeur est proche d'un mot du texte (même début, ou une faute
 //                          pour cinq lettres environ ; un mot de trois lettres ou moins, exact)
@@ -29,6 +30,7 @@ import type { Doc } from '../engine';
 import { NeuroneDBError } from '../errors';
 import { foldText, parsePath, valuesAt, type Scalar } from '../indexes/fields';
 import { compileValue, extract, pointsOf, present, type CompiledValue, type ValueSpec } from './values';
+import { compileLinearRegex, type LinearRegex } from './linearRegex';
 
 export type QueryOp = 'eq' | 'neq' | 'in' | 'gt' | 'gte' | 'lt' | 'lte' | 'between' | 'exists' | 'contains' | 'starts' | 'ends' | 'regex' | 'fuzzy' | 'near';
 export type QueryFold = 'case' | 'all';
@@ -67,7 +69,8 @@ export interface CompiledLeaf {
   expr: CompiledValue;
   /** Valeur (ou liste) repliée selon `fold`. */
   value: Scalar | Scalar[] | undefined;
-  re: RegExp | null;
+  /** Motif de `regex`, évalué en temps linéaire (linearRegex.ts). */
+  re: LinearRegex | null;
   /** Liste de `in` en ensemble (clé : type et valeur) : appartenance en temps constant, même pour 10^6 ids. */
   set: Set<string> | null;
 }
@@ -109,7 +112,7 @@ export function compileQuery(expr: unknown): Compiled {
     const expr = compileValue(leaf);
     if (leaf.exists !== undefined && (leaf.op !== 'exists' || !['present', 'truthyList'].includes(leaf.exists))) throw new NeuroneDBError('INVALID', "query : exists 'present' ou 'truthyList', avec op exists");
     let value: Scalar | Scalar[] | undefined;
-    let re: RegExp | null = null;
+    let re: LinearRegex | null = null;
     if (leaf.op === 'near') {
       const v = leaf.value as unknown;
       if (!Array.isArray(v) || v.length !== 3 || !v.every((x) => typeof x === 'number' && Number.isFinite(x)) || (v[2] as number) < 0) {
@@ -137,11 +140,7 @@ export function compileQuery(expr: unknown): Compiled {
       value = normalize(leaf.value, leaf.op === 'regex' || leaf.op === 'fuzzy' ? undefined : leaf.fold);
       if (leaf.op === 'regex') {
         if (leaf.flags !== undefined && (typeof leaf.flags !== 'string' || !/^[imsu]*$/.test(leaf.flags))) throw new NeuroneDBError('INVALID', 'query : flags parmi i, m, s, u');
-        try {
-          re = new RegExp(leaf.value as string, leaf.flags ?? '');
-        } catch {
-          throw new NeuroneDBError('INVALID', 'query : expression régulière invalide');
-        }
+        re = compileLinearRegex(leaf.value as string, leaf.flags ?? '');
       }
     }
     if (leaf.op !== 'regex' && leaf.flags !== undefined) throw new NeuroneDBError('INVALID', 'query : flags seulement pour regex');

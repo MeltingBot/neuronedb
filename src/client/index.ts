@@ -9,6 +9,7 @@ import type { Rect } from '../storage/points';
 import { DEFAULT_SHARED_TIMEOUT_MS, isBaseName, READ_OPS, unpackAdjacent, WRITE_OPS, type PackedAdjacent } from '../shared';
 import { lockNames } from '../sharedWire';
 import { FollowerLink } from './follower';
+import { checkDocs, checkWriteOps } from './validate';
 import { fromShape, NeuroneDBError } from '../errors';
 import type { LiveEvent, OpenArgs, ProgressEvent, Reply, Request } from '../protocol';
 
@@ -65,6 +66,16 @@ type Message = Reply | LiveEvent | ProgressEvent;
  * Appels vers le Worker de la base, par un transport : `postMessage` du Worker pour l'onglet meneur (ou
  * sans mode partagé), le lien BroadcastChannel pour un suiveur. Le transport change à une relève.
  */
+/** La vérification levée en promesse rejetée (null si elle passe) : une méthode du client ne lève jamais. */
+function rejected(check: () => void): Promise<never> | null {
+  try {
+    check();
+    return null;
+  } catch (err) {
+    return Promise.reject(err);
+  }
+}
+
 class Rpc {
   private next = 1;
   private pending = new Map<number, { req: Request; resolve: (v: unknown) => void; reject: (e: Error) => void; onProgress?: (p: CommitProgress) => void }>();
@@ -185,6 +196,8 @@ export class BulkLoad {
   /** Ajoute un lot ; quand il complète un segment, `onProgress` donne l'avancement de son écriture (`write`, `index`). */
   add(batch: Doc[], opts: { onProgress?: (p: CommitProgress) => void } = {}): Promise<void> {
     const { onProgress } = opts;
+    const bad = rejected(() => checkDocs(batch));
+    if (bad) return bad;
     return this.rpc.call({ op: 'bulkLoad.add', loader: this.id, batch, ...(onProgress ? { progress: true as const } : {}) }, [], onProgress);
   }
 
@@ -640,7 +653,7 @@ export class NeuroneDB {
    *   await db.writeMany([{ collection: 'liens', delete: ['l1', 'l2'] }, { collection: 'elements', delete: ['e1'] }]);
    */
   writeMany(ops: WriteOp[]): Promise<void> {
-    return this.call({ op: 'writeMany', ops });
+    return rejected(() => checkWriteOps(ops)) ?? this.call({ op: 'writeMany', ops });
   }
 
   /**
@@ -648,7 +661,7 @@ export class NeuroneDB {
    * document d'un id l'emporte. Grouper les écritures : une transaction par lot, pas par document.
    */
   putMany(collection: string, docs: Doc[]): Promise<void> {
-    return this.call({ op: 'putMany', collection, docs });
+    return rejected(() => checkDocs(docs)) ?? this.call({ op: 'putMany', collection, docs });
   }
 
   /** Supprime des documents par id, en une transaction du delta ; un id inconnu est ignoré. */
