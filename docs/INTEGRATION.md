@@ -157,6 +157,9 @@ const stop = db.onLeaderChange(() => { /* recréer idSet, abonnements, chargemen
     ```
 - `putMany(c, docs)` et `deleteMany(c, ids)` en sont deux cas particuliers. Écrire un document
   existant le remplace en entier (pas de fusion de champs).
+- **Un id en double dans un même lot** : `putMany` et `writeMany` gardent le dernier document de cet
+  id, sans erreur ; `bulkLoad` refuse un id en double dans tout le chargement, dans un lot comme d'un
+  lot à l'autre (`INVALID`, « Id en double dans le chargement »).
 - **Mêmes motifs hors de la base** : `compileLinearRegex(motif, drapeaux)` (exporté) rend le moteur des
   `regex` de `query` (`test(texte)`), ou lève `INVALID` pour un motif refusé ; un hôte qui évalue aussi
   des motifs sur ses propres données (ZN : le graphe) répond ainsi comme la base, en temps linéaire.
