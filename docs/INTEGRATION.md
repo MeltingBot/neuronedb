@@ -157,6 +157,9 @@ const stop = db.onLeaderChange(() => { /* recréer idSet, abonnements, chargemen
     ```
 - `putMany(c, docs)` et `deleteMany(c, ids)` en sont deux cas particuliers. Écrire un document
   existant le remplace en entier (pas de fusion de champs).
+- **Mêmes motifs hors de la base** : `compileLinearRegex(motif, drapeaux)` (exporté) rend le moteur des
+  `regex` de `query` (`test(texte)`), ou lève `INVALID` pour un motif refusé ; un hôte qui évalue aussi
+  des motifs sur ses propres données (ZN : le graphe) répond ainsi comme la base, en temps linéaire.
 - **Documents vérifiés dans l'onglet** (`putMany`, `writeMany`, `BulkLoad.add`), avant tout envoi :
   JSON seulement (null, booléen, texte, nombre fini, tableau, objet simple, 256 niveaux au plus) ; une
   Date est admise et rangée en texte ISO. `INVALID` (id et chemin dans le message) pour une fonction,
