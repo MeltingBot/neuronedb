@@ -13,8 +13,9 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chromium, firefox, webkit, type Browser, type BrowserContext, type BrowserType, type Page } from 'playwright';
 import { createServer } from 'vite';
+import { sharedTests } from './shared';
 
-const { values } = parseArgs({ options: { browsers: { type: 'string', default: 'chromium,firefox' }, kills: { type: 'string', default: '3' }, 'memory-out': { type: 'string' }, 'memory-edges': { type: 'string', default: '100000' }, 'memory-fiches': { type: 'string', default: '30000' } } });
+const { values } = parseArgs({ options: { browsers: { type: 'string', default: 'chromium,firefox' }, kills: { type: 'string', default: '3' }, 'memory-out': { type: 'string' }, 'memory-edges': { type: 'string', default: '100000' }, 'memory-fiches': { type: 'string', default: '30000' }, only: { type: 'string' } } });
 const memory: Record<string, unknown> = {};
 const root = resolve(import.meta.dirname, '../..');
 // WebKit (Safari) : optionnel (--browsers chromium,firefox,webkit) ; il demande des bibliothèques système
@@ -64,6 +65,9 @@ try {
     const type = BROWSERS[name]!;
     const browser = await type.launch(launchOptions(name));
     try {
+      // 0. Mode partagé entre onglets (tests/browser/shared.ts ; `--only shared` : ces tests seuls).
+      await sharedTests(name, browser, newContext, url, report);
+      if (values.only === 'shared') continue;
       // 1. API complète depuis le paquet construit.
       const ctx = await newContext(name, browser);
       const page = await ctx.newPage();
@@ -170,7 +174,7 @@ if (values['memory-out'] !== undefined && Object.keys(memory).length > 0) {
 }
 // 3. Coupures courtes du banc de crash.
 const crashBrowsers = values.browsers.split(',').filter((b) => b !== 'webkit').join(',');
-if (crashBrowsers !== '') {
+if (crashBrowsers !== '' && values.only !== 'shared') {
   const crash = spawnSync('npx', ['tsx', 'bench/crash-run.ts', '--browsers', crashBrowsers, '--kills', values.kills, '--no-save'], { cwd: root, encoding: 'utf8' });
   for (const line of (crash.stdout ?? '').split('\n')) if (/coupure/.test(line)) process.stdout.write(`       ${line}\n`);
   report(`coupures (${values.kills} par navigateur et par mode de clé)`, crash.status === 0, crash.status === 0 ? '' : (crash.stderr ?? '').slice(-500));

@@ -6,9 +6,12 @@ import type { Condition, Scalar } from '../indexes/fields';
 import type { QueryExpr } from '../planner/query';
 import type { IndexExpr, IntervalExpr } from '../indexes/specs';
 import type { Rect } from '../storage/points';
-import { isBaseName, unpackAdjacent, type PackedAdjacent } from '../shared';
+import { DEFAULT_SHARED_TIMEOUT_MS, isBaseName, READ_OPS, unpackAdjacent, WRITE_OPS, type PackedAdjacent } from '../shared';
+import { lockNames } from '../sharedWire';
+import { FollowerLink } from './follower';
+import { checkDocs, checkWriteOps } from './validate';
 import { fromShape, NeuroneDBError } from '../errors';
-import type { LiveEvent, ProgressEvent, Reply, Request } from '../protocol';
+import type { LiveEvent, OpenArgs, ProgressEvent, Reply, Request } from '../protocol';
 
 /**
  * Fournisseur de plongements de l'hôte (un modèle dans la page, par exemple un plugin) : NeuroneDB n'en
@@ -47,69 +50,139 @@ export interface OpenOptions {
    * une telle base est refusée (FORMAT, avec `info: { found, current, upgradable }`).
    */
   upgrade?: boolean;
+  /**
+   * Mode partagé entre onglets : le premier onglet tient la base (meneur), les autres passent par lui
+   * (suiveurs) au lieu de recevoir BUSY ; si le meneur part, un suiveur prend la relève. Une base n'est
+   * partagée qu'avec des onglets qui l'ouvrent aussi en mode partagé, et avec la même clé.
+   */
+  shared?: boolean;
+  /** Mode partagé : silence du meneur au-delà duquel un suiveur le tient pour injoignable, en ms (30 000 par défaut). */
+  sharedTimeoutMs?: number;
+}
+
+type Message = Reply | LiveEvent | ProgressEvent;
+
+/**
+ * Appels vers le Worker de la base, par un transport : `postMessage` du Worker pour l'onglet meneur (ou
+ * sans mode partagé), le lien BroadcastChannel pour un suiveur. Le transport change à une relève.
+ */
+/** La vérification levée en promesse rejetée (null si elle passe) : une méthode du client ne lève jamais. */
+function rejected(check: () => void): Promise<never> | null {
+  try {
+    check();
+    return null;
+  } catch (err) {
+    return Promise.reject(err);
+  }
 }
 
 class Rpc {
   private next = 1;
-  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; onProgress?: (p: CommitProgress) => void }>();
+  private pending = new Map<number, { req: Request; resolve: (v: unknown) => void; reject: (e: Error) => void; onProgress?: (p: CommitProgress) => void }>();
   /** Abonnements ouverts : rappels de l'hôte, par id d'abonnement. */
   readonly live = new Map<number, { onResult: (r: unknown) => void; onError?: (e: NeuroneDBError) => void }>();
 
-  constructor(readonly worker: Worker) {
-    worker.onmessage = (ev: MessageEvent<Reply | LiveEvent | ProgressEvent>) => {
-      if ('progress' in ev.data) {
-        const { progress, step, done, total } = ev.data;
-        const p = this.pending.get(progress);
-        // Une exception du rappel de l'hôte ne casse pas le canal : elle est relancée hors du traitement.
-        try {
-          p?.onProgress?.({ step: step as CommitProgress['step'], done, total });
-        } catch (err) {
-          queueMicrotask(() => {
-            throw err;
-          });
-        }
-        return;
-      }
-      if ('live' in ev.data) {
-        const e = ev.data;
-        const s = this.live.get(e.live);
-        if (s === undefined) return; // désabonné entre-temps
-        // Une exception du rappel de l'hôte ne casse pas le canal : elle est relancée hors du traitement.
-        try {
-          if ('result' in e) s.onResult(e.result);
-          else s.onError?.(fromShape(e.error));
-        } catch (err) {
-          queueMicrotask(() => {
-            throw err;
-          });
-        }
-        return;
-      }
-      const m = ev.data;
-      const p = this.pending.get(m.id);
-      if (p === undefined) return;
-      this.pending.delete(m.id);
-      if (m.ok) p.resolve(m.result);
-      else p.reject(fromShape(m.error));
-    };
+  constructor(private post: (id: number, req: Request, transfer: Transferable[]) => void) {}
+
+  /** Transport du Worker de cet onglet. */
+  static ofWorker(worker: Worker): Rpc {
+    const rpc = new Rpc((id, req, transfer) => worker.postMessage({ id, req }, transfer));
+    rpc.attach(worker);
+    return rpc;
+  }
+
+  attach(worker: Worker): void {
+    this.post = (id, req, transfer) => worker.postMessage({ id, req }, transfer);
+    worker.onmessage = (ev: MessageEvent<Message>) => this.receive(ev.data);
     worker.onerror = (ev) => {
       ev.preventDefault();
       this.failAll(new NeuroneDBError('CLOSED', `Worker arrêté : ${ev.message}`));
     };
   }
 
+  setPost(post: (id: number, req: Request, transfer: Transferable[]) => void): void {
+    this.post = post;
+  }
+
+  receive(data: Message): void {
+    if ('progress' in data) {
+      const { progress, step, done, total } = data;
+      const p = this.pending.get(progress);
+      // Une exception du rappel de l'hôte ne casse pas le canal : elle est relancée hors du traitement.
+      try {
+        p?.onProgress?.({ step: step as CommitProgress['step'], done, total });
+      } catch (err) {
+        queueMicrotask(() => {
+          throw err;
+        });
+      }
+      return;
+    }
+    if ('live' in data) {
+      const s = this.live.get(data.live);
+      if (s === undefined) return; // désabonné entre-temps
+      // Une exception du rappel de l'hôte ne casse pas le canal : elle est relancée hors du traitement.
+      try {
+        if ('result' in data) s.onResult(data.result);
+        else s.onError?.(fromShape(data.error));
+      } catch (err) {
+        queueMicrotask(() => {
+          throw err;
+        });
+      }
+      return;
+    }
+    const p = this.pending.get(data.id);
+    if (p === undefined) return;
+    this.pending.delete(data.id);
+    if (data.ok) p.resolve(data.result);
+    else p.reject(fromShape(data.error));
+  }
+
   call<T>(req: Request, transfer: Transferable[] = [], onProgress?: (p: CommitProgress) => void): Promise<T> {
     const id = this.next++;
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, ...(onProgress ? { onProgress } : {}) });
-      this.worker.postMessage({ id, req }, transfer);
+      this.pending.set(id, { req, resolve: resolve as (v: unknown) => void, reject, ...(onProgress ? { onProgress } : {}) });
+      this.post(id, req, transfer);
     });
   }
 
-  failAll(err: Error): void {
+  get waiting(): number {
+    return this.pending.size;
+  }
+
+  /** Rejette les requêtes en attente (les abonnements restent). */
+  failPending(err: Error): void {
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
+  }
+
+  failAll(err: Error): void {
+    this.failPending(err);
     this.live.clear();
+  }
+
+  /**
+   * Relève : le meneur a changé, et l'état de ce client chez l'ancien est perdu. Parmi les requêtes
+   * envoyées à l'ancien (`sent`), une lecture est renvoyée au nouveau, une écriture échoue en
+   * UNKNOWN_OUTCOME (atomique : à relire ou à rejouer), le reste (chargement, abonnement, image
+   * figée) en CLOSED. Une requête jamais envoyée part au nouveau meneur telle quelle. Les abonnements
+   * sont perdus.
+   */
+  rehome(sent: Set<number>): void {
+    this.live.clear();
+    for (const [id, p] of [...this.pending]) {
+      if (!sent.has(id) || READ_OPS.has(p.req.op)) {
+        this.post(id, p.req, []);
+        continue;
+      }
+      this.pending.delete(id);
+      p.reject(
+        WRITE_OPS.has(p.req.op)
+          ? new NeuroneDBError('UNKNOWN_OUTCOME', `${p.req.op} : l'onglet meneur a changé pendant l'écriture, son sort est inconnu (à relire ou à rejouer)`)
+          : new NeuroneDBError('CLOSED', `${p.req.op} : l'onglet meneur a changé, état perdu (à recommencer)`),
+      );
+    }
   }
 }
 
@@ -123,6 +196,8 @@ export class BulkLoad {
   /** Ajoute un lot ; quand il complète un segment, `onProgress` donne l'avancement de son écriture (`write`, `index`). */
   add(batch: Doc[], opts: { onProgress?: (p: CommitProgress) => void } = {}): Promise<void> {
     const { onProgress } = opts;
+    const bad = rejected(() => checkDocs(batch));
+    if (bad) return bad;
     return this.rpc.call({ op: 'bulkLoad.add', loader: this.id, batch, ...(onProgress ? { progress: true as const } : {}) }, [], onProgress);
   }
 
@@ -140,18 +215,105 @@ export class BulkLoad {
   }
 }
 
-/** Libérations en cours des verrous d'onglet de ce contexte, par nom de base. */
+/** Libérations en cours des verrous de ce contexte, par nom de verrou. */
 const RELEASING = new Map<string, Promise<unknown>>();
+
+/**
+ * Prend un verrou Web Locks et le garde jusqu'à l'appel de la fonction rendue ; le navigateur le libère
+ * aussi si l'onglet se ferme ou plante. `ifAvailable` : null tout de suite s'il est pris. Sinon,
+ * attend son tour (`signal` pour y renoncer : AbortError).
+ */
+async function acquire(locks: LockManager, name: string, opts: { ifAvailable?: boolean; signal?: AbortSignal } = {}): Promise<(() => void) | null> {
+  // Le même onglet vient de rendre ce verrou : la libération est asynchrone (Firefox ne l'a pas toujours
+  // traitée quand la reprise arrive) ; on l'attend, sans attendre un autre onglet.
+  await RELEASING.get(name);
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let done!: Promise<unknown>;
+  const granted = await new Promise<boolean>((resolve, reject) => {
+    done = locks.request(name, { ...(opts.ifAvailable ? { ifAvailable: true } : {}), ...(opts.signal ? { signal: opts.signal } : {}) }, (lock) => {
+      resolve(lock !== null);
+      return lock === null ? undefined : held;
+    });
+    done.catch(reject);
+  });
+  if (!granted) return null;
+  return () => {
+    const settled = done.then(
+      () => undefined,
+      () => undefined,
+    );
+    RELEASING.set(name, settled);
+    void settled.then(() => {
+      if (RELEASING.get(name) === settled) RELEASING.delete(name);
+    });
+    release();
+  };
+}
+
+const webLocks = (): LockManager | undefined => (globalThis.navigator as Navigator | undefined)?.locks;
+
+const newWorker = (name: string): Worker => new Worker(new URL('../worker/index.ts', import.meta.url), { type: 'module', name: `neuronedb:${name}` });
+
+type Role = 'leader' | 'follower';
 
 export class NeuroneDB {
   private nextLive = 1;
   private closed = false;
+  private roleNow: Role;
+  private readonly leaderListeners = new Set<() => void>();
+  /** Suiveur : lien avec le meneur ; null pour le meneur ou sans mode partagé. */
+  private link: FollowerLink | null = null;
+  /** Suiveur : renonce à l'attente du verrou de la base. */
+  private readonly abortWait = new AbortController();
+  /** Suiveur : clé brute (copie) et options, gardées pour une relève ; effacées à la relève ou à la fermeture. */
+  private key: Uint8Array | null = null;
+  private openArgs: OpenArgs | null = null;
+  /** Suiveur devenu meneur : la relève a échoué (base non rouverte) ; tout appel échoue avec elle. */
+  private broken: Error | null = null;
 
   private constructor(
     private readonly rpc: Rpc,
-    /** Libère le verrou d'onglet de la base (Web Locks). */
-    private readonly unlock: () => void,
-  ) {}
+    /** Worker de la base dans cet onglet (meneur, ou sans mode partagé) ; null pour un suiveur. */
+    private worker: Worker | null,
+    /** Verrous de cet onglet (Web Locks), rendus à la fermeture. */
+    private readonly unlocks: (() => void)[],
+    role: Role,
+    /** Mode partagé : id de ce client. */
+    private readonly clientId: string | null,
+  ) {
+    this.roleNow = role;
+  }
+
+  /**
+   * Rôle de cet onglet : `leader` tient la base (son Worker), `follower` passe par lui (mode partagé).
+   * Sans mode partagé : toujours `leader`. Change à la relève.
+   */
+  get role(): Role {
+    return this.roleNow;
+  }
+
+  /**
+   * Mode partagé : appelé quand l'onglet meneur change (y compris quand cet onglet le devient). L'état
+   * propre à ce client est alors perdu : ensembles d'ids, abonnements, chargements en cours, images
+   * figées ; l'hôte les recrée. Rend la fonction de désabonnement.
+   */
+  onLeaderChange(cb: () => void): () => void {
+    this.leaderListeners.add(cb);
+    return () => this.leaderListeners.delete(cb);
+  }
+
+  private leaderChanged(): void {
+    for (const cb of [...this.leaderListeners]) {
+      try {
+        cb();
+      } catch (err) {
+        queueMicrotask(() => {
+          throw err;
+        });
+      }
+    }
+  }
 
   /**
    * Verrou de la base entre onglets (Web Locks) : pris sans attendre, gardé jusqu'à `close()` ;
@@ -160,33 +322,11 @@ export class NeuroneDB {
    * Sans Web Locks : pas de verrou (l'exclusivité des fichiers OPFS reste la garde).
    */
   private static async lockTab(name: string): Promise<() => void> {
-    const locks = (globalThis.navigator as Navigator | undefined)?.locks;
+    const locks = webLocks();
     if (locks === undefined) return () => {};
-    // Le même onglet vient de fermer la base : la libération du verrou est asynchrone (Firefox ne l'a
-    // pas toujours traitée quand la réouverture arrive) ; on l'attend, sans attendre un autre onglet.
-    await RELEASING.get(name);
-    let release!: () => void;
-    const held = new Promise<void>((r) => (release = r));
-    let done!: Promise<unknown>;
-    const granted = await new Promise<boolean>((resolve, reject) => {
-      done = locks.request(`neuronedb:${name}`, { ifAvailable: true }, (lock) => {
-        resolve(lock !== null);
-        return lock === null ? undefined : held;
-      });
-      done.catch(reject);
-    });
-    if (!granted) throw new NeuroneDBError('BUSY', `Base ${name} déjà ouverte dans un autre onglet`);
-    return () => {
-      const settled = done.then(
-        () => undefined,
-        () => undefined,
-      );
-      RELEASING.set(name, settled);
-      void settled.then(() => {
-        if (RELEASING.get(name) === settled) RELEASING.delete(name);
-      });
-      release();
-    };
+    const unlock = await acquire(locks, lockNames(name).base, { ifAvailable: true });
+    if (unlock === null) throw new NeuroneDBError('BUSY', `Base ${name} déjà ouverte dans un autre onglet`);
+    return unlock;
   }
 
   /**
@@ -203,7 +343,7 @@ export class NeuroneDB {
     try {
       unlockTo = await NeuroneDB.lockTab(to);
       worker = new Worker(new URL('../worker/index.ts', import.meta.url), { type: 'module', name: `neuronedb:copie:${name}` });
-      return await new Rpc(worker).call<{ files: number; bytes: number }>({ op: 'copy', from: name, to });
+      return await Rpc.ofWorker(worker).call<{ files: number; bytes: number }>({ op: 'copy', from: name, to });
     } finally {
       worker?.terminate();
       unlockTo?.();
@@ -287,34 +427,175 @@ export class NeuroneDB {
     }
   }
 
-  /** Ouvre (ou crée) une base. Lève une NeuroneDBError typée (WRONG_KEY, BUSY, CORRUPT, FORMAT, INVALID). */
+  /**
+   * Ouvre (ou crée) une base. Lève une NeuroneDBError typée (WRONG_KEY, BUSY, CORRUPT, FORMAT, INVALID ;
+   * en mode partagé, CLOSED si l'onglet meneur ne répond pas).
+   */
   static async open(opts: OpenOptions): Promise<NeuroneDB> {
+    if (!isBaseName(opts.name)) throw new NeuroneDBError('INVALID', `Nom de base invalide : ${String(opts.name)}`);
+    if (opts.shared === true) return NeuroneDB.openShared(opts);
     const unlock = await NeuroneDB.lockTab(opts.name);
-    let worker: Worker;
     try {
-      worker = new Worker(new URL('../worker/index.ts', import.meta.url), { type: 'module', name: `neuronedb:${opts.name}` });
+      const { worker, rpc } = await NeuroneDB.start(NeuroneDB.argsOf(opts), opts.key);
+      return new NeuroneDB(rpc, worker, [unlock], 'leader', null);
     } catch (err) {
       unlock();
       throw err;
     }
-    const rpc = new Rpc(worker);
+  }
+
+  private static argsOf(opts: OpenOptions): OpenArgs {
+    return { name: opts.name, key: null, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows, deltaMaxBytes: opts.deltaMaxBytes, bulkChunkDocs: opts.bulkChunkDocs, maxSegments: opts.maxSegments, compress: opts.compress, upgrade: opts.upgrade };
+  }
+
+  /** Lance le Worker de la base et l'ouvre. */
+  private static async start(args: OpenArgs, rawKey: Uint8Array | null | undefined): Promise<{ worker: Worker; rpc: Rpc }> {
+    const worker = newWorker(args.name);
+    const rpc = Rpc.ofWorker(worker);
     // Copie de la clé, transférée au Worker : celle de l'hôte reste à l'hôte.
-    const key = opts.key === undefined ? null : new Uint8Array(opts.key);
+    const key = rawKey === undefined || rawKey === null ? null : new Uint8Array(rawKey);
     try {
-      await rpc.call(
-        { op: 'open', args: { name: opts.name, key, cacheBytes: opts.cacheBytes, blockBytes: opts.blockBytes, busyTimeoutMs: opts.busyTimeoutMs, deltaMaxRows: opts.deltaMaxRows, deltaMaxBytes: opts.deltaMaxBytes, bulkChunkDocs: opts.bulkChunkDocs, maxSegments: opts.maxSegments, compress: opts.compress, upgrade: opts.upgrade } },
-        key === null ? [] : [key.buffer],
-      );
+      await rpc.call({ op: 'open', args: { ...args, key } }, key === null ? [] : [key.buffer]);
     } catch (err) {
       worker.terminate();
-      unlock();
       throw err;
     }
-    return new NeuroneDB(rpc, unlock);
+    return { worker, rpc };
+  }
+
+  /**
+   * Mode partagé : le premier onglet tient la base (meneur), les suivants passent par lui (suiveurs) et
+   * attendent son verrou ; le premier qui l'obtient prend la relève.
+   */
+  private static async openShared(opts: OpenOptions): Promise<NeuroneDB> {
+    const locks = webLocks();
+    if (locks === undefined || typeof BroadcastChannel === 'undefined') throw new NeuroneDBError('INVALID', 'Mode partagé : Web Locks et BroadcastChannel requis');
+    const timeoutMs = opts.sharedTimeoutMs ?? DEFAULT_SHARED_TIMEOUT_MS;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new NeuroneDBError('INVALID', "Délai d'attente du mode partagé invalide");
+    if (opts.key !== undefined && (!(opts.key instanceof Uint8Array) || opts.key.length !== 32)) throw new NeuroneDBError('INVALID', 'Clé de 32 octets attendue');
+    const names = lockNames(opts.name);
+    const clientId = crypto.randomUUID();
+    const args = NeuroneDB.argsOf(opts);
+    // Meneur : le verrou de la base est libre.
+    const base = await acquire(locks, names.base, { ifAvailable: true });
+    if (base !== null) {
+      const marker = (await acquire(locks, names.shared, { ifAvailable: true })) ?? (() => {});
+      const unlocks = [marker, base];
+      try {
+        const { worker, rpc } = await NeuroneDB.start({ ...args, shared: { clientId } }, opts.key);
+        return new NeuroneDB(rpc, worker, unlocks, 'leader', clientId);
+      } catch (err) {
+        for (const u of unlocks) u();
+        throw err;
+      }
+    }
+    // Base tenue par un autre onglet : en mode partagé (il tient aussi la marque), on le suit ; sinon BUSY.
+    if (!(await NeuroneDB.sharedLeaderPresent(locks, names.shared))) throw new NeuroneDBError('BUSY', `Base ${opts.name} déjà ouverte dans un autre onglet`);
+    // Verrou de ce client, pris avant `hello` : le meneur l'obtient quand cet onglet part.
+    const mine = await acquire(locks, names.client(clientId), { ifAvailable: true });
+    if (mine === null) throw new NeuroneDBError('INTERNAL', 'Verrou de client déjà pris');
+    const rpc = new Rpc(() => {});
+    const db = new NeuroneDB(rpc, null, [mine], 'follower', clientId);
+    db.key = opts.key === undefined ? null : new Uint8Array(opts.key);
+    db.openArgs = args;
+    const link = new FollowerLink(opts.name, clientId, opts.key !== undefined, timeoutMs, {
+      receive: (m) => {
+        if (m.k === 'reply') rpc.receive(m.reply as Reply);
+        else if (m.k === 'progress') rpc.receive(m.ev as ProgressEvent);
+        else if (m.k === 'live') rpc.receive(m.ev as LiveEvent);
+      },
+      leaderChanged: (sent) => {
+        rpc.rehome(sent);
+        db.leaderChanged();
+      },
+      unreachable: () => rpc.failPending(new NeuroneDBError('CLOSED', `Base ${opts.name} : onglet meneur injoignable`)),
+      pendingCount: () => rpc.waiting,
+    });
+    db.link = link;
+    rpc.setPost((id, req) => link.send(id, req));
+    const tookOver = db.waitForLeadership(locks);
+    tookOver.catch(() => {}); // après l'ouverture, un échec de la relève passe par `broken`
+    try {
+      await Promise.race([link.connect(db.key), tookOver]);
+    } catch (err) {
+      await db.close().catch(() => {});
+      throw err;
+    }
+    return db;
+  }
+
+  /** La marque du mode partagé est-elle tenue ? (Un meneur la prend juste après le verrou de la base.) */
+  private static async sharedLeaderPresent(locks: LockManager, marker: string): Promise<boolean> {
+    for (let i = 0; i < 10; i++) {
+      const q = await locks.query();
+      if ((q.held ?? []).some((l) => l.name === marker)) return true;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return false;
+  }
+
+  /**
+   * Suiveur : attend le verrou de la base. Obtenu (le meneur a fermé, ou son onglet est parti), cet
+   * onglet ouvre la base et devient meneur. Résolue à la relève ; rejetée si elle échoue.
+   */
+  private waitForLeadership(locks: LockManager): Promise<void> {
+    const names = lockNames(this.openArgs!.name);
+    return new Promise<void>((resolve, reject) => {
+      let releaseBase!: () => void;
+      const held = new Promise<void>((r) => (releaseBase = r));
+      locks
+        .request(names.base, { signal: this.abortWait.signal }, async () => {
+          if (this.closed) return;
+          try {
+            await this.takeOver(locks, releaseBase);
+            resolve();
+          } catch (err) {
+            reject(err);
+            return; // verrou rendu : un autre suiveur peut essayer
+          }
+          return held;
+        })
+        .catch(() => {}); // AbortError : fermé avant d'être meneur
+    });
+  }
+
+  private async takeOver(locks: LockManager, releaseBase: () => void): Promise<void> {
+    const names = lockNames(this.openArgs!.name);
+    // La marque n'est tenue que par un meneur, qui la rend juste avant le verrou de la base : on l'attend.
+    const marker = (await acquire(locks, names.shared)) ?? (() => {});
+    let worker: Worker;
+    try {
+      ({ worker } = await NeuroneDB.start({ ...this.openArgs!, shared: { clientId: this.clientId! } }, this.key));
+    } catch (err) {
+      marker();
+      this.broken = err as Error;
+      this.link?.close(false);
+      this.link = null;
+      this.rpc.failAll(err as Error);
+      throw err;
+    }
+    this.key?.fill(0);
+    this.key = null;
+    const sent = this.link?.takeSent() ?? new Set<number>();
+    this.link?.close(false);
+    this.link = null;
+    if (this.closed) {
+      worker.terminate();
+      marker();
+      releaseBase();
+      return;
+    }
+    this.worker = worker;
+    this.unlocks.push(marker, releaseBase);
+    this.rpc.attach(worker);
+    this.roleNow = 'leader';
+    this.rpc.rehome(sent);
+    this.leaderChanged();
   }
 
   private call<T>(req: Request): Promise<T> {
     if (this.closed) return Promise.reject(new NeuroneDBError('CLOSED', 'Base fermée'));
+    if (this.broken !== null) return Promise.reject(this.broken);
     return this.rpc.call<T>(req);
   }
 
@@ -372,7 +653,7 @@ export class NeuroneDB {
    *   await db.writeMany([{ collection: 'liens', delete: ['l1', 'l2'] }, { collection: 'elements', delete: ['e1'] }]);
    */
   writeMany(ops: WriteOp[]): Promise<void> {
-    return this.call({ op: 'writeMany', ops });
+    return rejected(() => checkWriteOps(ops)) ?? this.call({ op: 'writeMany', ops });
   }
 
   /**
@@ -380,7 +661,7 @@ export class NeuroneDB {
    * document d'un id l'emporte. Grouper les écritures : une transaction par lot, pas par document.
    */
   putMany(collection: string, docs: Doc[]): Promise<void> {
-    return this.call({ op: 'putMany', collection, docs });
+    return rejected(() => checkDocs(docs)) ?? this.call({ op: 'putMany', collection, docs });
   }
 
   /** Supprime des documents par id, en une transaction du delta ; un id inconnu est ignoré. */
@@ -758,16 +1039,26 @@ export class NeuroneDB {
     return this.call({ op: 'stats' });
   }
 
-  /** Ferme la base (handles relâchés, cache effacé), puis termine le Worker. */
+  /**
+   * Ferme la base (handles relâchés, cache effacé), puis termine le Worker. Meneur en mode partagé :
+   * les requêtes déjà reçues des suiveurs sont servies d'abord, puis l'un d'eux prend la relève.
+   * Suiveur : son état chez le meneur est libéré.
+   */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.abortWait.abort();
+    this.key?.fill(0);
+    this.key = null;
     try {
-      await this.rpc.call({ op: 'close' });
+      if (this.worker !== null) await this.rpc.call({ op: 'close' });
     } finally {
-      this.rpc.worker.terminate();
+      this.link?.close(true);
+      this.link = null;
+      this.worker?.terminate();
       this.rpc.failAll(new NeuroneDBError('CLOSED', 'Base fermée'));
-      this.unlock();
+      for (const u of this.unlocks) u();
+      this.unlocks.length = 0;
     }
   }
 }

@@ -38,3 +38,25 @@ export const ENTRIES_LIMIT = 10_000;
 export const ENTRIES_MAX = 1_000_000;
 /** entriesOf : requêtes au plus par appel. */
 export const ENTRIES_REQUESTS_MAX = 100_000;
+
+/** Version du format de stockage (historique des versions : `storage/manifest.ts`). */
+export const FORMAT_VERSION = 13;
+
+// ---------- mode partagé (`open({ shared: true })`) ----------
+
+/** Version du protocole entre onglets : un onglet d'une autre version est refusé (`denied: 'version'`). */
+export const SHARED_PROTOCOL = 1;
+/** Silence du meneur au-delà duquel un suiveur le tient pour injoignable, en ms (DESIGN, décision 36). */
+export const DEFAULT_SHARED_TIMEOUT_MS = 30_000;
+/** Ensembles d'ids (`idSet`) au plus par client en mode partagé, et au total pour la base. */
+export const ID_SET_PER_CLIENT = 16;
+export const ID_SET_SHARED_MAX = 64;
+
+/**
+ * Requêtes en lecture seule. Le Worker les sert aux points de pause d'une opération longue ; en mode
+ * partagé, un suiveur les renvoie au nouveau meneur après une relève.
+ */
+export const READ_OPS: ReadonlySet<string> = new Set(['get', 'getMany', 'adjacent', 'find', 'findIds', 'count', 'countBy', 'scan', 'collections', 'inBox', 'query', 'reach', 'edgesAmong', 'edgesBetween', 'histogram', 'contacts', 'entriesOf', 'gridCount', 'idSet', 'dropIdSet', 'search', 'inWindow', 'path', 'neighbors', 'stats', 'similar', 'similarNodes']);
+
+/** Écritures : après une relève, leur sort est inconnu (UNKNOWN_OUTCOME). */
+export const WRITE_OPS: ReadonlySet<string> = new Set(['writeMany', 'putMany', 'deleteMany', 'flush', 'compact', 'dropCollection', 'ensureCollection', 'ensureIndex', 'ensureNgramIndex', 'ensureGeoIndex', 'ensureWordIndex', 'ensurePointIndex', 'ensureIntervalIndex', 'ensureTextIndex', 'ensureVectorIndex', 'dropIndex']);

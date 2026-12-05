@@ -1114,3 +1114,12 @@ NeuroneDB `bench/results/2026-11-29-*`.
   import) ; construit au premier `inPeriod` seulement (choix de l'utilisateur ; 6,2 s pour 1 M de lignes,
   une fois).
 - [ ] Traductions des 10 langues autres que le français non relues ; test ANB de ZN qui lit une pièce privée absente de la copie.
+
+## Mode partagé entre onglets (2026-12-05)
+
+Besoin de l'hôte : une même base lue et écrite par plusieurs onglets. Fait dans le moteur, sur la branche locale `feat/shared-leader` (non fusionnée, non poussée) : `open({ shared: true })`, DESIGN décision 36, INTEGRATION §4.
+
+- **Fait et vérifié** (Chromium et Firefox, paquet construit, `tests/browser/shared.ts`) : rôles meneur et suiveur ; écritures croisées ; valeurs typées et abonnement d'un suiveur ; `idSet` par onglet (16) et invisible des autres ; refus `BUSY` (avec un onglet hors mode partagé), `WRONG_KEY` (autre clé, pas de clé), `denied: version` ; message rejoué ignoré ; ouverture attaquée (fausse annonce, défi rejoué, accueil sans preuve) ; meneur silencieux après l'accueil (`CLOSED`) ; présence du meneur pendant une opération longue (attente au plus 245 à 286 ms) ; nouvel onglet après une relève brutale ; relève après `close()` du meneur et après la fermeture brutale de son onglet, sans écriture confirmée perdue ; base en clair à trois onglets (l'un prend la relève, l'autre suit le nouveau meneur) ; état des suiveurs partis libéré (`bye`, onglet fermé) ; meneur muet : `CLOSED` après le délai. Tous les tests précédents passent (unitaires, navigateur, coupures).
+- **Mesuré** : décision 36 (relève, coût du passage par le meneur, mémoire de 16 à 64 `idSet`).
+- **Non mesuré** : meneur gelé par le navigateur (onglet en arrière-plan) ; WebKit.
+- **Côté hôte (ZN), non fait** : utiliser `shared: true` pour les bases à partager, et `onLeaderChange` pour recréer `idSet` et abonnements ; mettre à jour `vendor/neuronedb-*.tgz` quand la branche sera fusionnée.

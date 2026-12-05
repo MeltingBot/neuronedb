@@ -19,6 +19,8 @@ export interface OpenArgs {
   maxSegments?: number;
   compress?: boolean;
   upgrade?: boolean;
+  /** Mode partagé : ce Worker est celui du meneur ; `clientId` est celui de son propre onglet. */
+  shared?: { clientId: string };
 }
 
 export type Request =

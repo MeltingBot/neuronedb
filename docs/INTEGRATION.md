@@ -53,7 +53,7 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   base pour tous les dossiers, un second onglet ne pourrait ouvrir aucun dossier. Une base par dossier
   laisse deux dossiers dans deux onglets ; supprimer le dossier supprime alors sa base (§12).
 
-## 4. Un seul onglet par base
+## 4. Un seul onglet par base, ou mode partagé
 
 - Le second onglet qui ouvre une base déjà ouverte reçoit **`BUSY` tout de suite** (verrou Web Locks).
   Pour ZN : c'est le signal de basculer sur son mode collaboratif.
@@ -61,6 +61,37 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   ferme ou plante, le navigateur libère le verrou.
 - Dans un même onglet, l'hôte et ses plugins **partagent la même instance** : ne pas ouvrir deux
   fois la même base.
+
+### Mode partagé (`shared: true`)
+
+Pour une base que plusieurs onglets doivent lire et écrire en même temps (DESIGN, décision 36) :
+
+```ts
+const db = await NeuroneDB.open({ name, key, shared: true }); // sharedTimeoutMs : 30 000 par défaut
+db.role;                                   // 'leader' | 'follower', change à la relève
+const stop = db.onLeaderChange(() => { /* recréer idSet, abonnements, chargements en cours */ });
+```
+
+- Le premier onglet tient la base (**meneur**) ; les suivants (**suiveurs**) passent par son Worker,
+  même API. Tous doivent l'ouvrir en mode partagé et **avec la même clé** (sinon `WRONG_KEY`). Une base
+  ouverte sans `shared` dans un autre onglet donne toujours `BUSY`, et inversement.
+- Base chiffrée : un suiveur prouve qu'il détient la clé, puis ses échanges avec le meneur sont
+  chiffrés (AES-256-GCM, clé de session). Un onglet sans la clé ne lit rien.
+- **Relève** : si le meneur ferme ou si son onglet part, un suiveur rouvre la base et devient meneur
+  (40 à 90 ms mesurés). Ce qui est propre à chaque client est **perdu** : ensembles d'ids, abonnements,
+  chargements en masse en cours, images figées ; `onLeaderChange` le signale. Une lecture en cours est
+  renvoyée au nouveau meneur ; une écriture en cours échoue en **`UNKNOWN_OUTCOME`** : elle est atomique,
+  donc à relire, ou à rejouer (`putMany` par id peut l'être sans risque). Ne jamais la rejouer en
+  silence quand l'utilisateur doit savoir.
+- `idSet` : 16 par onglet, 64 pour la base (`ID_SET_PER_CLIENT`, `ID_SET_SHARED_MAX`). Un onglet ne
+  peut pas citer l'`idSet` d'un autre.
+- Meneur silencieux pendant `sharedTimeoutMs` alors que des requêtes attendent : elles échouent en
+  `CLOSED` (« onglet meneur injoignable ») ; ouverture sans réponse dans ce délai : `CLOSED` aussi.
+- Autre version de NeuroneDB dans un autre onglet (après une mise à jour) : `FORMAT`, « recharger les
+  autres onglets ». Seul le meneur migre une base.
+- Coût : un suiveur passe par le meneur (copie des messages entre onglets, chiffrement) ; environ
+  30 % de plus sur un `getMany` de 4 000 documents, 15 à 20 % sur un `bulkLoad` (mesuré, décision 36).
+- `NeuroneDB.copy` et `NeuroneDB.delete` demandent toujours la base fermée partout (`BUSY` sinon).
 
 ## 5. Modèle de données
 
@@ -82,7 +113,7 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
   | `ensureIndex(c, 'chemin.pointé', { fold })` | `find` (égalité ou bornes) ; `fold: true` : sans accents ni majuscules ; `fold: 'case'` : sans les majuscules seulement (sert exactement une condition `fold: 'case'`, sans relire les documents) |
   | `ensureIndex(c, chemin, { fold?, fallback?, pick?, cast? })` | `query` sur la **même expression** (égalité, `in`, bornes) : par exemple `ensureIndex('fiches', 'date', { fallback: ['periode.debut'], cast: ['instant'] })` |
   | `ensureIndex(c, chemin, { fold?, pick: { take, fold? }, cast?, keyed: champ })` | index **par clé** d'une liste d'objets (`[{ key, value }]`) : chaque valeur rangée sous la clé de son objet ; sert `query` avec `pick: { field: champ, equals: K, … }` (égalité, `in` ; bornes sur les nombres) |
-  | `ensureNgramIndex(c, chemin, { fold?, fallback?, pick?, cast? })` | `query` sur la même expression : `contains` (au moins 3 caractères), `starts` et `ends` (au moins 2), `regex` (sans le drapeau `i` : par les littéraux que le motif impose), `fuzzy` (index `fold: true` seulement : au moins les trigrammes que les fautes admises laissent) ; candidats revérifiés |
+  | `ensureNgramIndex(c, chemin, { fold?, fallback?, pick?, cast? })` | `query` sur la même expression : `contains` (au moins 3 caractères), `starts` et `ends` (au moins 2), `regex` (sans le drapeau `i` : par les littéraux que le motif impose ; motif évalué en temps linéaire, voir `query`), `fuzzy` (index `fold: true` seulement : au moins les trigrammes que les fautes admises laissent) ; candidats revérifiés |
   | `ensureWordIndex(c, chemin, { fallback?, pick?, cast? })` | avec un index de morceaux de mots `fold: true` de la même expression, `fuzzy` par le vocabulaire (mots sans accents ni majuscules, gardés en mémoire par segment) : chaque mot de la requête comparé aux mots du vocabulaire (début, fautes admises), plus les valeurs qui contiennent la requête entière |
   | `ensureGeoIndex(c, chemin, { fallback?, pick? })` | `near` sur la même expression, exactement (sans relire les documents) : tous les points `{ lat, lng }` de chaque document (un point, une liste, les objets choisis) ; blocs que le cercle peut toucher (pôles, antiméridien), puis la distance de `near` |
   | `ensurePointIndex(c, nom, { x, y, where? })` | `inBox`, `gridCount` (canevas, carte en coordonnées brutes) ; `where: { path, equals }` : seulement les documents dont ce champ vaut ce texte (un index par tag) |
@@ -126,6 +157,17 @@ const db = await NeuroneDB.open({ name: 'dossier-42', key: dek }); // key : Uint
     ```
 - `putMany(c, docs)` et `deleteMany(c, ids)` en sont deux cas particuliers. Écrire un document
   existant le remplace en entier (pas de fusion de champs).
+- **Un id en double dans un même lot** : `putMany` et `writeMany` gardent le dernier document de cet
+  id, sans erreur ; `bulkLoad` refuse un id en double dans tout le chargement, dans un lot comme d'un
+  lot à l'autre (`INVALID`, « Id en double dans le chargement »).
+- **Mêmes motifs hors de la base** : `compileLinearRegex(motif, drapeaux)` (exporté) rend le moteur des
+  `regex` de `query` (`test(texte)`), ou lève `INVALID` pour un motif refusé ; un hôte qui évalue aussi
+  des motifs sur ses propres données (ZN : le graphe) répond ainsi comme la base, en temps linéaire.
+- **Documents vérifiés dans l'onglet** (`putMany`, `writeMany`, `BulkLoad.add`), avant tout envoi :
+  JSON seulement (null, booléen, texte, nombre fini, tableau, objet simple, 256 niveaux au plus) ; une
+  Date est admise et rangée en texte ISO. `INVALID` (id et chemin dans le message) pour une fonction,
+  un symbole, un bigint, `NaN` ou `Infinity`, `undefined` dans une liste, un objet d'une autre classe ;
+  rien n'est écrit du lot. Une propriété `undefined` vaut une propriété absente.
 - **Imports massifs** (ForeNeurone) : `bulkLoad` sur une collection **neuve ou vide**, par lots de
   `add`, puis `commit` (tout est publié d'un coup ; `abort` abandonne). Les ajouts suivants passent par
   `writeMany`. Un `commit` de plusieurs lots réunit ensuite les segments : les lectures sont servies
@@ -200,7 +242,7 @@ for await (const { rows, done, total } of parquetRows(file, { batchRows: 5000, s
 | `adjacent(c, ids, { window })` | paires `[nœud, voisin]` | un voisin une fois par nœud |
 | `similarNodes(c, id, { k, window })` | `[{ id, score, common }]` | nœuds au voisinage proche (voisins communs pondérés par leur rareté ; un voisin de plus de 1 000 voisins ne compte pas), `common` : nombre de voisins communs ; par exemple un nouveau numéro qui reprend les correspondants d'un ancien |
 | `ensureVectorIndex(c, nom, { path, dims })` · `similar(c, nom, vecteur, { k, among, where })` · `similarText(c, nom, texte, fournisseur, opts)` | `{ ids, scores, partial? }` | vecteurs calculés par l'hôte (`EmbeddingProvider { dims, embed(textes) }`, appelé dans la page) et rangés dans un champ du document ; les `k` plus proches (cosinus, 10 par défaut), préfiltrés par des ids (`among`) et une requête (`where`, 100 000 ids au plus) ; un document sans vecteur valide n'est jamais rendu ; **le vecteur n'est gardé que sous forme quantifiée** (décision 29) : `get`, `scan` et l'export rendent sa direction à 1/127 près (k / 127, norme non gardée), la même dès l'écriture, et réimportée telle quelle elle se garde à l'identique ; un vecteur invalide reste dans le document tel quel ; aucun autre index ne peut lire le chemin d'un vecteur indexé (INVALID) ; `dropIndex` d'un index de vecteurs remet les vecteurs dans les documents par une compaction complète |
-| `query(c, expr, { limit, after, indexOnly })` | `{ ids, next, unplanned? }` | requête composée : `{ and }`, `{ or }`, `{ not }`, conditions `{ path, op, value?, fold?, flags?, fallback?, pick?, cast?, exists? }` (eq, neq, in, gt, gte, lt, lte, `between` ([début, fin] : une même valeur, début inclus, fin exclue), exists, contains, starts, ends, regex, `fuzzy` (texte approché : mots proches, sans casse ni accents), `near` (`[lat, lng, km]` sur un point `{ lat, lng }` ou une liste de points) ; fold `'case'` ou `'all'` ; chemin `id` : l'id du document, `in` jusqu'à 1 000 000 d'ids, vérifiés sans relire les documents ; `{ path: 'id', op: 'exists' }` : tous les ids) ; expression de valeur : `fallback` (chemins essayés ensuite si le champ est absent ou nul), `pick` (dans une liste d'objets, ceux dont `field` vaut `equals`, `fold: 'case'` sans les majuscules, puis `take`), `cast` (`text`, `number`, `instant`, `civil`, `day` ; une date s'écrit `{ $date: ISO }`) ; une condition est vraie si une valeur du champ la satisfait (`neq` : aucune n'est égale) ; égalités, `in` et intervalles sur un champ indexé par l'index, textes contenus, motifs et texte approché par un index de morceaux de mots, `not` d'une réponse exacte par complément des ids, le reste en relisant les documents ; un `and` lit d'abord la condition la plus étroite (comptée dans l'index sans le lire) et revérifie ses candidats sur leurs documents plutôt que de parcourir une condition 32 fois plus large (jusqu'à 20 000 candidats) ; les pages suivantes d'une même requête reprennent ses candidats tant que la collection n'a pas changé ; `indexOnly` : sans candidats des index, rien n'est relu et la réponse porte `unplanned` (l'hôte répond autrement) (toute la collection pour `not` ou des conditions non indexées seules : coût non mesuré à grande échelle) |
+| `query(c, expr, { limit, after, indexOnly })` | `{ ids, next, unplanned? }` | requête composée : `{ and }`, `{ or }`, `{ not }`, conditions `{ path, op, value?, fold?, flags?, fallback?, pick?, cast?, exists? }` (eq, neq, in, gt, gte, lt, lte, `between` ([début, fin] : une même valeur, début inclus, fin exclue), exists, contains, starts, ends, regex (drapeaux i, m, s, u ; temps linéaire : texte × états, quel que soit le motif ; `INVALID` pour une référence arrière, une assertion avant ou arrière, un modificateur `(?i:`, un octal hérité, un motif de plus de 1 000 caractères ou de plus de 10 000 états), `fuzzy` (texte approché : mots proches, sans casse ni accents), `near` (`[lat, lng, km]` sur un point `{ lat, lng }` ou une liste de points) ; fold `'case'` ou `'all'` ; chemin `id` : l'id du document, `in` jusqu'à 1 000 000 d'ids, vérifiés sans relire les documents ; `{ path: 'id', op: 'exists' }` : tous les ids) ; expression de valeur : `fallback` (chemins essayés ensuite si le champ est absent ou nul), `pick` (dans une liste d'objets, ceux dont `field` vaut `equals`, `fold: 'case'` sans les majuscules, puis `take`), `cast` (`text`, `number`, `instant`, `civil`, `day` ; une date s'écrit `{ $date: ISO }`) ; une condition est vraie si une valeur du champ la satisfait (`neq` : aucune n'est égale) ; égalités, `in` et intervalles sur un champ indexé par l'index, textes contenus, motifs et texte approché par un index de morceaux de mots, `not` d'une réponse exacte par complément des ids, le reste en relisant les documents ; un `and` lit d'abord la condition la plus étroite (comptée dans l'index sans le lire) et revérifie ses candidats sur leurs documents plutôt que de parcourir une condition 32 fois plus large (jusqu'à 20 000 candidats) ; les pages suivantes d'une même requête reprennent ses candidats tant que la collection n'a pas changé ; `indexOnly` : sans candidats des index, rien n'est relu et la réponse porte `unplanned` (l'hôte répond autrement) (toute la collection pour `not` ou des conditions non indexées seules : coût non mesuré à grande échelle) |
 | `reach(c, ids, { depth, window })` | ids | nœuds atteints depuis plusieurs nœuds en au plus `depth` sauts, sans le sens, départs compris |
 | `edgesAmong(c, ids, { window })` | ids | arêtes dont les deux extrémités sont parmi ces nœuds (boucles comprises) : le sous-graphe induit, sans relire les documents (avec `reach`, les liens d'un voisinage) |
 | `edgesBetween(c, a, b, { window, limit, after })` | `{ edges: [{ id, at }], next }` | arêtes entre deux nœuds, les deux sens, par date puis id (sans date après, `at: null`), `limit` au plus (1 000 par défaut, 100 000 au plus) ; `next` (`{ at, id }`) se repasse en `after` pour la page suivante, null après la dernière : aucune arête sautée, quel que soit leur nombre à une même date ; sans relire les documents (décision 32) |
@@ -254,8 +296,9 @@ rejet typé.
 | Code | Sens | Que faire côté hôte |
 |---|---|---|
 | `INVALID` | argument invalide, ou limite du format (2^31 − 1 documents par segment) | bug de l'appelant : corriger l'appel |
-| `CLOSED` | base fermée, chargement déjà terminé | rouvrir |
-| `BUSY` | base ouverte dans un autre onglet | mode collaboratif (ZN) |
+| `CLOSED` | base fermée, chargement déjà terminé ; mode partagé : onglet meneur injoignable, ou état perdu à la relève | rouvrir ; recommencer |
+| `BUSY` | base ouverte dans un autre onglet (sans mode partagé de part ou d'autre) | mode collaboratif (ZN), ou mode partagé (§4) |
+| `UNKNOWN_OUTCOME` | mode partagé : le meneur a changé pendant une écriture | relire, ou rejouer (écriture atomique) |
 | `WRONG_KEY` | clé refusée, ou base chiffrée sans clé | redemander la clé |
 | `FORMAT` | format d'une autre version ; `info: { found, current, upgradable }` | §10 |
 | `QUOTA` | stockage du navigateur plein ; `info.committed` | §11 |

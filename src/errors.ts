@@ -28,6 +28,12 @@ export type ErrorCode =
    * Rien n'est écrit ; `info.ids` : ceux qui ont changé. À relire, puis à réécrire.
    */
   | 'CONFLICT'
+  /**
+   * Mode partagé (`open({ shared: true })`) : l'onglet meneur a changé pendant une écriture, dont le sort
+   * est inconnu. L'écriture est atomique (tout ou rien) : relire, ou la rejouer (`putMany` par id peut
+   * l'être sans risque).
+   */
+  | 'UNKNOWN_OUTCOME'
   /** Erreur du moteur lui-même (bug) : les données ne sont pas en cause. Le message garde le détail. */
   | 'INTERNAL';
 
