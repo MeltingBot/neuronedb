@@ -12,6 +12,7 @@ import { EdgeBuffer } from './indexes/adjacency/csr';
 import { DEFAULT_BLOCK_BYTES } from './crypto/blocks';
 import { Journal, type DeltaDoc, type DeltaMask } from './delta/journal';
 import { isQuota, NeuroneDBError, quotaAfterCommit } from './errors';
+import { wellFormed, wellFormedJson, wellFormedValue } from './wellFormed';
 import { BlockCache, type CacheStats } from './storage/cache';
 import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
@@ -1073,21 +1074,21 @@ export class Engine {
       const vecs = vectorPathsOf(this.colls.get(op.collection)?.meta.indexes ?? []);
       let f = finals.get(op.collection);
       if (f === undefined) finals.set(op.collection, (f = new Map()));
-      for (const id of op.delete ?? []) f.set(id, null);
+      for (const id of op.delete ?? []) f.set(wellFormed(id), null);
       for (const d of op.put ?? []) {
-        let text = checkDoc(d, edges);
+        let text = wellFormedJson(checkDoc(d, edges));
         const doc = JSON.parse(text) as Doc;
         // Vecteurs sous leur forme canonique dès l'écriture : get rend la même chose avant et après le vidage
         if (vecs.length > 0 && canonicalize(doc, vecs)) text = JSON.stringify(doc);
-        f.delete(d.id); // l'ordre d'insertion suit la dernière action
-        f.set(d.id, { doc, text });
+        f.delete(doc.id); // l'ordre d'insertion suit la dernière action
+        f.set(doc.id, { doc, text });
       }
     }
     // 1 bis. Écriture conditionnelle : les documents attendus, relus maintenant (le Worker ne sert rien
     // d'autre d'ici à l'écriture de la trame)
     const changed: string[] = [];
     for (const op of ops) {
-      const expected: readonly { id: string; doc: Doc | null }[] = op.expect ?? [];
+      const expected: readonly { id: string; doc: Doc | null }[] = wellFormedValue(op.expect ?? []);
       if (expected.length === 0) continue;
       const now = this.colls.has(op.collection) ? await this.getMany(op.collection, expected.map((e) => e.id)) : expected.map(() => null);
       expected.forEach((e, i) => {
@@ -1472,6 +1473,7 @@ export class Engine {
    * segment, puis le delta.
    */
   async adjacent(collection: string, ids: readonly string[], window: TimeWindow = ALL_TIME): Promise<[string, string][]> {
+    ids = wellFormedValue(ids);
     return unpackAdjacent(ids, await this.adjacentPacked(collection, ids, window));
   }
 
@@ -1482,6 +1484,7 @@ export class Engine {
    * fenêtre `window`. Retrouve par exemple un nouveau numéro qui reprend les correspondants d'un ancien.
    */
   async similarNodes(collection: string, id: string, opts: { k?: number; window?: TimeWindow } = {}): Promise<{ id: string; score: number; common: number }[]> {
+    id = wellFormed(id);
     if (typeof id !== 'string') throw new NeuroneDBError('INVALID', 'similarNodes : id attendu');
     const k = Engine.limitOf(opts.k, 20, 1000, 'similarNodes');
     const window = opts.window ?? ALL_TIME;
@@ -1508,6 +1511,7 @@ export class Engine {
 
   /** Forme compacte d'`adjacent` (transport Worker → client) : nombre de voisins par nœud demandé, puis les voisins. */
   async adjacentPacked(collection: string, ids: readonly string[], window: TimeWindow = ALL_TIME): Promise<PackedAdjacent> {
+    ids = wellFormedValue(ids);
     const c = this.edgeCollection(collection);
     checkWindow(window);
     const seg = c.single;
@@ -1620,6 +1624,7 @@ export class Engine {
    * (segments, versions masquées écartées, delta).
    */
   async contacts(collection: string, id: string, opts: { window?: TimeWindow; limit?: number } = {}): Promise<{ contacts: Contact[]; total: number }> {
+    id = wellFormed(id);
     const c = this.edgeCollection(collection);
     if (typeof id !== 'string') throw new NeuroneDBError('INVALID', 'contacts : id attendu');
     const w = opts.window ?? ALL_TIME;
@@ -1659,6 +1664,7 @@ export class Engine {
    * de la fenêtre dans le CSR (bornes par dichotomie), sans relire les documents.
    */
   async entriesOf(collection: string, requests: readonly EntriesRequest[], opts: { direction?: Direction; limit?: number } = {}): Promise<Entries> {
+    requests = wellFormedValue(requests);
     const c = this.edgeCollection(collection);
     if (!Array.isArray(requests) || requests.length > ENTRIES_REQUESTS_MAX) {
       throw new NeuroneDBError('INVALID', `entriesOf : au plus ${ENTRIES_REQUESTS_MAX} requêtes { id, window? } attendues`);
@@ -1728,6 +1734,7 @@ export class Engine {
    * documents. `buckets` : de 1 à 10 000.
    */
   async histogram(collection: string, id: string, opts: { window?: TimeWindow; buckets: number; direction?: Direction }): Promise<{ from: number; to: number; counts: Uint32Array; undated: number }> {
+    id = wellFormed(id);
     const c = this.edgeCollection(collection);
     if (typeof id !== 'string') throw new NeuroneDBError('INVALID', 'histogram : id attendu');
     const buckets = opts?.buckets;
@@ -1754,6 +1761,7 @@ export class Engine {
 
   /** Nœuds atteints depuis `id` en au plus `depth` sauts dans la fenêtre (sans `id`), par ordre de découverte. */
   async neighbors(collection: string, id: string, opts: { depth?: number; window?: TimeWindow; limit?: number } = {}): Promise<string[]> {
+    id = wellFormed(id);
     const c = this.edgeCollection(collection);
     const depth = opts.depth ?? 1;
     const window = opts.window ?? ALL_TIME;
@@ -1792,6 +1800,8 @@ export class Engine {
    * côté dont la frontière a le moins d'arêtes ; seul le chemin trouvé est converti en identifiants.
    */
   async path(collection: string, a: string, b: string, opts: { maxDepth?: number; window?: TimeWindow } = {}): Promise<string[] | null> {
+    a = wellFormed(a);
+    b = wellFormed(b);
     const c = this.edgeCollection(collection);
     const maxDepth = opts.maxDepth ?? 4;
     const window = opts.window ?? ALL_TIME;
@@ -1852,6 +1862,7 @@ export class Engine {
   async getMany(collection: string, ids: readonly string[]): Promise<(Doc | null)[]> {
     const c = this.existing(collection);
     if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) throw new NeuroneDBError('INVALID', "Tableau d'ids attendu");
+    ids = wellFormedValue(ids);
     const out: (Doc | null)[] = new Array(ids.length).fill(null);
     let rest: number[] = [];
     ids.forEach((id, i) => {
@@ -1917,6 +1928,7 @@ export class Engine {
    */
   async scan(collection: string, q: { limit?: number; after?: string | null } = {}): Promise<{ docs: Doc[]; next: string | null }> {
     const c = this.existing(collection);
+    if (typeof q?.after === 'string') q = { ...q, after: wellFormed(q.after) };
     return this.scanView(c, { segments: c.segments, masked: (seg, id) => c.masks.get(seg)?.has(id) === true, docs: c.docs }, q);
   }
 
@@ -2372,6 +2384,7 @@ export class Engine {
    * ce début peut alors ressortir d'une page à l'autre. Pagination : `after` ← `next` (`limit` 100).
    */
   async search(collection: string, name: string, text: string, q: { limit?: number; after?: string | null; prefix?: boolean; rank?: boolean } = {}): Promise<{ docs: Doc[]; next: string | null; scores?: number[]; partial?: true }> {
+    text = wellFormed(text);
     const c = this.existing(collection);
     const spec = this.spec(c, 'text', (s) => s.name === name, `search ${name}`);
     const limit = Engine.limitOf(q.limit, 100, 10_000, 'search');
@@ -2516,6 +2529,7 @@ export class Engine {
    * sont relus et renotés en flottants, versions masquées écartées.
    */
   async similar(collection: string, name: string, vector: ArrayLike<number>, opts: { k?: number; among?: string[]; where?: QueryExpr } = {}): Promise<{ ids: string[]; scores: number[]; partial?: true }> {
+    opts = wellFormedValue(opts);
     const c = this.existing(collection);
     const spec = this.spec(c, 'vector', (x) => x.name === name, `similar ${name}`);
     const k = Engine.limitOf(opts.k, 10, 1000, 'similar');
@@ -2733,6 +2747,7 @@ export class Engine {
    */
   async find(collection: string, q: { where: Record<string, Condition>; limit?: number; after?: string | null }): Promise<{ docs: Doc[]; next: string | null }> {
     const limit = Engine.limitOf(q?.limit, 100, 10_000, 'find');
+    q = wellFormedValue(q);
     const { docs, next } = await this.findKeys(collection, q, limit, false, 'find');
     return { docs, next };
   }
@@ -2744,6 +2759,7 @@ export class Engine {
    */
   async findIds(collection: string, q: { where: Record<string, Condition>; limit?: number; after?: string | null }): Promise<{ ids: string[]; next: string | null }> {
     const limit = Engine.limitOf(q?.limit, 1000, 100_000, 'findIds');
+    q = wellFormedValue(q);
     const { docs, next } = await this.findKeys(collection, q, limit, true, 'findIds');
     return { ids: docs as unknown as string[], next };
   }
@@ -2763,6 +2779,7 @@ export class Engine {
     opts: { limit?: number; after?: string | null; indexOnly?: boolean } = {},
   ): Promise<{ ids: string[]; next: string | null; unplanned?: true }> {
     const c = this.existing(collection);
+    expr = wellFormedValue(expr);
     const compiled = compileQuery(expr);
     const limit = Engine.limitOf(opts.limit, 1000, 100_000, 'query');
     const after = opts.after ?? null;
@@ -3232,6 +3249,7 @@ export class Engine {
    * la fois (« à N liens de … »).
    */
   async reach(collection: string, ids: readonly string[], opts: { depth?: number; window?: TimeWindow } = {}): Promise<string[]> {
+    ids = wellFormedValue(ids);
     const c = this.edgeCollection(collection);
     const depth = opts.depth ?? 1;
     const w = opts.window ?? ALL_TIME;
@@ -3271,6 +3289,8 @@ export class Engine {
     b: string,
     opts: { window?: TimeWindow; limit?: number; after?: EdgeCursor } = {},
   ): Promise<{ edges: { id: string; at: number | null }[]; next: EdgeCursor | null }> {
+    a = wellFormed(a);
+    b = wellFormed(b);
     const c = this.edgeCollection(collection);
     if (typeof a !== 'string' || typeof b !== 'string') throw new NeuroneDBError('INVALID', 'edgesBetween : deux ids de nœuds attendus');
     const limit = Engine.limitOf(opts.limit, 1000, 100_000, 'edgesBetween');
@@ -3415,6 +3435,7 @@ export class Engine {
    * document relu.
    */
   async edgesAmong(collection: string, ids: readonly string[], opts: { window?: TimeWindow } = {}): Promise<string[]> {
+    ids = wellFormedValue(ids);
     const c = this.edgeCollection(collection);
     if (!Array.isArray(ids) || !ids.every((x) => typeof x === 'string')) throw new NeuroneDBError('INVALID', 'edgesAmong : ids attendus');
     const w = opts.window ?? ALL_TIME;
@@ -3461,6 +3482,7 @@ export class Engine {
    * croît avec le nombre de documents comptés.
    */
   async count(collection: string, q: { where: Record<string, Condition> }): Promise<number> {
+    q = wellFormedValue(q);
     const single = await this.countSingle(collection, q);
     if (single !== null) return single;
     const PAGE = 100_000;
@@ -3799,7 +3821,7 @@ export class Engine {
     if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) throw new NeuroneDBError('INVALID', 'idSet : tableau d\'ids (textes) attendu');
     if (this.idSets.size >= this.idSetMax) throw new NeuroneDBError('INVALID', `idSet : ${this.idSetMax} ensembles au plus, libérer avec dropIdSet`);
     const handle = `ids${this.nextIdSet++}`;
-    this.idSets.set(handle, { ids: new Set(ids), bits: new WeakMap() });
+    this.idSets.set(handle, { ids: new Set(wellFormedValue(ids)), bits: new WeakMap() });
     return handle;
   }
 
@@ -3917,6 +3939,7 @@ export class Engine {
    */
   async subscribe(q: LiveQuery, cb: (u: LiveUpdate) => void): Promise<{ id: number; result: unknown }> {
     this.check();
+    q = wellFormedValue(q);
     const result = await this.run(q);
     const id = this.nextSub++;
     this.subs.set(id, { q, result, last: JSON.stringify(result), ...Engine.resultIds(result), cb });
@@ -4259,8 +4282,13 @@ export class BulkLoader {
    */
   async add(batch: readonly Doc[], opts: { onProgress?: ProgressFn } = {}): Promise<void> {
     if (this.done) throw new NeuroneDBError('CLOSED', 'Chargement déjà terminé');
-    for (const d of batch) checkDoc(d, this.fields);
-    for (const d of batch) {
+    // Demi-paires isolées remplacées par U+FFFD : relu depuis le texte nettoyé, seulement s'il a changé
+    const docs = batch.map((d) => {
+      const text = checkDoc(d, this.fields);
+      const clean = wellFormedJson(text);
+      return clean === text ? d : (JSON.parse(clean) as Doc);
+    });
+    for (const d of docs) {
       if (this.fields !== null) {
         const e = edgeOf(d, this.fields);
         this.edges.push(this.names.intern(e.from), this.names.intern(e.to), e.at);
