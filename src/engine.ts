@@ -114,6 +114,8 @@ export interface EngineOptions {
    * NeuroneDB ne l'ouvrira plus). Sans lui, une telle base est refusée (FORMAT, `info.upgradable`).
    */
   upgrade?: boolean;
+  /** Ensembles d'ids (`idSet`) gardés au plus à la fois (ID_SET_MAX par défaut ; le mode partagé en garde davantage, bornés par client). */
+  idSetMax?: number;
   /** @internal Tests : appelé entre la publication d'un vidage et la suppression de l'ancien journal. */
   afterFlushPublish?: () => void;
   /** @internal Tests : version courante du format et étapes de migration, à la place de celles du moteur. */
@@ -742,6 +744,8 @@ export class Engine {
     if (!Number.isInteger(deltaMaxRows) || deltaMaxRows < 1) throw new NeuroneDBError('INVALID', 'Seuil de vidage du delta invalide');
     const deltaMaxBytes = opts.deltaMaxBytes ?? DEFAULT_DELTA_MAX_BYTES;
     if (!Number.isInteger(deltaMaxBytes) || deltaMaxBytes < 1) throw new NeuroneDBError('INVALID', 'Seuil de vidage du delta (octets) invalide');
+    const idSetMax = opts.idSetMax ?? ID_SET_MAX;
+    if (!Number.isInteger(idSetMax) || idSetMax < 1) throw new NeuroneDBError('INVALID', "Nombre maximal d'ensembles d'ids invalide");
     const deadline = Date.now() + (opts.busyTimeoutMs ?? 5000);
     for (;;) {
       try {
@@ -778,6 +782,7 @@ export class Engine {
     if (!(maxSegments >= 1)) throw new NeuroneDBError('INVALID', 'Nombre maximal de segments invalide');
     const engine = new Engine(dir, manifest, body, cache, cacheBytes, opts.nameCacheEntries ?? NAME_CACHE_ENTRIES, deltaMaxRows, opts.afterFlushPublish, { docs: chunk, bytes: chunkBytes }, maxSegments);
     engine.deltaMaxBytes = opts.deltaMaxBytes ?? DEFAULT_DELTA_MAX_BYTES;
+    engine.idSetMax = opts.idSetMax ?? ID_SET_MAX;
     try {
       for (const [name, meta] of Object.entries(body.collections)) {
         const c = new Collection(meta);
@@ -3780,6 +3785,7 @@ export class Engine {
 
   private idSets = new Map<string, IdSet>();
   private nextIdSet = 1;
+  private idSetMax = ID_SET_MAX;
 
   /**
    * Garde un ensemble d'ids dans le moteur, pour limiter `inBox` et `gridCount` à ces documents
@@ -3791,7 +3797,7 @@ export class Engine {
   idSet(ids: string[]): string {
     this.check();
     if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) throw new NeuroneDBError('INVALID', 'idSet : tableau d\'ids (textes) attendu');
-    if (this.idSets.size >= ID_SET_MAX) throw new NeuroneDBError('INVALID', `idSet : ${ID_SET_MAX} ensembles au plus, libérer avec dropIdSet`);
+    if (this.idSets.size >= this.idSetMax) throw new NeuroneDBError('INVALID', `idSet : ${this.idSetMax} ensembles au plus, libérer avec dropIdSet`);
     const handle = `ids${this.nextIdSet++}`;
     this.idSets.set(handle, { ids: new Set(ids), bits: new WeakMap() });
     return handle;

@@ -1,29 +1,77 @@
 /// <reference lib="webworker" />
 // Point d'entrée du Worker : une base par Worker, sur OPFS (`neuronedb/<nom>/`). Toute erreur est
 // renvoyée au client sous forme typée ; aucune promesse n'est laissée sans gestionnaire.
+//
+// Mode partagé (`open({ shared: true })`) : ce Worker est celui de l'onglet meneur. Il sert aussi les
+// onglets suiveurs, qui lui parlent par BroadcastChannel (`sharedWire.ts`). Ce qui est propre à un
+// client (abonnements, chargements, images figées, ensembles d'ids) est rangé par client et libéré à
+// son départ. La file reste unique et séquentielle : les écritures de plusieurs onglets passent l'une
+// après l'autre.
 
 import { BulkLoader, Engine, type ProgressFn } from '../engine';
 import { NeuroneDBError, toShape } from '../errors';
 import type { LiveEvent, ProgressEvent, Reply, Request } from '../protocol';
 import { copyBase } from '../storage/copy';
 import { OpfsDir } from '../storage/fs';
-import { isBaseName } from '../shared';
+import { FORMAT_VERSION, ID_SET_PER_CLIENT, ID_SET_SHARED_MAX, isBaseName, READ_OPS, SHARED_PROTOCOL } from '../shared';
+import { challengeNonce, channelNames, importSharedKey, lockNames, Session, TO_FOLLOWER, type FollowerFrame, type FollowerMsg, type HelloMsg, type LeaderFrame, type LeaderMsg, type LeaderOpenMsg, type ProofMsg } from '../sharedWire';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
+/** Ce qui est propre à un client : son onglet (le meneur lui-même, ou un suiveur). */
+interface Client {
+  id: string;
+  /** Abonnements : id choisi par le client → id du moteur. */
+  subs: Map<number, number>;
+  loaders: Set<number>;
+  snapshots: Set<number>;
+  idSets: Set<string>;
+  /** Envoie un message à ce client. */
+  send: (m: LeaderMsg) => void;
+  /** Suiveur : son canal de réponses ; null pour l'onglet du meneur. */
+  channel: BroadcastChannel | null;
+  session: Session | null;
+}
+
 let engine: Engine | null = null;
-/** Abonnements : id choisi par le client → id du moteur. */
-const subs = new Map<number, number>();
 const loaders = new Map<number, BulkLoader>();
 let nextLoader = 1;
+/** Client de l'onglet qui a créé ce Worker. */
+const self_: Client = {
+  id: '',
+  subs: new Map(),
+  loaders: new Set(),
+  snapshots: new Set(),
+  idSets: new Set(),
+  channel: null,
+  session: null,
+  send: (m) => {
+    if (m.k === 'reply') scope.postMessage(m.reply as Reply);
+    else if (m.k === 'progress') scope.postMessage(m.ev as ProgressEvent);
+    else if (m.k === 'live') scope.postMessage(m.ev as LiveEvent);
+  },
+};
+
+/** Mode partagé : état du meneur. */
+let shared: {
+  name: string;
+  leader: string;
+  key: CryptoKey | null;
+  toLeader: BroadcastChannel;
+  announce: BroadcastChannel;
+  followers: Map<string, Client>;
+  /** Défis en cours, par client. */
+  challenges: Map<string, { nonce: Uint8Array; session: Promise<Session> }>;
+  closing: boolean;
+} | null = null;
 
 function need(): Engine {
   if (engine === null) throw new NeuroneDBError('CLOSED', 'Base non ouverte');
   return engine;
 }
 
-function loader(id: number): BulkLoader {
-  const l = loaders.get(id);
+function loader(client: Client, id: number): BulkLoader {
+  const l = client.loaders.has(id) ? loaders.get(id) : undefined;
   if (l === undefined) throw new NeuroneDBError('CLOSED', 'Chargement inconnu ou terminé');
   return l;
 }
@@ -32,8 +80,17 @@ function checkName(name: unknown): asserts name is string {
   if (!isBaseName(name)) throw new NeuroneDBError('INVALID', `Nom de base invalide : ${String(name)}`);
 }
 
+/** Ensemble d'ids cité par une requête : il doit appartenir au client (sinon, inconnu pour lui). */
+function checkIdSet(client: Client, set: unknown, op: string): void {
+  if (set !== undefined && !client.idSets.has(set as string)) throw new NeuroneDBError('INVALID', `${op} : ensemble d'ids inconnu (idSet)`);
+}
+
+function ownSnapshot(client: Client, snapshot: number): void {
+  if (!client.snapshots.has(snapshot)) throw new NeuroneDBError('CLOSED', 'Image figée inconnue ou libérée');
+}
+
 /** Rappel d'avancement d'une requête : relayé au client, au plus un message par 100 ms et par étape (la fin d'une étape toujours). */
-function progressTo(id: number): ProgressFn {
+function progressTo(client: Client, id: number): ProgressFn {
   let last = 0;
   let step = '';
   return (p) => {
@@ -41,12 +98,13 @@ function progressTo(id: number): ProgressFn {
     if (p.step === step && p.done < p.total && now - last < 100) return;
     last = now;
     step = p.step;
-    const msg: ProgressEvent = { progress: id, step: p.step, done: p.done, total: p.total };
-    scope.postMessage(msg);
+    const ev: ProgressEvent = { progress: id, step: p.step, done: p.done, total: p.total };
+    client.send({ k: 'progress', ev });
   };
 }
 
-async function handle(req: Request, id: number): Promise<unknown> {
+async function handle(req: Request, id: number, client: Client): Promise<unknown> {
+  if (client !== self_ && (req.op === 'open' || req.op === 'copy' || req.op === 'close')) throw new NeuroneDBError('INVALID', `${req.op} : réservé à l'onglet meneur`);
   switch (req.op) {
     case 'copy': {
       if (engine !== null) throw new NeuroneDBError('INVALID', 'Copie : une base est ouverte dans ce Worker');
@@ -61,31 +119,37 @@ async function handle(req: Request, id: number): Promise<unknown> {
     }
     case 'open': {
       if (engine !== null) throw new NeuroneDBError('INVALID', 'Base déjà ouverte dans ce Worker');
-      const { name, key, ...opts } = req.args;
+      const { name, key, shared: sharedArgs, ...opts } = req.args;
       checkName(name);
+      let sharedKey: CryptoKey | null = null;
       try {
-        engine = await Engine.open(await OpfsDir.at(['neuronedb', name]), { ...opts, key });
+        // Mode partagé : clé HKDF non extractible gardée pour les défis, importée avant l'effacement de la copie.
+        if (sharedArgs !== undefined && key !== null) sharedKey = await importSharedKey(key);
+        engine = await Engine.open(await OpfsDir.at(['neuronedb', name]), { ...opts, key, ...(sharedArgs === undefined ? {} : { idSetMax: ID_SET_SHARED_MAX }) });
       } finally {
         key?.fill(0); // copie reçue du client : elle n'est plus utile une fois les clés importées
       }
+      if (sharedArgs !== undefined) startShared(name, sharedArgs.clientId, sharedKey);
       return null;
     }
     case 'bulkLoad.begin': {
       const id = nextLoader++;
       loaders.set(id, await need().bulkLoad(req.collection, { edges: req.edges }));
+      client.loaders.add(id);
       return id;
     }
     case 'bulkLoad.add':
-      await loader(req.loader).add(req.batch, req.progress ? { onProgress: progressTo(id) } : {});
+      await loader(client, req.loader).add(req.batch, req.progress ? { onProgress: progressTo(client, id) } : {});
       return null;
     case 'bulkLoad.commit': {
-      const l = loader(req.loader);
+      const l = loader(client, req.loader);
       loaders.delete(req.loader);
-      return l.commit(req.progress ? { onProgress: progressTo(id) } : {});
+      client.loaders.delete(req.loader);
+      return l.commit(req.progress ? { onProgress: progressTo(client, id) } : {});
     }
     case 'bulkLoad.abort':
-      await loaders.get(req.loader)?.abort();
-      loaders.delete(req.loader);
+      if (client.loaders.has(req.loader)) await loaders.get(req.loader)?.abort();
+      if (client.loaders.delete(req.loader)) loaders.delete(req.loader);
       return null;
     case 'adjacent':
       return need().adjacentPacked(req.collection, req.ids, req.window);
@@ -97,19 +161,19 @@ async function handle(req: Request, id: number): Promise<unknown> {
       return need().getMany(req.collection, req.ids);
     case 'subscribe': {
       const e = need();
-      if (subs.has(req.sub)) throw new NeuroneDBError('INVALID', 'Abonnement déjà ouvert');
+      if (client.subs.has(req.sub)) throw new NeuroneDBError('INVALID', 'Abonnement déjà ouvert');
       const live = req.sub;
       const { id, result } = await e.subscribe(req.query, (u) => {
-        const msg: LiveEvent = 'result' in u ? { live, result: u.result } : { live, error: toShape(u.error) };
-        scope.postMessage(msg);
+        const ev: LiveEvent = 'result' in u ? { live, result: u.result } : { live, error: toShape(u.error) };
+        client.send({ k: 'live', ev });
       });
-      subs.set(live, id);
+      client.subs.set(live, id);
       return result;
     }
     case 'unsubscribe': {
-      const id = subs.get(req.sub);
+      const id = client.subs.get(req.sub);
       if (id !== undefined) engine?.unsubscribe(id);
-      subs.delete(req.sub);
+      client.subs.delete(req.sub);
       return null;
     }
     case 'writeMany':
@@ -142,11 +206,16 @@ async function handle(req: Request, id: number): Promise<unknown> {
       return need().count(req.collection, { where: req.where });
     case 'scan':
       return need().scan(req.collection, { limit: req.limit, after: req.after });
-    case 'snapshot.open':
-      return need().openSnapshot(req.collection);
+    case 'snapshot.open': {
+      const s = need().openSnapshot(req.collection);
+      client.snapshots.add(s);
+      return s;
+    }
     case 'snapshot.scan':
+      ownSnapshot(client, req.snapshot);
       return need().scanSnapshot(req.snapshot, { limit: req.limit, after: req.after });
     case 'snapshot.release':
+      if (!client.snapshots.delete(req.snapshot)) return null;
       return need().releaseSnapshot(req.snapshot);
     case 'collections':
       return need().collections();
@@ -155,10 +224,19 @@ async function handle(req: Request, id: number): Promise<unknown> {
     case 'ensureIntervalIndex':
       return need().ensureIntervalIndex(req.collection, req.name, { start: req.start, ...(req.end === undefined ? {} : { end: req.end }), ...req.expr });
     case 'inBox':
+      if (shared !== null) checkIdSet(client, req.idSet, 'inBox');
       return need().inBox(req.collection, req.name, req.rect, { limit: req.limit, ...(req.idSet === undefined ? {} : { idSet: req.idSet }) });
-    case 'idSet':
-      return need().idSet(req.ids);
+    case 'idSet': {
+      if (shared !== null && client.idSets.size >= ID_SET_PER_CLIENT) throw new NeuroneDBError('INVALID', `idSet : ${ID_SET_PER_CLIENT} ensembles au plus par onglet, libérer avec dropIdSet`);
+      const set = need().idSet(req.ids);
+      client.idSets.add(set);
+      return set;
+    }
     case 'dropIdSet':
+      if (!client.idSets.delete(req.set)) {
+        need();
+        return false;
+      }
       return need().dropIdSet(req.set);
     case 'query':
       return need().query(req.collection, req.expr, { limit: req.limit, after: req.after, indexOnly: req.indexOnly });
@@ -175,8 +253,10 @@ async function handle(req: Request, id: number): Promise<unknown> {
     case 'entriesOf':
       return need().entriesOf(req.collection, req.requests, { direction: req.direction, limit: req.limit });
     case 'countBy':
+      if (shared !== null) checkIdSet(client, req.idSet, 'countBy');
       return need().countBy(req.collection, req.path, { ...req.index, ...(req.limit === undefined ? {} : { limit: req.limit }), ...(req.idSet === undefined ? {} : { idSet: req.idSet }) });
     case 'gridCount':
+      if (shared !== null) checkIdSet(client, req.idSet, 'gridCount');
       return need().gridCount(req.collection, req.name, req.rect, { cols: req.cols, rows: req.rows }, req.idSet === undefined ? {} : { idSet: req.idSet });
     case 'similarNodes':
       return need().similarNodes(req.collection, req.id, { k: req.k, window: req.window });
@@ -196,33 +276,74 @@ async function handle(req: Request, id: number): Promise<unknown> {
       return need().neighbors(req.collection, req.id, { depth: req.depth, window: req.window, limit: req.limit });
     case 'stats':
       return need().stats();
-    case 'close':
+    case 'close': {
+      const followers = [...(shared?.followers.values() ?? [])];
+      stopShared();
       for (const l of loaders.values()) await l.abort();
       loaders.clear();
       engine?.close();
       engine = null;
-      subs.clear();
+      for (const c of [self_, ...followers]) {
+        c.subs.clear();
+        c.loaders.clear();
+        c.snapshots.clear();
+        c.idSets.clear();
+        c.channel?.close();
+      }
+      shared?.followers.clear();
       return null;
+    }
   }
 }
+
+/** Libère l'état d'un suiveur parti (`bye`, ou son verrou de client rendu : onglet fermé ou planté). */
+async function release(client: Client): Promise<void> {
+  if (shared === null || shared.followers.get(client.id) !== client) return;
+  shared.followers.delete(client.id);
+  for (const id of client.loaders) {
+    await loaders.get(id)?.abort().catch(() => {});
+    loaders.delete(id);
+  }
+  for (const id of client.subs.values()) engine?.unsubscribe(id);
+  for (const s of client.snapshots) await engine?.releaseSnapshot(s).catch(() => {});
+  for (const s of client.idSets) {
+    try {
+      engine?.dropIdSet(s);
+    } catch {
+      // base fermée : rien à libérer
+    }
+  }
+  client.loaders.clear();
+  client.subs.clear();
+  client.snapshots.clear();
+  client.idSets.clear();
+  client.channel?.close();
+}
+
+// ---------- file des requêtes ----------
 
 // Les requêtes sont traitées une à une, dans l'ordre d'arrivée. Quand il n'en reste plus en attente,
 // les abonnements des collections modifiées sont réévalués : une notification par lot d'écritures.
-const pending: { id: number; req: Request }[] = [];
+type Item = { id: number; req: Request; client: Client } | { release: Client };
+const pending: Item[] = [];
 let draining = false;
 
-/** Requêtes en lecture seule : servies aux points de pause d'une opération longue. */
-const READS = new Set<Request['op']>(['get', 'getMany', 'adjacent', 'find', 'findIds', 'count', 'countBy', 'scan', 'collections', 'inBox', 'query', 'reach', 'edgesAmong', 'edgesBetween', 'histogram', 'contacts', 'entriesOf', 'gridCount', 'idSet', 'dropIdSet', 'search', 'inWindow', 'path', 'neighbors', 'stats', 'similar', 'similarNodes']);
-
-async function run({ id, req }: { id: number; req: Request }): Promise<void> {
+async function run(item: Item): Promise<void> {
+  if ('release' in item) {
+    await release(item.release);
+    return;
+  }
+  const { id, req, client } = item;
   let reply: Reply;
   try {
-    reply = { id, ok: true, result: await handle(req, id) };
+    reply = { id, ok: true, result: await handle(req, id, client) };
   } catch (err) {
     reply = { id, ok: false, error: toShape(err) };
   }
-  scope.postMessage(reply);
+  client.send({ k: 'reply', reply });
 }
+
+const isRead = (item: Item) => 'req' in item && READ_OPS.has(item.req.op);
 
 /**
  * Point de pause d'une opération longue (compaction, validation d'un chargement, construction d'un
@@ -230,7 +351,7 @@ async function run({ id, req }: { id: number; req: Request }): Promise<void> {
  * à une ; une lecture arrivée après une écriture attend celle-ci (elle doit la voir).
  */
 async function serveReads(): Promise<void> {
-  while (pending.length > 0 && READS.has(pending[0]!.req.op)) await run(pending.shift()!);
+  while (pending.length > 0 && isRead(pending[0]!)) await run(pending.shift()!);
 }
 
 async function drain(): Promise<void> {
@@ -240,7 +361,7 @@ async function drain(): Promise<void> {
     while (pending.length > 0) {
       const next = pending.shift()!;
       await run(next);
-      if (next.req.op === 'open') engine?.setPause(serveReads);
+      if ('req' in next && next.req.op === 'open') engine?.setPause(serveReads);
       if (pending.length === 0 && engine?.stale) await engine.refresh().catch(() => {}); // erreurs : envoyées à chaque abonné
     }
   } finally {
@@ -248,7 +369,112 @@ async function drain(): Promise<void> {
   }
 }
 
-scope.onmessage = (ev: MessageEvent<{ id: number; req: Request }>) => {
-  pending.push(ev.data);
+function enqueue(item: Item): void {
+  pending.push(item);
   void drain();
+}
+
+scope.onmessage = (ev: MessageEvent<{ id: number; req: Request }>) => {
+  enqueue({ id: ev.data.id, req: ev.data.req, client: self_ });
 };
+
+// ---------- mode partagé ----------
+
+const isClientId = (c: unknown): c is string => typeof c === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(c);
+
+function startShared(name: string, leader: string, key: CryptoKey | null): void {
+  const ch = channelNames(name);
+  self_.id = leader;
+  shared = { name, leader, key, toLeader: new BroadcastChannel(ch.toLeader), announce: new BroadcastChannel(ch.announce), followers: new Map(), challenges: new Map(), closing: false };
+  shared.toLeader.onmessage = (ev: MessageEvent) => void onFollowerMessage(ev.data).catch(() => {});
+  shared.announce.postMessage({ t: 'leader', leader });
+}
+
+/** Fermeture du meneur : plus aucune requête de suiveur n'est reçue ; celles déjà en file sont servies. */
+function stopShared(): void {
+  if (shared === null || shared.closing) return;
+  shared.closing = true;
+  shared.toLeader.close();
+  shared.announce.close();
+}
+
+function replyOpen(clientId: string, msg: LeaderOpenMsg): void {
+  if (shared === null) return;
+  const c = new BroadcastChannel(channelNames(shared.name).toClient(clientId));
+  c.postMessage(msg);
+  c.close();
+}
+
+function admit(clientId: string, session: Session | null): void {
+  const s = shared!;
+  const channel = new BroadcastChannel(channelNames(s.name).toClient(clientId));
+  const client: Client = {
+    id: clientId,
+    subs: new Map(),
+    loaders: new Set(),
+    snapshots: new Set(),
+    idSets: new Set(),
+    channel,
+    session,
+    send: (m) => {
+      if (session === null) channel.postMessage({ t: 'msg', m } satisfies LeaderFrame);
+      else void session.seal(m, (n, data) => channel.postMessage({ t: 'msg', n, data } satisfies LeaderFrame)).catch(() => {});
+    },
+  };
+  s.followers.set(clientId, client);
+  channel.postMessage({ t: 'welcome', leader: s.leader } satisfies LeaderOpenMsg);
+  // Départ du suiveur : son verrou de client, pris avant `hello`, nous est accordé quand il le rend.
+  void navigator.locks
+    .request(lockNames(s.name).client(clientId), () => {
+      enqueue({ release: client });
+    })
+    .catch(() => {});
+}
+
+async function onFollowerMessage(data: unknown): Promise<void> {
+  const s = shared;
+  if (s === null || s.closing || data === null || typeof data !== 'object') return;
+  const msg = data as { t?: unknown; c?: unknown };
+  if (!isClientId(msg.c) || msg.c === s.leader) return;
+  const clientId = msg.c;
+  switch (msg.t) {
+    case 'hello': {
+      const h = data as HelloMsg;
+      if (s.followers.has(clientId)) {
+        // Hello répété d'un client déjà admis : rien ne change (une session ne se réinitialise pas sur demande).
+        if (s.key === null) replyOpen(clientId, { t: 'welcome', leader: s.leader });
+        return;
+      }
+      if (h.protocol !== SHARED_PROTOCOL || h.format !== FORMAT_VERSION) return replyOpen(clientId, { t: 'denied', reason: 'version', leader: s.leader });
+      if (h.keyed !== (s.key !== null)) return replyOpen(clientId, { t: 'denied', reason: 'key', leader: s.leader });
+      if (s.key === null) return admit(clientId, null);
+      let ch = s.challenges.get(clientId);
+      if (ch === undefined) {
+        const nonce = challengeNonce();
+        ch = { nonce, session: Session.derive(s.key, nonce, clientId, TO_FOLLOWER) };
+        s.challenges.set(clientId, ch);
+      }
+      return replyOpen(clientId, { t: 'challenge', nonce: ch.nonce, leader: s.leader });
+    }
+    case 'proof': {
+      const ch = s.challenges.get(clientId);
+      if (ch === undefined || s.followers.has(clientId)) return;
+      s.challenges.delete(clientId);
+      const session = await ch.session;
+      if (await session.verify((data as ProofMsg).mac)) admit(clientId, session);
+      else replyOpen(clientId, { t: 'denied', reason: 'key', leader: s.leader });
+      return;
+    }
+    case 'msg': {
+      const client = s.followers.get(clientId);
+      if (client === undefined) return;
+      const f = data as FollowerFrame;
+      const m = (client.session === null ? f.m : await client.session.open(f.n, f.data)) as FollowerMsg | null | undefined;
+      if (m === null || m === undefined || typeof m !== 'object') return;
+      if (m.k === 'ping') client.send({ k: 'pong' });
+      else if (m.k === 'bye') enqueue({ release: client });
+      else if (m.k === 'req' && typeof m.id === 'number' && m.req !== null && typeof m.req === 'object') enqueue({ id: m.id, req: m.req as Request, client });
+      return;
+    }
+  }
+}
