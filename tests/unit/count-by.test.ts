@@ -1,6 +1,7 @@
 // countBy : nombre de documents par valeur d'un champ indexé, égal au comptage brut sur l'état courant
 // (plusieurs segments, fusions, delta, versions retouchées et supprimées), restreint à un idSet ou non ;
-// tableaux comptés par valeur, index replié (valeur relue telle qu'écrite), plafond de valeurs distinctes.
+// tableaux comptés par valeur, index replié (valeur relue telle qu'écrite), plafond de valeurs distinctes ;
+// ordre croissant (les moins fréquentes d'abord).
 
 import { describe, expect, it } from 'vitest';
 import { createRng, randInt } from '../../generator/rng';
@@ -12,7 +13,7 @@ const KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 7 + 3) & 0xff);
 const TOWNS = ['Lyon', 'Lille', 'Brest', 'Nantes', 'Metz'];
 
 /** Comptage brut : par valeur (une fois par valeur distincte d'un document), les plus fréquentes d'abord */
-function brute(model: Map<string, Doc>, among: Set<string> | null): { value: unknown; count: number }[] {
+function brute(model: Map<string, Doc>, among: Set<string> | null, order: 'desc' | 'asc' = 'desc'): { value: unknown; count: number }[] {
   const counts = new Map<string, number>();
   for (const d of model.values()) {
     if (among !== null && !among.has(d.id)) continue;
@@ -21,7 +22,7 @@ function brute(model: Map<string, Doc>, among: Set<string> | null): { value: unk
     for (const x of values) counts.set(encodeValue(x as never), (counts.get(encodeValue(x as never)) ?? 0) + 1);
   }
   return [...counts]
-    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .sort((a, b) => (order === 'asc' ? a[1] - b[1] : b[1] - a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
     .map(([e, count]) => ({ value: decodeValue(e), count }));
 }
 
@@ -70,6 +71,9 @@ describe('countBy', () => {
         const two = await db.countBy('c', 'town', { limit: 2 });
         expect(two.groups).toEqual(want.slice(0, 2));
         expect(two.distinct).toBe(want.length);
+        // order asc : les moins fréquentes d'abord, à égalité dans l'ordre des valeurs ; limit sur cet ordre
+        const fewest = await db.countBy('c', 'town', { limit: 2, order: 'asc', idSet: set });
+        expect(fewest.groups).toEqual(brute(model, among, 'asc').slice(0, 2));
       }
       await db.close();
     });
@@ -116,13 +120,14 @@ describe('countBy', () => {
     await db.close();
   });
 
-  it('refuse un champ sans index, une limite hors bornes et un idSet inconnu', async () => {
+  it('refuse un champ sans index, une limite hors bornes, un idSet inconnu et un ordre inconnu', async () => {
     const db = await Engine.open(new MemoryDir(), { key: null });
     await db.ensureCollection('c');
     await db.ensureIndex('c', 'town');
     await expect(db.countBy('c', 'other')).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.countBy('c', 'town', { limit: 0 })).rejects.toMatchObject({ code: 'INVALID' });
     await expect(db.countBy('c', 'town', { idSet: 'ids999' })).rejects.toMatchObject({ code: 'INVALID' });
+    await expect(db.countBy('c', 'town', { order: 'up' as never })).rejects.toMatchObject({ code: 'INVALID' });
     await db.close();
   });
 

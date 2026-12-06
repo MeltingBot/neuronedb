@@ -3508,7 +3508,7 @@ export class Engine {
 
   /**
    * Nombre de documents par valeur d'un champ indexé (un GROUP BY … COUNT), les plus fréquentes
-   * d'abord (à égalité, dans l'ordre des valeurs), sans relire les documents : parcourt toutes les clés
+   * d'abord, les moins fréquentes avec `order: 'asc'` (à égalité, dans l'ordre des valeurs), sans relire les documents : parcourt toutes les clés
    * de l'index, coût proportionnel à leur nombre. Un document compte une fois par valeur distincte du
    * champ (un tableau, une fois par élément) ; un document sans valeur n'est dans aucun groupe. L'index
    * compté est celui que décrivent les options, comme pour `ensureIndex` (repli `fold`, conversion
@@ -3519,12 +3519,14 @@ export class Engine {
    * `total` : clés comptées, tous groupes ; `distinct` : nombre de valeurs ; au-delà de
    * COUNT_BY_DISTINCT_MAX valeurs, le comptage s'arrête (`tooMany`, sans groupe).
    */
-  async countBy(collection: string, path: string, q: { limit?: number; idSet?: string } & { fold?: Fold } & IndexExpr = {}): Promise<{ groups: { value: Scalar; count: number }[]; distinct: number; total: number; tooMany: boolean; folded: boolean }> {
+  async countBy(collection: string, path: string, q: { limit?: number; idSet?: string; order?: 'desc' | 'asc' } & { fold?: Fold } & IndexExpr = {}): Promise<{ groups: { value: Scalar; count: number }[]; distinct: number; total: number; tooMany: boolean; folded: boolean }> {
     path = wellFormed(path);
     q = wellFormedValue(q);
     const c = this.existing(collection);
     if (typeof path !== 'string') throw new NeuroneDBError('INVALID', 'countBy : chemin attendu');
-    const { limit: _limit, idSet: _idSet, ...index } = q;
+    const { limit: _limit, idSet: _idSet, order: _order, ...index } = q;
+    const order = q.order ?? 'desc';
+    if (order !== 'desc' && order !== 'asc') throw new NeuroneDBError('INVALID', "countBy : order 'desc' ou 'asc'");
     const wanted = this.fieldSpec(path, index, 'countBy');
     if (wanted.expr?.keyed !== undefined) throw new NeuroneDBError('INVALID', 'countBy : index par clé non pris en charge');
     const limit = q.limit ?? COUNT_BY_LIMIT;
@@ -3568,7 +3570,7 @@ export class Engine {
       for (const k of fieldKeys(doc, spec)) if (!add(k)) return { ...tooMany, distinct: counts.size };
     }
     const top = [...counts]
-      .sort((a, b) => b[1].n - a[1].n || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .sort((a, b) => (order === 'asc' ? a[1].n - b[1].n : b[1].n - a[1].n) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
       .slice(0, limit);
     // Index replié : la valeur telle qu'écrite dans un document du groupe (convertie comme l'index)
     const shown = new Map<string, Scalar>();
