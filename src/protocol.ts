@@ -50,7 +50,7 @@ export type Request =
   | { op: 'find'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
   | { op: 'findIds'; collection: string; where: Record<string, Condition>; limit?: number; after?: string | null }
   | { op: 'count'; collection: string; where: Record<string, Condition> }
-  | { op: 'countBy'; collection: string; path: string; limit?: number; idSet?: string; index?: { fold?: boolean | 'case' } & IndexExpr }
+  | { op: 'countBy'; collection: string; path: string; limit?: number; idSet?: string; order?: 'desc' | 'asc'; index?: { fold?: boolean | 'case' } & IndexExpr }
   | { op: 'scan'; collection: string; limit?: number; after?: string | null }
   | { op: 'snapshot.open'; collection: string }
   | { op: 'snapshot.scan'; snapshot: number; limit?: number; after?: string | null }

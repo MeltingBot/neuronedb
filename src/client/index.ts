@@ -812,12 +812,13 @@ export class NeuroneDB {
    * valeur distincte (un tableau, par élément) ; sans valeur, il n'est dans aucun groupe. L'index
    * compté est celui que décrivent les options, comme pour `ensureIndex` (`fold`, `cast`…) : ses valeurs
    * égales forment un groupe, rendu tel qu'écrit dans un de ses documents. `limit` : groupes rendus (100 par défaut, 10 000 au plus) ;
+   * `order: 'asc'` : les moins fréquentes d'abord (à égalité, dans l'ordre des valeurs) ;
    * `idSet` : limité à ces documents (un ensemble gardé par `idSet`). Au-delà de 200 000 valeurs
    * distinctes : `tooMany`, sans groupe (un champ d'identifiants).
    */
-  countBy(collection: string, path: string, q: { limit?: number; idSet?: string; fold?: boolean | 'case' } & IndexExpr = {}): Promise<{ groups: { value: Scalar; count: number }[]; distinct: number; total: number; tooMany: boolean; folded: boolean }> {
-    const { limit, idSet, ...index } = q;
-    return this.call({ op: 'countBy', collection, path, ...(limit === undefined ? {} : { limit }), ...(idSet === undefined ? {} : { idSet }), ...(Object.keys(index).length > 0 ? { index } : {}) });
+  countBy(collection: string, path: string, q: { limit?: number; idSet?: string; order?: 'desc' | 'asc'; fold?: boolean | 'case' } & IndexExpr = {}): Promise<{ groups: { value: Scalar; count: number }[]; distinct: number; total: number; tooMany: boolean; folded: boolean }> {
+    const { limit, idSet, order, ...index } = q;
+    return this.call({ op: 'countBy', collection, path, ...(limit === undefined ? {} : { limit }), ...(idSet === undefined ? {} : { idSet }), ...(order === undefined ? {} : { order }), ...(Object.keys(index).length > 0 ? { index } : {}) });
   }
 
   /**
