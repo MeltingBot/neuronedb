@@ -18,7 +18,7 @@ import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { setBlockCompression } from './storage/writer';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
-import { NAME_CACHE_ENTRIES, segmentFileNames, withOrigins, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
+import { isCorrupt, NAME_CACHE_ENTRIES, segmentFileNames, withOrigins, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { decodeValue, encodedOfKey, encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, valueAt, type Condition, type Scalar } from './indexes/fields';
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr, type PointWhere } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
@@ -124,6 +124,8 @@ export interface EngineOptions {
 }
 
 export const DEFAULT_CACHE_BYTES = 64 * 2 ** 20;
+/** Documents lus ensemble par la récupération ; un lot refusé est coupé en deux jusqu'au document. */
+const RECOVER_BATCH = 512;
 export const DEFAULT_SEGMENT_BLOCK_BYTES = DEFAULT_BLOCK_BYTES;
 export const DEFAULT_DELTA_MAX_ROWS = 50_000;
 export const DEFAULT_DELTA_MAX_BYTES = 16 * 2 ** 20;
@@ -254,6 +256,37 @@ interface Body {
   journal: string | null;
   /** Dernier seq du delta déjà vidé en segment. */
   flushedSeq: number;
+}
+
+/** Compte rendu de `recover`, par collection de la base cassée. */
+export interface RecoveryCollection {
+  /** Documents recopiés dans la base neuve. */
+  recovered: number;
+  /**
+   * Documents illisibles, au plus : ceux d'un segment sauté, ceux dont l'id, le corps (ou, pour une
+   * arête, les bouts) ne se lisent pas. Une version remplacée depuis y compte aussi, faute de pouvoir
+   * le savoir : le compte est un majorant.
+   */
+  lost: number;
+  /** Segments sautés en entier (un fichier indispensable refusé). */
+  skippedSegments: number;
+  /**
+   * Masques illisibles (ceux d'un segment sauté, ou son fichier de masques refusé) : des versions
+   * remplacées ou supprimées peuvent être revenues. Entre deux versions d'un même id, la plus récente
+   * est gardée.
+   */
+  masksLost: boolean;
+  /** Vecteurs retirés des corps et dont l'index est illisible : ces documents comptent dans `lost`. */
+  vectorsLost: boolean;
+}
+
+export interface RecoveryReport {
+  collections: Record<string, RecoveryCollection>;
+  /**
+   * Journal (écritures depuis le dernier vidage en segments) : `intact`, `cut` (coupé à une trame
+   * invalide : les écritures d'après sont perdues), `lost` (illisible : toutes perdues), `none` (aucun).
+   */
+  journal: 'intact' | 'cut' | 'lost' | 'none';
 }
 
 export interface CollectionStats {
@@ -804,6 +837,164 @@ export class Engine {
       throw err;
     }
     return engine;
+  }
+
+  /**
+   * Récupération (recovery) : recopie ce qui reste lisible d'une base cassée `src` dans une base neuve
+   * `dst`, sous la même clé, sans jamais écrire dans `src`. Manifeste : le meilleur des deux
+   * emplacements (aucun lisible : CORRUPT, rien d'écrit). Par collection, segment par segment, les
+   * documents dont l'id et le corps (et, pour une arête, les bouts) se lisent ; un lot refusé est coupé
+   * en deux jusqu'au document, qui seul est perdu. Un segment dont un fichier indispensable est refusé
+   * est sauté. Le journal est rejoué jusqu'à sa première trame invalide. Les index déclarés sont
+   * redéclarés sur `dst` et reconstruits à partir des documents. `dst` ne doit pas être une base
+   * (INVALID) ; un échec autre qu'une donnée illisible (stockage plein…) efface ce qui y a été écrit.
+   */
+  static async recover(src: Dir, dst: Dir, opts: { key?: Uint8Array | null; cacheBytes?: number } = {}): Promise<RecoveryReport> {
+    const key = opts.key ?? null;
+    if (key !== null && (!(key instanceof Uint8Array) || key.length !== 32)) throw new NeuroneDBError('INVALID', 'Clé de 32 octets attendue');
+    const found = await Manifest.open<Body>(src, key, FORMAT_VERSION);
+    if (found === null) throw new NeuroneDBError('INVALID', 'Récupération : base source absente (aucun manifeste)');
+    const { manifest, body } = found;
+    try {
+      if (found.formatVersion < FORMAT_VERSION) {
+        throw new NeuroneDBError('FORMAT', `Récupération : base au format ${found.formatVersion}, antérieur à ${FORMAT_VERSION}`, { found: found.formatVersion, current: FORMAT_VERSION, upgradable: false });
+      }
+      const ok = Number.isInteger(body.flushedSeq) && 'journal' in body && typeof body.collections === 'object' && body.collections !== null && Object.values(body.collections).every((c) => c !== null && 'edges' in c && Array.isArray(c.segments) && Array.isArray(c.indexes));
+      if (!ok) throw new NeuroneDBError('CORRUPT', 'Récupération : manifeste incohérent');
+      const left = await dst.list();
+      if (left.some((n) => n === 'manifest-0' || n === 'manifest-1')) throw new NeuroneDBError('INVALID', 'Récupération : la base cible existe déjà');
+      for (const n of left) await dst.remove(n); // restes d'une récupération interrompue : ce n'est pas une base
+      return await Engine.recoverInto(src, dst, manifest, body, key, opts.cacheBytes ?? DEFAULT_CACHE_BYTES);
+    } finally {
+      manifest.ring?.close();
+    }
+  }
+
+  private static async recoverInto(src: Dir, dst: Dir, manifest: Manifest<Body>, body: Body, key: Uint8Array | null, cacheBytes: number): Promise<RecoveryReport> {
+    const cache = new BlockCache(cacheBytes, body.blockBytes);
+    const colls = new Map<string, { c: Collection; r: RecoveryCollection }>();
+    const report: RecoveryReport = { collections: {}, journal: body.journal === null ? 'none' : 'intact' };
+    let target: Engine | null = null;
+    try {
+      for (const [name, meta] of Object.entries(body.collections)) {
+        const c = new Collection(meta);
+        const r: RecoveryCollection = { recovered: 0, lost: 0, skippedSegments: 0, masksLost: false, vectorsLost: false };
+        colls.set(name, { c, r });
+        report.collections[name] = r;
+        for (const sm of meta.segments) {
+          try {
+            const { seg, masksLost, vectorsLost } = await Segment.openForRecovery(src, manifest.ring, cache, sm);
+            c.segments.push(seg);
+            r.masksLost ||= masksLost;
+            r.vectorsLost ||= vectorsLost;
+          } catch (err) {
+            if (!isCorrupt(err)) throw err;
+            // Ses documents perdus, et ses masques : des versions qu'il remplaçait peuvent revenir
+            r.skippedSegments++;
+            r.lost += sm.docs;
+            r.masksLost = true;
+          }
+        }
+        const alive = new Set(c.segments.map((x) => x.meta.id));
+        for (const seg of c.segments) for (const m of seg.masks) if (alive.has(m.seg)) c.maskSet(m.seg).add(m.id, m.u, m.v, m.at);
+      }
+      if (body.journal !== null) {
+        try {
+          const { batches, cut } = await Journal.read(src, manifest.ring, body.journal, body.flushedSeq);
+          if (cut) report.journal = 'cut';
+          for (const b of batches) {
+            for (const m of b.masks) colls.get(m.coll)?.c.maskSet(m.seg).add(m.id, m.u, m.v, m.at);
+            for (const d of b.deletes) colls.get(d.coll)?.c.dropDoc(d.id);
+            for (const d of b.puts) {
+              const e = colls.get(d.coll);
+              if (e === undefined) continue; // collection absente du manifeste : rien où la ranger
+              let doc: Doc;
+              try {
+                doc = parseBody(d.body) as Doc;
+              } catch (err) {
+                if (!isCorrupt(err)) throw err;
+                e.r.lost++;
+                continue;
+              }
+              const vecs = vectorPathsOf(e.c.meta.indexes);
+              if (vecs.length > 0) canonicalize(doc, vecs);
+              e.c.putDoc(doc);
+            }
+          }
+        } catch (err) {
+          if (!isCorrupt(err)) throw err;
+          report.journal = 'lost';
+        }
+      }
+      target = await Engine.open(dst, { key, blockBytes: body.blockBytes });
+      for (const [name, { c, r }] of colls) await target.recoverCollection(name, c, r);
+      target.close();
+      return report;
+    } catch (err) {
+      target?.close();
+      for (const n of await dst.list().catch(() => [] as string[])) await dst.remove(n).catch(() => {});
+      throw err;
+    } finally {
+      for (const { c } of colls.values()) for (const s of c.segments) s.close();
+      cache.clear();
+    }
+  }
+
+  /**
+   * Récupération : déclare la collection et ses index, puis y écrit les documents lisibles de `c`
+   * (collection de la base cassée). Masques intacts : chaque id n'a qu'une version visible, chargée en
+   * masse. Masques perdus : des versions d'un même id peuvent revenir, écrites alors dans l'ordre des
+   * segments (la plus récente en dernier, par `putMany`).
+   */
+  private async recoverCollection(name: string, c: Collection, r: RecoveryCollection): Promise<void> {
+    await this.ensureCollection(name, { edges: c.meta.edges });
+    for (const spec of c.meta.indexes) await this.declareIndex(name, spec);
+    const loader = r.masksLost ? null : await this.bulkLoad(name, { edges: c.meta.edges });
+    const write = async (docs: Doc[]) => {
+      if (docs.length === 0) return;
+      if (loader !== null) await loader.add(docs);
+      else await this.putMany(name, docs);
+    };
+    try {
+      for (const seg of c.segments) {
+        for (let a = 0; a < seg.meta.docs; a += RECOVER_BATCH) await this.recoverRange(c, seg, a, Math.min(seg.meta.docs, a + RECOVER_BATCH), write, r);
+      }
+      // Le delta : les versions les plus récentes
+      const delta = [...c.docs.values()];
+      for (let a = 0; a < delta.length; a += RECOVER_BATCH) await write(delta.slice(a, a + RECOVER_BATCH).map((d) => structuredClone(d)));
+      await loader?.commit();
+    } catch (err) {
+      await loader?.abort().catch(() => {});
+      throw err;
+    }
+    r.recovered = this.stats().collections[name]?.docs ?? 0;
+  }
+
+  /** Documents [a, b) d'un segment de la base cassée : lus ensemble, sinon coupés en deux jusqu'au document. */
+  private async recoverRange(c: Collection, seg: Segment, a: number, b: number, write: (docs: Doc[]) => Promise<void>, r: RecoveryCollection): Promise<void> {
+    let docs: Doc[] | null = null;
+    try {
+      const ids = await seg.idsAt(a, b);
+      const masked = c.masks.get(seg.meta.id);
+      const pos: number[] = [];
+      const kept: string[] = [];
+      ids.forEach((id, i) => {
+        if (masked?.has(id) === true) return;
+        pos.push(a + i);
+        kept.push(id);
+      });
+      docs = await this.materialize(c, seg, kept, pos);
+    } catch (err) {
+      if (!isCorrupt(err)) throw err;
+    }
+    if (docs !== null) return write(docs);
+    if (b - a === 1) {
+      r.lost++;
+      return;
+    }
+    const mid = (a + b) >>> 1;
+    await this.recoverRange(c, seg, a, mid, write, r);
+    await this.recoverRange(c, seg, mid, b, write, r);
   }
 
   /**

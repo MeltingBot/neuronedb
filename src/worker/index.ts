@@ -104,7 +104,7 @@ function progressTo(client: Client, id: number): ProgressFn {
 }
 
 async function handle(req: Request, id: number, client: Client): Promise<unknown> {
-  if (client !== self_ && (req.op === 'open' || req.op === 'copy' || req.op === 'close')) throw new NeuroneDBError('INVALID', `${req.op} : réservé à l'onglet meneur`);
+  if (client !== self_ && (req.op === 'open' || req.op === 'copy' || req.op === 'recover' || req.op === 'close')) throw new NeuroneDBError('INVALID', `${req.op} : réservé à l'onglet meneur`);
   switch (req.op) {
     case 'copy': {
       if (engine !== null) throw new NeuroneDBError('INVALID', 'Copie : une base est ouverte dans ce Worker');
@@ -116,6 +116,17 @@ async function handle(req: Request, id: number, client: Client): Promise<unknown
         return e?.quota === undefined || e.usage === undefined ? null : e.quota - e.usage;
       };
       return copyBase(await OpfsDir.at(['neuronedb', req.from]), await OpfsDir.at(['neuronedb', req.to]), free);
+    }
+    case 'recover': {
+      if (engine !== null) throw new NeuroneDBError('INVALID', 'Récupération : une base est ouverte dans ce Worker');
+      checkName(req.from);
+      checkName(req.to);
+      if (req.from === req.to) throw new NeuroneDBError('INVALID', 'Récupération : même nom de base');
+      try {
+        return await Engine.recover(await OpfsDir.at(['neuronedb', req.from]), await OpfsDir.at(['neuronedb', req.to]), { key: req.key });
+      } finally {
+        req.key?.fill(0); // copie reçue du client
+      }
     }
     case 'open': {
       if (engine !== null) throw new NeuroneDBError('INVALID', 'Base déjà ouverte dans ce Worker');

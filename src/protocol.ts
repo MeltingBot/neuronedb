@@ -26,6 +26,7 @@ export interface OpenArgs {
 export type Request =
   | { op: 'open'; args: OpenArgs }
   | { op: 'copy'; from: string; to: string }
+  | { op: 'recover'; from: string; to: string; key: Uint8Array | null }
   | { op: 'ensureCollection'; collection: string; edges: EdgeFields | null }
   | { op: 'bulkLoad.begin'; collection: string; edges: EdgeFields | null }
   | { op: 'bulkLoad.add'; loader: number; batch: Doc[]; progress?: true }

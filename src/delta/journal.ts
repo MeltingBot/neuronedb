@@ -172,6 +172,39 @@ export class Journal {
     }
   }
 
+  /**
+   * Lecture seule, pour la récupération : les enregistrements valides jusqu'à la première trame
+   * invalide, sans rien couper ni écrire. `cut` : le fichier continue après (fin interrompue, ou
+   * cassure au milieu : les écritures d'après sont perdues). En-tête ou trame d'identité illisible :
+   * CORRUPT, comme `open`.
+   */
+  static async read(dir: Dir, ring: KeyRing | null, name: string, startSeq: number): Promise<{ batches: DeltaBatch[]; cut: boolean }> {
+    const file = await dir.open(name, false);
+    try {
+      const cipher = ring === null ? null : await ring.cipher(name);
+      const total = file.size();
+      const header = new Uint8Array(HEADER);
+      if (total < HEADER || file.read(header, 0) !== HEADER || MAGIC.some((b, i) => header[i] !== b)) throw new NeuroneDBError('CORRUPT', 'Journal sans en-tête valide');
+      const version = new DataView(header.buffer).getUint32(4, true);
+      if (version > JOURNAL_VERSION) throw new NeuroneDBError('FORMAT', `Journal au format ${version}, plus récent que ${JOURNAL_VERSION}`);
+      const j = new Journal(file, name, cipher, startSeq, HEADER);
+      const identity = await j.frameAt(HEADER, total, startSeq);
+      if (identity === null) throw new NeuroneDBError('CORRUPT', "Journal étranger ou altéré (trame d'identité illisible)");
+      const batches: DeltaBatch[] = [];
+      let at = identity.end;
+      for (;;) {
+        const r = await j.frameAt(at, total, j.seq + 1);
+        if (r === null) break;
+        batches.push(r.batch);
+        j.seq++;
+        at = r.end;
+      }
+      return { batches, cut: at < total };
+    } finally {
+      file.close();
+    }
+  }
+
   /** Trame valide de séquence `seq` à la position `at` (null si absente, incomplète ou invalide). */
   private async frameAt(at: number, total: number, seq: number): Promise<{ batch: DeltaBatch; end: number } | null> {
     if (at + 4 > total) return null;
