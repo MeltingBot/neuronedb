@@ -386,6 +386,17 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
 - **Réimport** : `ensureCollection` et les `ensure*Index` d'après `collections()`, puis `bulkLoad` (ou
   `writeMany`) des documents exportés.
 - **Copie brute** : `NeuroneDB.copy` (§10), pour garder une base telle quelle, chiffrée comprise.
+- **Récupération (recovery)** : `await NeuroneDB.recover(cassée, neuve, { key? })` recopie ce qui
+  reste lisible d'une base en `CORRUPT` dans une base neuve, sous la même clé, sans jamais écrire dans
+  la base cassée (les deux fermées partout, sinon `BUSY` ; la neuve ne doit pas exister, sinon
+  `INVALID`). Un lot de documents refusé est coupé en deux jusqu'au document, qui seul est perdu ; un
+  segment dont un fichier indispensable est refusé est sauté ; le journal est rejoué jusqu'à sa
+  première trame invalide ; les index sont redéclarés et reconstruits. Le compte rendu
+  (`RecoveryReport`) donne, par collection, les documents recopiés, les perdus (un majorant), les
+  segments sautés et les masques perdus (des versions remplacées ou supprimées ont pu revenir ; la
+  plus récente est gardée), et l'état du journal (`intact`, `cut`, `lost`, `none`). Manifeste
+  illisible (les deux emplacements) : `CORRUPT`, rien d'écrit. Garder d'abord une copie brute
+  (`NeuroneDB.copy`) de la base cassée si elle doit rester telle quelle.
 
 - **Lister les bases** : `await NeuroneDB.list()` rend `[{ name, bytes }]` (les répertoires qui ont un
   manifeste ; `bytes` est null si la taille n'est pas lisible).

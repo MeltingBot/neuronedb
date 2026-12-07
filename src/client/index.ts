@@ -1,7 +1,7 @@
 // Client du thread principal : proxy RPC vers le Worker de la base. Rien n'est chargé à l'import ;
 // le Worker est créé à `open()` et terminé à `close()`.
 
-import type { CollectionInfo, CommitProgress, Contact, Direction, Doc, EdgeCursor, Entries, EntriesRequest, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
+import type { CollectionInfo, CommitProgress, RecoveryReport, Contact, Direction, Doc, EdgeCursor, Entries, EntriesRequest, EdgeFields, EngineStats, LiveQuery, TimeWindow, WriteOp } from '../engine';
 import type { Condition, Scalar } from '../indexes/fields';
 import type { QueryExpr } from '../planner/query';
 import type { IndexExpr, IntervalExpr } from '../indexes/specs';
@@ -344,6 +344,30 @@ export class NeuroneDB {
       unlockTo = await NeuroneDB.lockTab(to);
       worker = new Worker(new URL('../worker/index.ts', import.meta.url), { type: 'module', name: `neuronedb:copie:${name}` });
       return await Rpc.ofWorker(worker).call<{ files: number; bytes: number }>({ op: 'copy', from: name, to });
+    } finally {
+      worker?.terminate();
+      unlockTo?.();
+      unlockFrom();
+    }
+  }
+
+  /**
+   * Récupération (recovery) : recopie ce qui reste lisible d'une base cassée (CORRUPT) `name` dans une
+   * base neuve `to`, sous la même clé, sans jamais écrire dans `name`. Les deux bases doivent être
+   * fermées partout (sinon BUSY), `to` ne pas être une base (sinon INVALID). Manifeste illisible :
+   * CORRUPT, rien d'écrit. Rend, par collection, les documents recopiés et perdus, les segments sautés,
+   * et l'état du journal (`RecoveryReport`). Un échec autre qu'une donnée illisible n'en laisse rien.
+   */
+  static async recover(name: string, to: string, opts: { key?: Uint8Array } = {}): Promise<RecoveryReport> {
+    if (!isBaseName(name) || !isBaseName(to)) throw new NeuroneDBError('INVALID', `Nom de base invalide : ${!isBaseName(name) ? name : to}`);
+    const unlockFrom = await NeuroneDB.lockTab(name);
+    let unlockTo: (() => void) | null = null;
+    let worker: Worker | null = null;
+    try {
+      unlockTo = await NeuroneDB.lockTab(to);
+      worker = new Worker(new URL('../worker/index.ts', import.meta.url), { type: 'module', name: `neuronedb:recuperation:${name}` });
+      const key = opts.key === undefined ? null : new Uint8Array(opts.key);
+      return await Rpc.ofWorker(worker).call<RecoveryReport>({ op: 'recover', from: name, to, key }, key === null ? [] : [key.buffer]);
     } finally {
       worker?.terminate();
       unlockTo?.();

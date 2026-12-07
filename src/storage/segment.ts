@@ -27,7 +27,7 @@ import { PointIndex, type PointFiles } from './points';
 import { NgramIndex, type NgramFiles } from './ngrams';
 import { VectorIndex, type VectorFiles } from './vectors';
 import { BlockCache, type PagedFile } from './cache';
-import type { Dir, SyncFile } from './fs';
+import { FileNotFoundError, type Dir, type SyncFile } from './fs';
 
 /** Taille d'un groupe de l'index trié : une chaîne sur FENCE reste en mémoire. */
 export const FENCE = 64;
@@ -80,6 +80,14 @@ export function checkTimes(t: Float64Array, starts?: Uint32Array): void {
 const isCount = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) >= 0 && (x as number) <= MAX_ROWS;
 
 /** Description d'un segment lue dans le manifeste : compteurs, bornes et noms de fichiers plausibles. */
+/**
+ * Données refusées à la lecture (CORRUPT) ou fichier absent : ce que la récupération saute et compte.
+ * Toute autre erreur (stockage plein, erreur du moteur) l'arrête.
+ */
+export function isCorrupt(err: unknown): boolean {
+  return (err instanceof NeuroneDBError && err.code === 'CORRUPT') || err instanceof FileNotFoundError;
+}
+
 function checkMeta(meta: SegmentMeta): void {
   const ok =
     typeof meta === 'object' &&
@@ -806,6 +814,86 @@ export class Segment {
         seg.originRows = rowsFile;
       }
       return seg;
+    } catch (err) {
+      for (const h of handles) h.close();
+      throw err;
+    }
+  }
+
+  /**
+   * Ouverture pour la récupération (`Engine.recover`) : seulement ce que relisent les documents (ids,
+   * corps ; pour des arêtes, CSR, voisins, dates et dictionnaire). Un de ces fichiers refusé : CORRUPT,
+   * le segment est sauté. Le reste est pris s'il se lit : masques (sinon `masksLost`), index de vecteurs
+   * (les seuls à porter des données : sinon `vectorsLost`). Index de recherche, bornes, filtre de Bloom
+   * et index inverse ne sont pas ouverts : ils se reconstruisent, et le segment ainsi ouvert ne sert
+   * qu'à `idsAt`, `bodies`, `edgesAt` et `names`, qui ne s'en servent pas.
+   */
+  static async openForRecovery(dir: Dir, ring: KeyRing | null, cache: BlockCache, meta: SegmentMeta): Promise<{ seg: Segment; masksLost: boolean; vectorsLost: boolean }> {
+    checkMeta(meta);
+    const e = meta.edges;
+    const needed: FileRole[] = ['docBytes', 'docOffsets', ...(meta.hasBodies ? (['bodyBytes', 'bodyOffsets'] as const) : []), ...(e > 0 ? (['offsets', 'nbr', 't', 'docPos', 'dictBytes', 'dictOffsets'] as const) : [])];
+    const handles: SyncFile[] = [];
+    const paged = {} as Record<FileRole, PagedFile>;
+    const take = async (name: string): Promise<PagedFile> => {
+      const f = await dir.open(name, false);
+      handles.push(f);
+      return cache.add(f, await fileCipher(ring, name), name);
+    };
+    try {
+      for (const role of needed) paged[role] = await take(meta.files[role]);
+      const sizes: [FileRole, number][] = [
+        ['docOffsets', (meta.docs + 1) * OFFSET_BYTES],
+        ['bodyOffsets', (meta.docs + 1) * OFFSET_BYTES],
+        ['offsets', (meta.n + 1) * 4],
+        ['nbr', 8 * e],
+        ['docPos', 4 * e],
+        ['t', 16 * e],
+        ['dictOffsets', (meta.n + 1) * OFFSET_BYTES],
+      ];
+      if ((e !== 0 && e !== meta.docs) || sizes.some(([role, bytes]) => role in paged && paged[role].bytes !== bytes)) {
+        throw new NeuroneDBError('CORRUPT', 'Segment incohérent avec le manifeste');
+      }
+      const offsets = new Uint32Array(meta.n + 1);
+      if (e > 0) {
+        await cache.read([{ file: paged.offsets, from: 0, to: paged.offsets.bytes, out: bytesOf(offsets), outAt: 0 }]);
+        if (offsets[0] !== 0 || offsets[meta.n] !== 2 * e) throw new NeuroneDBError('CORRUPT', 'Offsets du CSR incohérents');
+        for (let u = 0; u < meta.n; u++) if (offsets[u]! > offsets[u + 1]!) throw new NeuroneDBError('CORRUPT', 'Offsets du CSR non croissants');
+      }
+      let masks: SegmentMask[] = [];
+      let masksLost = false;
+      try {
+        const file = await take(meta.files.masks);
+        const bytes = new Uint8Array(file.bytes);
+        try {
+          await cache.read([{ file, from: 0, to: file.bytes, out: bytes, outAt: 0 }]);
+          masks = parseMasks(bytes);
+        } finally {
+          bytes.fill(0);
+        }
+      } catch (err) {
+        if (!isCorrupt(err)) throw err;
+        masksLost = true;
+      }
+      const indexes = new Map<string, SegmentIndex>();
+      let vectorsLost = false;
+      try {
+        for (const [key, files] of Object.entries(meta.indexes ?? {})) {
+          if (!('kind' in files && files.kind === 'vector')) continue;
+          try {
+            indexes.set(key, await openIndex(dir, ring, cache, files, meta.docs));
+          } catch (err) {
+            if (!isCorrupt(err)) throw err;
+            vectorsLost = true;
+          }
+        }
+      } catch (err) {
+        for (const i of indexes.values()) i.close();
+        throw err;
+      }
+      // Bornes vides, filtre vide, aucun nom gardé : ils ne servent qu'aux recherches par nom
+      const fence = PagedFence.from(cache, paged.docBytes, paged.docOffsets, []);
+      const seg = new Segment(meta, cache, paged, handles, offsets, fence, fence, 0, masks, BloomFilter.empty(1), indexes);
+      return { seg, masksLost, vectorsLost };
     } catch (err) {
       for (const h of handles) h.close();
       throw err;

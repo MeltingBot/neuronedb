@@ -29,6 +29,7 @@ API publique **implémentée** (P1, `src/index.ts`) :
 ```ts
 const db = await NeuroneDB.open({ name, key?, cacheBytes?, blockBytes?, busyTimeoutMs?, deltaMaxRows?, bulkChunkDocs?, maxSegments?, compress?, upgrade? });
 await NeuroneDB.copy(name, copie);                   // copie brute d'une base fermée, quel que soit son format (avant une migration)
+await NeuroneDB.recover(cassee, neuve, { key? });    // ce qui reste lisible d'une base en CORRUPT, dans une base neuve (RecoveryReport)
 await NeuroneDB.list(); await NeuroneDB.delete(name); // bases présentes [{ name, bytes }] ; suppression d'une base fermée (irréversible)
 await db.ensureCollection('liens', { edges: { from: 'source', to: 'cible', at: 'date' } }); // avant la 1re écriture
 const load = await db.bulkLoad('calls', { edges: DEFAULT_EDGE_FIELDS }); // collection neuve ; documents simples sans `edges`
