@@ -95,7 +95,8 @@ for (const key of [null, KEY]) {
       const { dir, fiches, liens } = await build(key);
       const { report, db } = await recovered(dir, key);
       expect(report.journal).toBe('intact');
-      expect(report.collections.fiches).toEqual({ recovered: fiches.size, lost: 0, skippedSegments: 0, masksLost: false, vectorsLost: false });
+      expect(report.collections.fiches).toEqual({ recovered: fiches.size, lost: 0, skippedSegments: 0, masksLost: false, vectorsLost: false, renamed: 0 });
+      expect(report.renamedPrefix).toBeNull();
       expect(report.collections.liens).toMatchObject({ recovered: liens.size, lost: 0 });
       const all = await scanAll(db, 'fiches');
       expect(all.map((d) => d.id)).toEqual([...fiches.keys()].sort());
@@ -136,6 +137,41 @@ for (const key of [null, KEY]) {
       const missing = [...fiches.keys()].filter((id) => !all.some((d) => d.id === id));
       expect(missing.every((id) => id >= 'f0100')).toBe(true);
       expectDocs(all, fiches);
+      db.close();
+    });
+
+    it("un bloc d'ids abîmé : ses documents perdus ; avec renameLostIds, gardés sous un id neuf", async () => {
+      const { dir, fiches } = await build(key);
+      const seg = (await bodyOf(dir, key)).collections.fiches!.segments[1]!;
+      flip(dir, seg.files.docBytes!);
+      // Sans l'option : perdus, et comptés
+      const plain = await recovered(dir, key);
+      const lostIds = plain.report.collections.fiches!;
+      expect(lostIds.lost).toBeGreaterThan(0);
+      expect(lostIds.renamed).toBe(0);
+      expect(plain.report.renamedPrefix).toBeNull();
+      expectDocs(await scanAll(plain.db, 'fiches'), fiches);
+      plain.db.close();
+      // Avec : les corps se lisent, rien n'est perdu ; chacun sous un id neuf, son contenu tel quel
+      const to = new MemoryDir();
+      const report = await Engine.recover(dir, to, { key, renameLostIds: true });
+      const db = await Engine.open(to, { key });
+      const r = report.collections.fiches!;
+      const prefix = report.renamedPrefix!;
+      expect(prefix).toMatch(/^recovered-[0-9a-f]{12}-$/);
+      expect(r.lost).toBe(0);
+      expect(r.renamed).toBeGreaterThan(0);
+      const all = await scanAll(db, 'fiches');
+      expect(r.recovered).toBe(all.length);
+      const renamed = all.filter((d) => d.id.startsWith(prefix));
+      expect(renamed).toHaveLength(r.renamed);
+      for (const d of renamed) {
+        const n = Number(String(d.nom).slice('Fiche '.length));
+        expect(n).toBeGreaterThanOrEqual(100);
+        // Une version remplacée ou supprimée depuis peut revenir (masques non comparables sans l'id)
+        expect(canon({ ...d, id: fiche(n).id })).toBe(canon(fiche(n, d.v as number)));
+      }
+      expectDocs(all.filter((d) => !d.id.startsWith(prefix)), fiches);
       db.close();
     });
 

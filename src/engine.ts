@@ -18,7 +18,7 @@ import { FileBusyError, FileNotFoundError, type Dir } from './storage/fs';
 import { FORMAT_VERSION, Manifest } from './storage/manifest';
 import { setBlockCompression } from './storage/writer';
 import { MIGRATIONS, migrationPath, type Migration } from './storage/migrations';
-import { isCorrupt, NAME_CACHE_ENTRIES, segmentFileNames, withOrigins, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
+import { FENCE, isCorrupt, NAME_CACHE_ENTRIES, segmentFileNames, withOrigins, opaqueName, openIndex, parseBody, Segment, SortedIndex, writeSegment, writeSortedIndex, type IndexFiles, type SegmentIndexFiles, type SegmentMask, type SegmentMeta } from './storage/segment';
 import { decodeValue, encodedOfKey, encodeValue, foldCondition, foldScalar, foldText, type Fold, idOfKey, keyHasValue, keysOf, matches, matchValues, numberAt, parsePath, rangesOf, valueAt, type Condition, type Scalar } from './indexes/fields';
 import { canonical, checkName, fieldKeys, fieldValues, foldsAtCompare, IndexBuilder, intervalsOf, keyedValue, KEYED_SEP, pointOf, sameSpec, specKey, wordsOf, type IndexExpr, type IndexSpec, type IntervalExpr, type PointWhere } from './indexes/specs';
 import { tokenize } from './indexes/fulltext/tokenize';
@@ -126,6 +126,12 @@ export interface EngineOptions {
 export const DEFAULT_CACHE_BYTES = 64 * 2 ** 20;
 /** Documents lus ensemble par la récupération ; un lot refusé est coupé en deux jusqu'au document. */
 const RECOVER_BATCH = 512;
+
+/** Récupération : bornes des ids de chaque segment (null : illisibles), début des ids neufs (null : aucun). */
+interface Unnamed {
+  fences: Map<Segment, string[] | null>;
+  prefix: string | null;
+}
 export const DEFAULT_SEGMENT_BLOCK_BYTES = DEFAULT_BLOCK_BYTES;
 export const DEFAULT_DELTA_MAX_ROWS = 50_000;
 export const DEFAULT_DELTA_MAX_BYTES = 16 * 2 ** 20;
@@ -278,6 +284,13 @@ export interface RecoveryCollection {
   masksLost: boolean;
   /** Vecteurs retirés des corps et dont l'index est illisible : ces documents comptent dans `lost`. */
   vectorsLost: boolean;
+  /**
+   * Avec `renameLostIds` : documents dont l'id ne se lit plus (bloc d'ids refusé) mais le reste oui,
+   * recopiés sous un id neuf (`renamedPrefix` suivi du segment et de la position) ; ils comptent dans
+   * `recovered`. Leur version n'a pu être comparée aux masques : remplacée ou supprimée depuis, elle
+   * revient. Un id rendu par les bornes du segment garde son id et ne compte pas ici.
+   */
+  renamed: number;
 }
 
 export interface RecoveryReport {
@@ -287,6 +300,8 @@ export interface RecoveryReport {
    * invalide : les écritures d'après sont perdues), `lost` (illisible : toutes perdues), `none` (aucun).
    */
   journal: 'intact' | 'cut' | 'lost' | 'none';
+  /** Début des ids neufs donnés aux documents sans id lisible (`renameLostIds`), sinon null. */
+  renamedPrefix: string | null;
 }
 
 export interface CollectionStats {
@@ -849,7 +864,7 @@ export class Engine {
    * redéclarés sur `dst` et reconstruits à partir des documents. `dst` ne doit pas être une base
    * (INVALID) ; un échec autre qu'une donnée illisible (stockage plein…) efface ce qui y a été écrit.
    */
-  static async recover(src: Dir, dst: Dir, opts: { key?: Uint8Array | null; cacheBytes?: number } = {}): Promise<RecoveryReport> {
+  static async recover(src: Dir, dst: Dir, opts: { key?: Uint8Array | null; cacheBytes?: number; renameLostIds?: boolean } = {}): Promise<RecoveryReport> {
     const key = opts.key ?? null;
     if (key !== null && (!(key instanceof Uint8Array) || key.length !== 32)) throw new NeuroneDBError('INVALID', 'Clé de 32 octets attendue');
     const found = await Manifest.open<Body>(src, key, FORMAT_VERSION);
@@ -864,27 +879,31 @@ export class Engine {
       const left = await dst.list();
       if (left.some((n) => n === 'manifest-0' || n === 'manifest-1')) throw new NeuroneDBError('INVALID', 'Récupération : la base cible existe déjà');
       for (const n of left) await dst.remove(n); // restes d'une récupération interrompue : ce n'est pas une base
-      return await Engine.recoverInto(src, dst, manifest, body, key, opts.cacheBytes ?? DEFAULT_CACHE_BYTES);
+      return await Engine.recoverInto(src, dst, manifest, body, key, opts.cacheBytes ?? DEFAULT_CACHE_BYTES, opts.renameLostIds === true);
     } finally {
       manifest.ring?.close();
     }
   }
 
-  private static async recoverInto(src: Dir, dst: Dir, manifest: Manifest<Body>, body: Body, key: Uint8Array | null, cacheBytes: number): Promise<RecoveryReport> {
+  private static async recoverInto(src: Dir, dst: Dir, manifest: Manifest<Body>, body: Body, key: Uint8Array | null, cacheBytes: number, renameLostIds: boolean): Promise<RecoveryReport> {
     const cache = new BlockCache(cacheBytes, body.blockBytes);
     const colls = new Map<string, { c: Collection; r: RecoveryCollection }>();
-    const report: RecoveryReport = { collections: {}, journal: body.journal === null ? 'none' : 'intact' };
+    // Ids neufs : un tirage par récupération, pour ne croiser aucun id de la base
+    const prefix = renameLostIds ? `recovered-${Array.from(crypto.getRandomValues(new Uint8Array(6)), (x) => x.toString(16).padStart(2, '0')).join('')}-` : null;
+    const fences = new Map<Segment, string[] | null>();
+    const report: RecoveryReport = { collections: {}, journal: body.journal === null ? 'none' : 'intact', renamedPrefix: prefix };
     let target: Engine | null = null;
     try {
       for (const [name, meta] of Object.entries(body.collections)) {
         const c = new Collection(meta);
-        const r: RecoveryCollection = { recovered: 0, lost: 0, skippedSegments: 0, masksLost: false, vectorsLost: false };
+        const r: RecoveryCollection = { recovered: 0, lost: 0, skippedSegments: 0, masksLost: false, vectorsLost: false, renamed: 0 };
         colls.set(name, { c, r });
         report.collections[name] = r;
         for (const sm of meta.segments) {
           try {
-            const { seg, masksLost, vectorsLost } = await Segment.openForRecovery(src, manifest.ring, cache, sm);
+            const { seg, masksLost, vectorsLost, fenceIds } = await Segment.openForRecovery(src, manifest.ring, cache, sm);
             c.segments.push(seg);
+            fences.set(seg, fenceIds);
             r.masksLost ||= masksLost;
             r.vectorsLost ||= vectorsLost;
           } catch (err) {
@@ -927,7 +946,7 @@ export class Engine {
         }
       }
       target = await Engine.open(dst, { key, blockBytes: body.blockBytes });
-      for (const [name, { c, r }] of colls) await target.recoverCollection(name, c, r);
+      for (const [name, { c, r }] of colls) await target.recoverCollection(name, c, r, { fences, prefix });
       target.close();
       return report;
     } catch (err) {
@@ -946,7 +965,7 @@ export class Engine {
    * masse. Masques perdus : des versions d'un même id peuvent revenir, écrites alors dans l'ordre des
    * segments (la plus récente en dernier, par `putMany`).
    */
-  private async recoverCollection(name: string, c: Collection, r: RecoveryCollection): Promise<void> {
+  private async recoverCollection(name: string, c: Collection, r: RecoveryCollection, unnamed: Unnamed): Promise<void> {
     await this.ensureCollection(name, { edges: c.meta.edges });
     for (const spec of c.meta.indexes) await this.declareIndex(name, spec);
     const loader = r.masksLost ? null : await this.bulkLoad(name, { edges: c.meta.edges });
@@ -957,7 +976,7 @@ export class Engine {
     };
     try {
       for (const seg of c.segments) {
-        for (let a = 0; a < seg.meta.docs; a += RECOVER_BATCH) await this.recoverRange(c, seg, a, Math.min(seg.meta.docs, a + RECOVER_BATCH), write, r);
+        for (let a = 0; a < seg.meta.docs; a += RECOVER_BATCH) await this.recoverRange(c, seg, a, Math.min(seg.meta.docs, a + RECOVER_BATCH), write, r, unnamed);
       }
       // Le delta : les versions les plus récentes
       const delta = [...c.docs.values()];
@@ -970,31 +989,58 @@ export class Engine {
     r.recovered = this.stats().collections[name]?.docs ?? 0;
   }
 
-  /** Documents [a, b) d'un segment de la base cassée : lus ensemble, sinon coupés en deux jusqu'au document. */
-  private async recoverRange(c: Collection, seg: Segment, a: number, b: number, write: (docs: Doc[]) => Promise<void>, r: RecoveryCollection): Promise<void> {
-    let docs: Doc[] | null = null;
+  /**
+   * Documents [a, b) d'un segment de la base cassée : lus ensemble, sinon coupés en deux jusqu'au
+   * document. Un document seul dont l'id ne se lit pas : repris sous l'id des bornes s'il y est, sinon
+   * sous un id neuf si `unnamed.prefix` le permet ; perdu sinon.
+   */
+  private async recoverRange(c: Collection, seg: Segment, a: number, b: number, write: (docs: Doc[]) => Promise<void>, r: RecoveryCollection, unnamed: Unnamed): Promise<void> {
+    let ids: string[] | null = null;
     try {
-      const ids = await seg.idsAt(a, b);
-      const masked = c.masks.get(seg.meta.id);
-      const pos: number[] = [];
-      const kept: string[] = [];
-      ids.forEach((id, i) => {
-        if (masked?.has(id) === true) return;
-        pos.push(a + i);
-        kept.push(id);
-      });
-      docs = await this.materialize(c, seg, kept, pos);
+      ids = await seg.idsAt(a, b);
     } catch (err) {
       if (!isCorrupt(err)) throw err;
     }
+    let docs: Doc[] | null = null;
+    if (ids !== null) {
+      try {
+        const masked = c.masks.get(seg.meta.id);
+        const pos: number[] = [];
+        const kept: string[] = [];
+        ids.forEach((id, i) => {
+          if (masked?.has(id) === true) return;
+          pos.push(a + i);
+          kept.push(id);
+        });
+        docs = await this.materialize(c, seg, kept, pos);
+      } catch (err) {
+        if (!isCorrupt(err)) throw err;
+      }
+    }
     if (docs !== null) return write(docs);
     if (b - a === 1) {
+      if (ids === null) {
+        const fence = unnamed.fences.get(seg) ?? null;
+        const known = a % FENCE === 0 ? (fence?.[a / FENCE] ?? null) : null;
+        // Une version remplacée depuis : rien à garder
+        if (known !== null && c.masks.get(seg.meta.id)?.has(known) === true) return;
+        const id = known ?? (unnamed.prefix !== null ? `${unnamed.prefix}${seg.meta.id}-${a}` : null);
+        if (id !== null) {
+          try {
+            const one = await this.materialize(c, seg, [id], [a]);
+            if (known === null) r.renamed++;
+            return write(one);
+          } catch (err) {
+            if (!isCorrupt(err)) throw err;
+          }
+        }
+      }
       r.lost++;
       return;
     }
     const mid = (a + b) >>> 1;
-    await this.recoverRange(c, seg, a, mid, write, r);
-    await this.recoverRange(c, seg, mid, b, write, r);
+    await this.recoverRange(c, seg, a, mid, write, r, unnamed);
+    await this.recoverRange(c, seg, mid, b, write, r, unnamed);
   }
 
   /**

@@ -357,8 +357,10 @@ export class NeuroneDB {
    * fermées partout (sinon BUSY), `to` ne pas être une base (sinon INVALID). Manifeste illisible :
    * CORRUPT, rien d'écrit. Rend, par collection, les documents recopiés et perdus, les segments sautés,
    * et l'état du journal (`RecoveryReport`). Un échec autre qu'une donnée illisible n'en laisse rien.
+   * `renameLostIds` : un document dont l'id ne se lit plus, mais le reste oui, est gardé sous un id neuf
+   * (`RecoveryCollection.renamed`) au lieu d'être perdu.
    */
-  static async recover(name: string, to: string, opts: { key?: Uint8Array } = {}): Promise<RecoveryReport> {
+  static async recover(name: string, to: string, opts: { key?: Uint8Array; renameLostIds?: boolean } = {}): Promise<RecoveryReport> {
     if (!isBaseName(name) || !isBaseName(to)) throw new NeuroneDBError('INVALID', `Nom de base invalide : ${!isBaseName(name) ? name : to}`);
     const unlockFrom = await NeuroneDB.lockTab(name);
     let unlockTo: (() => void) | null = null;
@@ -367,7 +369,7 @@ export class NeuroneDB {
       unlockTo = await NeuroneDB.lockTab(to);
       worker = new Worker(new URL('../worker/index.ts', import.meta.url), { type: 'module', name: `neuronedb:recuperation:${name}` });
       const key = opts.key === undefined ? null : new Uint8Array(opts.key);
-      return await Rpc.ofWorker(worker).call<RecoveryReport>({ op: 'recover', from: name, to, key }, key === null ? [] : [key.buffer]);
+      return await Rpc.ofWorker(worker).call<RecoveryReport>({ op: 'recover', from: name, to, key, renameLostIds: opts.renameLostIds === true }, key === null ? [] : [key.buffer]);
     } finally {
       worker?.terminate();
       unlockTo?.();
