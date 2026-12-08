@@ -51,7 +51,10 @@ try {
     const file = join(resultsDir, `${date}-recover-${name}-${values.elements}${suffix}.json`);
     await writeFile(file, JSON.stringify({
       date, machine, browser: { name, version },
-      notes: ['Base chiffrée chargée en masse, puis copie brute et récupération d\'une base saine, dans le Worker de NeuroneDB.'],
+      notes: [
+        'Base chiffrée chargée en masse, puis copie brute, et récupération d\'une copie par cas, dans le Worker de NeuroneDB.',
+        'Un octet inversé à la position 40 du fichier visé de chaque segment (son premier bloc), comme bench/recover.ts.',
+      ],
       result: r.result,
     }, null, 2) + '\n');
     process.stdout.write(`résultats : ${file}\n`);
