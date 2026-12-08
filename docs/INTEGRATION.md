@@ -403,6 +403,9 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
   un id neuf, `RecoveryReport.renamedPrefix` suivi du segment et de la position, et comptés dans
   `RecoveryCollection.renamed`. Ce qui les désignait par leur ancien id ne s'y rattache plus, et une
   version remplacée ou supprimée depuis peut revenir (sans l'id, les masques ne se comparent pas).
+  `{ onProgress }` : documents traités (recopiés, écartés ou perdus) sur ceux à lire, étape `recover`,
+  au plus tous les 100 ms ; une récupération dure à peu près un chargement en masse (6 min pour 5 M
+  d'éléments sous Node), de quoi le montrer à l'utilisateur.
 
 - **Lister les bases** : `await NeuroneDB.list()` rend `[{ name, bytes }]` (les répertoires qui ont un
   manifeste ; `bytes` est null si la taille n'est pas lisible).

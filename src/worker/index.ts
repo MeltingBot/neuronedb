@@ -123,7 +123,7 @@ async function handle(req: Request, id: number, client: Client): Promise<unknown
       checkName(req.to);
       if (req.from === req.to) throw new NeuroneDBError('INVALID', 'Récupération : même nom de base');
       try {
-        return await Engine.recover(await OpfsDir.at(['neuronedb', req.from]), await OpfsDir.at(['neuronedb', req.to]), { key: req.key, renameLostIds: req.renameLostIds });
+        return await Engine.recover(await OpfsDir.at(['neuronedb', req.from]), await OpfsDir.at(['neuronedb', req.to]), { key: req.key, renameLostIds: req.renameLostIds, ...(req.progress ? { onProgress: progressTo(client, id) } : {}) });
       } finally {
         req.key?.fill(0); // copie reçue du client
       }

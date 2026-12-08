@@ -175,6 +175,23 @@ for (const key of [null, KEY]) {
       db.close();
     });
 
+    it('avancement : croissant, sur les documents à lire, fini à done = total (base saine ou abîmée)', async () => {
+      for (const damaged of [false, true]) {
+        const { dir } = await build(key);
+        if (damaged) flip(dir, (await bodyOf(dir, key)).collections.fiches!.segments[1]!.files.bodyBytes!);
+        const seen: { step: string; done: number; total: number }[] = [];
+        await Engine.recover(dir, new MemoryDir(), { key, onProgress: (p) => seen.push(p) });
+        expect(seen.length).toBeGreaterThan(2);
+        expect(seen.every((p) => p.step === 'recover')).toBe(true);
+        const total = seen[0]!.total;
+        // 200 fiches et 100 liens en segments, 20 retouches dans le delta (les suppressions n'y sont pas des documents)
+        expect(total).toBe(320);
+        expect(seen.every((p) => p.total === total)).toBe(true);
+        for (let i = 1; i < seen.length; i++) expect(seen[i]!.done).toBeGreaterThanOrEqual(seen[i - 1]!.done);
+        expect(seen.at(-1)!.done).toBe(total);
+      }
+    });
+
     it('un fichier indispensable illisible : ce segment sauté, les autres recopiés', async () => {
       const { dir, fiches } = await build(key);
       const seg = (await bodyOf(dir, key)).collections.fiches!.segments[1]!;

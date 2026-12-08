@@ -127,10 +127,14 @@ export const DEFAULT_CACHE_BYTES = 64 * 2 ** 20;
 /** Documents lus ensemble par la récupération ; un lot refusé est coupé en deux jusqu'au document. */
 const RECOVER_BATCH = 512;
 
-/** Récupération : bornes des ids de chaque segment (null : illisibles), début des ids neufs (null : aucun). */
+/**
+ * Récupération : bornes des ids de chaque segment (null : illisibles), début des ids neufs (null : aucun),
+ * et l'avancement (`tick` : documents traités en plus).
+ */
 interface Unnamed {
   fences: Map<Segment, string[] | null>;
   prefix: string | null;
+  tick: (n: number) => void;
 }
 export const DEFAULT_SEGMENT_BLOCK_BYTES = DEFAULT_BLOCK_BYTES;
 export const DEFAULT_DELTA_MAX_ROWS = 50_000;
@@ -864,7 +868,7 @@ export class Engine {
    * redéclarés sur `dst` et reconstruits à partir des documents. `dst` ne doit pas être une base
    * (INVALID) ; un échec autre qu'une donnée illisible (stockage plein…) efface ce qui y a été écrit.
    */
-  static async recover(src: Dir, dst: Dir, opts: { key?: Uint8Array | null; cacheBytes?: number; renameLostIds?: boolean } = {}): Promise<RecoveryReport> {
+  static async recover(src: Dir, dst: Dir, opts: { key?: Uint8Array | null; cacheBytes?: number; renameLostIds?: boolean; onProgress?: ProgressFn } = {}): Promise<RecoveryReport> {
     const key = opts.key ?? null;
     if (key !== null && (!(key instanceof Uint8Array) || key.length !== 32)) throw new NeuroneDBError('INVALID', 'Clé de 32 octets attendue');
     const found = await Manifest.open<Body>(src, key, FORMAT_VERSION);
@@ -879,13 +883,13 @@ export class Engine {
       const left = await dst.list();
       if (left.some((n) => n === 'manifest-0' || n === 'manifest-1')) throw new NeuroneDBError('INVALID', 'Récupération : la base cible existe déjà');
       for (const n of left) await dst.remove(n); // restes d'une récupération interrompue : ce n'est pas une base
-      return await Engine.recoverInto(src, dst, manifest, body, key, opts.cacheBytes ?? DEFAULT_CACHE_BYTES, opts.renameLostIds === true);
+      return await Engine.recoverInto(src, dst, manifest, body, key, opts.cacheBytes ?? DEFAULT_CACHE_BYTES, opts.renameLostIds === true, opts.onProgress);
     } finally {
       manifest.ring?.close();
     }
   }
 
-  private static async recoverInto(src: Dir, dst: Dir, manifest: Manifest<Body>, body: Body, key: Uint8Array | null, cacheBytes: number, renameLostIds: boolean): Promise<RecoveryReport> {
+  private static async recoverInto(src: Dir, dst: Dir, manifest: Manifest<Body>, body: Body, key: Uint8Array | null, cacheBytes: number, renameLostIds: boolean, onProgress?: ProgressFn): Promise<RecoveryReport> {
     const cache = new BlockCache(cacheBytes, body.blockBytes);
     const colls = new Map<string, { c: Collection; r: RecoveryCollection }>();
     // Ids neufs : un tirage par récupération, pour ne croiser aucun id de la base
@@ -946,7 +950,16 @@ export class Engine {
         }
       }
       target = await Engine.open(dst, { key, blockBytes: body.blockBytes });
-      for (const [name, { c, r }] of colls) await target.recoverCollection(name, c, r, { fences, prefix });
+      // À lire : les documents des segments ouverts et du delta (ceux d'un segment sauté sont déjà perdus)
+      let total = 0;
+      for (const { c } of colls.values()) total += c.segments.reduce((n, s) => n + s.meta.docs, 0) + c.docs.size;
+      let done = 0;
+      const tick = (n: number) => {
+        done += n;
+        onProgress?.({ step: 'recover', done, total });
+      };
+      onProgress?.({ step: 'recover', done: 0, total });
+      for (const [name, { c, r }] of colls) await target.recoverCollection(name, c, r, { fences, prefix, tick });
       target.close();
       return report;
     } catch (err) {
@@ -980,7 +993,11 @@ export class Engine {
       }
       // Le delta : les versions les plus récentes
       const delta = [...c.docs.values()];
-      for (let a = 0; a < delta.length; a += RECOVER_BATCH) await write(delta.slice(a, a + RECOVER_BATCH).map((d) => structuredClone(d)));
+      for (let a = 0; a < delta.length; a += RECOVER_BATCH) {
+        const part = delta.slice(a, a + RECOVER_BATCH);
+        await write(part.map((d) => structuredClone(d)));
+        unnamed.tick(part.length);
+      }
       await loader?.commit();
     } catch (err) {
       await loader?.abort().catch(() => {});
@@ -1017,8 +1034,13 @@ export class Engine {
         if (!isCorrupt(err)) throw err;
       }
     }
-    if (docs !== null) return write(docs);
+    if (docs !== null) {
+      await write(docs);
+      unnamed.tick(b - a);
+      return;
+    }
     if (b - a === 1) {
+      unnamed.tick(1);
       if (ids === null) {
         const fence = unnamed.fences.get(seg) ?? null;
         const known = a % FENCE === 0 ? (fence?.[a / FENCE] ?? null) : null;
@@ -4492,7 +4514,8 @@ async function bidirectional<T>(a: T, b: T, maxDepth: number, cost: (frontier: T
  * segment fusionné (n sur total).
  */
 export interface CommitProgress {
-  step: 'write' | 'index' | 'merge' | 'mergeIndex';
+  /** `recover` : documents traités par `Engine.recover` (recopiés, écartés ou perdus) sur ceux à lire. */
+  step: 'write' | 'index' | 'merge' | 'mergeIndex' | 'recover';
   done: number;
   total: number;
 }
