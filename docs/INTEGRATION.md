@@ -396,7 +396,13 @@ Le message de chaque erreur garde le détail (fichier, valeur refusée) : à jou
   segments sautés et les masques perdus (des versions remplacées ou supprimées ont pu revenir ; la
   plus récente est gardée), et l'état du journal (`intact`, `cut`, `lost`, `none`). Manifeste
   illisible (les deux emplacements) : `CORRUPT`, rien d'écrit. Garder d'abord une copie brute
-  (`NeuroneDB.copy`) de la base cassée si elle doit rester telle quelle.
+  (`NeuroneDB.copy`) de la base cassée si elle doit rester telle quelle. Les ids d'un segment ne sont
+  rangés qu'à part (`docBytes`), triés et courts : un de leurs blocs abîmé fait perdre tous les
+  documents dont il porte l'id, même si leurs corps se lisent. Avec `{ renameLostIds: true }`, ces
+  documents sont gardés : sous leur id quand les bornes du segment le donnent (un sur 64), sinon sous
+  un id neuf, `RecoveryReport.renamedPrefix` suivi du segment et de la position, et comptés dans
+  `RecoveryCollection.renamed`. Ce qui les désignait par leur ancien id ne s'y rattache plus, et une
+  version remplacée ou supprimée depuis peut revenir (sans l'id, les masques ne se comparent pas).
 
 - **Lister les bases** : `await NeuroneDB.list()` rend `[{ name, bytes }]` (les répertoires qui ont un
   manifeste ; `bytes` est null si la taille n'est pas lisible).

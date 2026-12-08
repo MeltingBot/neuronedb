@@ -826,9 +826,11 @@ export class Segment {
    * le segment est sauté. Le reste est pris s'il se lit : masques (sinon `masksLost`), index de vecteurs
    * (les seuls à porter des données : sinon `vectorsLost`). Index de recherche, bornes, filtre de Bloom
    * et index inverse ne sont pas ouverts : ils se reconstruisent, et le segment ainsi ouvert ne sert
-   * qu'à `idsAt`, `bodies`, `edgesAt` et `names`, qui ne s'en servent pas.
+   * qu'à `idsAt`, `bodies`, `edgesAt` et `names`, qui ne s'en servent pas. `fenceIds` : les bornes des
+   * ids (l'id de chaque position multiple de FENCE) si elles se lisent, sinon null ; elles rendent ces
+   * ids-là quand un bloc d'ids est refusé.
    */
-  static async openForRecovery(dir: Dir, ring: KeyRing | null, cache: BlockCache, meta: SegmentMeta): Promise<{ seg: Segment; masksLost: boolean; vectorsLost: boolean }> {
+  static async openForRecovery(dir: Dir, ring: KeyRing | null, cache: BlockCache, meta: SegmentMeta): Promise<{ seg: Segment; masksLost: boolean; vectorsLost: boolean; fenceIds: string[] | null }> {
     checkMeta(meta);
     const e = meta.edges;
     const needed: FileRole[] = ['docBytes', 'docOffsets', ...(meta.hasBodies ? (['bodyBytes', 'bodyOffsets'] as const) : []), ...(e > 0 ? (['offsets', 'nbr', 't', 'docPos', 'dictBytes', 'dictOffsets'] as const) : [])];
@@ -874,6 +876,19 @@ export class Segment {
         if (!isCorrupt(err)) throw err;
         masksLost = true;
       }
+      let fenceIds: string[] | null = null;
+      try {
+        const file = await take(meta.files.docFence);
+        const bytes = new Uint8Array(file.bytes);
+        try {
+          await cache.read([{ file, from: 0, to: file.bytes, out: bytes, outAt: 0 }]);
+          fenceIds = parseFence(bytes, meta.docs);
+        } finally {
+          bytes.fill(0);
+        }
+      } catch (err) {
+        if (!isCorrupt(err)) throw err;
+      }
       const indexes = new Map<string, SegmentIndex>();
       let vectorsLost = false;
       try {
@@ -893,7 +908,7 @@ export class Segment {
       // Bornes vides, filtre vide, aucun nom gardé : ils ne servent qu'aux recherches par nom
       const fence = PagedFence.from(cache, paged.docBytes, paged.docOffsets, []);
       const seg = new Segment(meta, cache, paged, handles, offsets, fence, fence, 0, masks, BloomFilter.empty(1), indexes);
-      return { seg, masksLost, vectorsLost };
+      return { seg, masksLost, vectorsLost, fenceIds };
     } catch (err) {
       for (const h of handles) h.close();
       throw err;
