@@ -16,6 +16,7 @@ import { parseArgs } from 'node:util';
 import { Engine } from '../src/engine';
 import { Manifest } from '../src/storage/manifest';
 import { NodeDir } from './nodedir';
+import { element } from './recover-element';
 
 const { values } = parseArgs({
   options: {
@@ -29,23 +30,6 @@ const { values } = parseArgs({
 const root = resolve(import.meta.dirname, '..');
 const KEY = new Uint8Array(32).fill(7);
 const C = 'c';
-const OPS = ['ORANGE', 'SFR', 'FREE MOBILE', 'BOUYGUES TELECOM'];
-
-/** Un élément simulé d'un référentiel de sites, de la forme qu'écrit l'import en masse de ZN. */
-function element(i: number): object {
-  const s = i >> 2;
-  return {
-    id: `array:sites:${i + 1}`, label: `${30000 + s} ${OPS[i % 4]}`, kind: 'Relais', source: 'sites.csv',
-    position: { x: (i % 1000) * 120, y: Math.floor(i / 1000) * 120 },
-    geo: { lat: 45 + (s % 3000) / 1000, lng: 2 + Math.floor(s / 3000) / 1000 },
-    properties: {
-      id: String(i + 1), operateur: OPS[i % 4], sup_id: String(30000 + s), sta_nm: `00${32750000 + s}`,
-      commune: `Commune ${Math.floor(s / 5)} sur Rivière`, code_insee: String(10000 + (s % 35000)), statut: 'En service',
-      systeme: ['GSM 900', 'UMTS 2100', 'LTE 800', '5G NR 3500'][i % 4], bande: i % 7,
-      date_service: `${2010 + (s % 14)}-0${1 + (s % 9)}-1${s % 9}`, hauteur: s % 120,
-    },
-  };
-}
 
 /** La base de départ, chargée en masse ; rend la durée du chargement. */
 async function build(path: string, n: number): Promise<number> {

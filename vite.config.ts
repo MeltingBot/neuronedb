@@ -6,7 +6,7 @@ export default defineConfig({
   server: { port: 5179, strictPort: true },
   optimizeDeps: {
     exclude: ['@sqlite.org/sqlite-wasm'],
-    entries: ['bench/index.html', 'bench/crash.html', 'bench/ops.html'],
+    entries: ['bench/index.html', 'bench/crash.html', 'bench/ops.html', 'bench/recover.html'],
   },
   worker: { format: 'es' },
 });
