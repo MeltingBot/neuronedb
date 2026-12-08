@@ -162,6 +162,9 @@ Le détail et les mesures sont dans [BIGDATA.md](BIGDATA.md) (§2 à §6, §9). 
 - **Normalisation des identifiants** (E.164, e-mail, IMEI, IBAN, IP…). Des fonctions utilitaires sont exportées, que l'appelant applique avant d'écrire.
 
 ### Stockage
+
+Schéma de la structure d'une base (manifeste, segments, index annexes, journal, format scellé, clés) : [structure-base.svg](structure-base.svg).
+
 - **Segments immuables en colonnes** (BIGDATA §2, §3), écrits à l'import ou au vidage du delta, puis publiés par un **manifeste** sur deux emplacements alternés, avec un numéro de génération. Un crash ne laisse que des fichiers orphelins, supprimés à l'ouverture.
 - **Format** dérivé du format v3 des bancs (`bench/engines/segments.ts`) :
   - colonnes typées, avec des codecs légers (u8, u16, u32, point fixe à 6 décimales vérifié à l'aller-retour) ;
