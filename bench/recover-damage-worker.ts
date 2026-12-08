@@ -9,7 +9,7 @@ interface Req {
   name: string;
   key: Uint8Array;
   collection: string;
-  role: 'bodyBytes' | 'docBytes';
+  role: 'bodyBytes' | 'docBytes' | 'masks';
 }
 
 self.onmessage = async (e: MessageEvent<Req>) => {

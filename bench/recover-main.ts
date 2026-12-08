@@ -2,7 +2,7 @@
 // masse comme l'import en masse de ZN, puis copie brute (NeuroneDB.copy, celle que ZN garde avant de
 // récupérer) et récupération (NeuroneDB.recover, avec onProgress), chronométrées, d'une copie de cette
 // base : saine, ou abîmée comme sous Node (bench/recover.ts) : premier bloc des corps, ou des ids, de
-// chaque segment. Les masques perdus (base écrite par putMany) ne sont pas mesurés ici.
+// chaque segment ; ou ses masques illisibles (la récupération écrit alors par putMany).
 
 import { NeuroneDB, type Doc } from '../src/index';
 import { element } from './recover-element';
@@ -12,6 +12,9 @@ declare global {
     __recoverResult?: { ok: true; result: unknown } | { ok: false; message: string; stack?: string };
   }
 }
+
+/** Le fichier abîmé de chaque segment. */
+type Role = 'bodyBytes' | 'docBytes' | 'masks';
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 29 + 5) & 0xff);
 const C = 'c';
@@ -50,10 +53,11 @@ async function run(): Promise<unknown> {
   log(`copie brute : ${copyMs} ms (${copied.files} fichiers, ${copied.bytes} octets)`);
   await NeuroneDB.delete('copie');
 
-  const cases: Record<string, { damage: 'none' | 'bodyBytes' | 'docBytes'; renameLostIds?: boolean }> = {
+  const cases: Record<string, { damage: 'none' | Role; renameLostIds?: boolean }> = {
     'base saine': { damage: 'none' },
     'premier bloc des corps de chaque segment': { damage: 'bodyBytes' },
     'premier bloc des ids de chaque segment, renameLostIds': { damage: 'docBytes', renameLostIds: true },
+    'masques illisibles (putMany)': { damage: 'masks' },
   };
   const results: Record<string, unknown> = {};
   for (const [label, c] of Object.entries(cases)) {
@@ -75,9 +79,9 @@ async function run(): Promise<unknown> {
     });
     const recoverMs = Math.round(performance.now() - t);
     const r = report.collections[C]!;
-    log(`${label} : ${recoverMs} ms, ${r.recovered} recopiés, ${r.lost} perdus, ${r.renamed} renommés, ${ticks} avancements (premier à ${firstTickMs} ms, dernier ${last.done} / ${last.total})`);
+    log(`${label} : ${recoverMs} ms, ${r.recovered} recopiés, ${r.lost} perdus, ${r.renamed} renommés, ${r.masksLost} masques perdus, ${ticks} avancements (premier à ${firstTickMs} ms, dernier ${last.done} / ${last.total})`);
     results[label] = {
-      ...c, damagedSegments: segments, recoverMs, recovered: r.recovered, lost: r.lost, renamed: r.renamed,
+      ...c, damagedSegments: segments, recoverMs, recovered: r.recovered, lost: r.lost, renamed: r.renamed, masksLost: r.masksLost,
       docsPerSecond: Math.round(r.recovered / (recoverMs / 1000)), progress: { ticks, firstTickMs, last },
     };
     await NeuroneDB.delete('work');
@@ -88,7 +92,7 @@ async function run(): Promise<unknown> {
 }
 
 /** Abîme la base fermée `name` dans un Worker (bench/recover-damage-worker.ts) ; rend le nombre de segments touchés. */
-function damage(name: string, role: 'bodyBytes' | 'docBytes'): Promise<number> {
+function damage(name: string, role: Role): Promise<number> {
   const w = new Worker(new URL('./recover-damage-worker.ts', import.meta.url), { type: 'module' });
   return new Promise<number>((resolve, reject) => {
     w.onmessage = (e: MessageEvent<{ ok: true; segments: number } | { ok: false; message: string }>) => {

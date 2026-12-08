@@ -53,7 +53,7 @@ try {
       date, machine, browser: { name, version },
       notes: [
         'Base chiffrée chargée en masse, puis copie brute, et récupération d\'une copie par cas, dans le Worker de NeuroneDB.',
-        'Un octet inversé à la position 40 du fichier visé de chaque segment (son premier bloc), comme bench/recover.ts.',
+        'Un octet inversé à la position 40 du fichier visé de chaque segment (son premier bloc ; masks : ses masques), comme bench/recover.ts.',
       ],
       result: r.result,
     }, null, 2) + '\n');
