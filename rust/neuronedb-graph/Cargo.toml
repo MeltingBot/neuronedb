@@ -1,0 +1,18 @@
+[package]
+name = "neuronedb-graph"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Noyau de parcours du CSR temporel en Rust/WASM, pour le banc 2 de NeuroneDB (BIGDATA.md §9)"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
