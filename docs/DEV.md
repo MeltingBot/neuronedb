@@ -100,6 +100,7 @@ neuronedb/
 ├── generator/             # générateur de jeu de données simulé (fadettes, GPS, messages, vérité de terrain)
 ├── bench/                 # bancs : Dexie, SQLite, prototypes segments (et leurs briques : colonnes, CSR v3, index inversé et temporel)
 ├── rust/neuronedb-crypto/  # XChaCha20-Poly1305 en Rust/WASM : module de banc, non utilisé en production
+├── rust/neuronedb-graph/   # parcours du graphe en Rust/WASM (banc 2) : module de banc, non utilisé en production
 ├── tests/
 │   ├── unit/              # logique pure (Node)
 │   └── browser/           # OPFS, Worker, chiffrement, tests de crash (Vitest browser mode + Playwright)
@@ -110,7 +111,7 @@ Principes :
 - **Tout le moteur tourne dans un Worker.** `FileSystemSyncAccessHandle` n'existe que là. Le thread principal ne fait qu'envoyer des requêtes et recevoir des résultats.
 - **Le format des segments et le schéma du delta sont versionnés** dès la première ligne, avec des migrations explicites. Une ancienne version de NeuroneDB ne doit **jamais** écrire dans une base plus récente : elle refuse de l'ouvrir en écriture.
 - **Lire par blocs, jamais tout charger** : les requêtes passent par le cache borné ; la mémoire allouée doit être bornée elle aussi (P1).
-- **TypeScript d'abord** (décision du 2026-11-07). Rust/WASM seulement pour un module dont le besoin est **mesuré** (banc 2 de BIGDATA §9 : parcours de graphe sur les nœuds très connectés, HNSW, FST). Rust reste la piste prioritaire si un besoin apparaît, pour sa solidité. `rust/neuronedb-crypto` (XChaCha20) est un module de banc : le chiffre de production est AES-GCM via WebCrypto.
+- **TypeScript d'abord** (décision du 2026-11-07). Rust/WASM seulement pour un module dont le besoin est **mesuré** (banc 2 de BIGDATA §9.7, fait le 2026-12-16 : pas de besoin pour les parcours du graphe ; restent HNSW et FST, non mesurés). Rust reste la piste prioritaire si un besoin apparaît, pour sa solidité. `rust/neuronedb-crypto` (XChaCha20) est un module de banc : le chiffre de production est AES-GCM via WebCrypto.
 - **Les identifiants sont normalisés par l'appelant**, ou par une fonction utilitaire exportée, avant l'indexation (E.164, e-mail, IMEI…).
 
 ## Phases (détail dans docs/DESIGN.md)
@@ -155,13 +156,16 @@ npm run bench:crash   # tests de crash du moteur : SIGKILL ou onglet fermé pend
 npm run dev           # page de banc interactive, port 5179
 npm run build:crypto  # recompile le module Rust/WASM (XChaCha20-Poly1305, SIMD128)
 npm run test:crypto   # tests natifs du module Rust
+npm run bench:banc2   # banc 2 : parcours TS contre Rust/WASM (--sizes, --browsers, --runs, --label), port 5180
+npm run build:graph   # recompile le module Rust/WASM du banc 2
+npm run test:graph    # tests natifs du module du banc 2
 ```
 
 
 
 - `--label` s'ajoute aux noms des fichiers de résultats : sans lui, deux passages du même jour s'écrasent.
 - `--cache 16,64,256` (moteurs `segments-*-paged`) : budgets du cache de blocs en clair, en Mio ; la base est importée une fois puis réutilisée. `--block 64,256` : tailles des blocs de scellement, en Kio (une base par taille). `--cleanup` supprime le profil du navigateur après chaque moteur : un profil du jeu large pèse de 0,4 à 3 Go.
-- Le binaire `rust/neuronedb-crypto/neuronedb_crypto.wasm` est **versionné**, pour que les tests et les bancs tournent sans chaîne Rust. On ne le régénère (`npm run build:crypto`) qu'après une modification du crate. Il faut pour cela `rustup target add wasm32-unknown-unknown`. Les options de compilation (`+simd128`) sont dans `rust/neuronedb-crypto/.cargo/config.toml`.
+- Le binaire `rust/neuronedb-crypto/neuronedb_crypto.wasm` est **versionné**, pour que les tests et les bancs tournent sans chaîne Rust. On ne le régénère (`npm run build:crypto`) qu'après une modification du crate. Il faut pour cela `rustup target add wasm32-unknown-unknown`. Les options de compilation (`+simd128`) sont dans `rust/neuronedb-crypto/.cargo/config.toml`. Même règle pour `rust/neuronedb-graph/neuronedb_graph.wasm` (`npm run build:graph`).
 - SQLite3MultipleCiphers (option D1 du delta, abandonnée, DESIGN décision 5) : retiré du dépôt avec son banc (2026-11-08) ; ses résultats restent dans `bench/results/`.
 
 ## Lien avec le monorepo

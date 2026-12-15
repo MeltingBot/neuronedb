@@ -302,7 +302,7 @@ Le chiffrement est une **propriété du format**, réalisée dans le noyau : **a
 
 ## 7. Le noyau Rust/WASM (`neuronedb-core`)
 
-**Décision (2026-11-07)** : la v0 est écrite en **TypeScript** (DESIGN, décision 7). Tous les bancs ont été mesurés en TypeScript, et le chiffre retenu, AES-GCM, ne demande pas de module Rust. Ce noyau reste la piste prioritaire si un besoin est mesuré (banc 2 du §9). Le reste de cette section décrit la piste.
+**Décision (2026-11-07)** : la v0 est écrite en **TypeScript** (DESIGN, décision 7). Tous les bancs ont été mesurés en TypeScript, et le chiffre retenu, AES-GCM, ne demande pas de module Rust. Ce noyau reste la piste prioritaire si un besoin est mesuré. Le banc 2 (§9.7, 2026-12-16) n'en a pas montré pour les parcours du graphe. Le reste de cette section décrit la piste.
 
 Avec un stockage en segments, Rust n'est plus réservé à quelques modules isolés (DESIGN §5, « Langage ») : il devient le **noyau de calcul**, et TypeScript reste l'enveloppe.
 
@@ -564,7 +564,7 @@ Sous Chromium, le gain est de 10 à 20 %. Sous Firefox, il va de 28 à 44 % par 
 1. ~~Delta (banc 6), avec ses tests de crash~~ : fait pour D1 au §9.4.
 2. ~~Segments avec un cache borné de blocs déchiffrés (modèle du §6)~~ : mesuré au §9.5.
 3. Hiérarchie de clés et noms de fichiers opaques (§6).
-4. A/B entre TypeScript et Rust sur le noyau (banc 2) : il n'est utile que si un cas reste lent, ce qui n'est le cas d'aucune requête aujourd'hui. Un cœur ChaCha20 vectorisé à la main ne se justifie que si le déchiffrement devient le point dur avec le cache borné (point 2).
+4. ~~A/B entre TypeScript et Rust sur le noyau (banc 2)~~ : fait au §9.7 (2026-12-16), sans besoin de Rust. Un cœur ChaCha20 vectorisé à la main ne se justifie que si le déchiffrement devient le point dur avec le cache borné (point 2).
 
 ### 9.4 Banc 6 : le delta en option D1 (2026-11-07, Chromium 156 et Firefox 157)
 
@@ -772,6 +772,33 @@ Aucun budget de temps n'a été dépassé. Avec des blocs de 256 Kio, les chiffr
 - Les mêmes que le §9.5 : seul le clair est borné, pas la mémoire allouée ; un seul segment ; cas successifs à cache chaud ; pas de noyau en mode paginé.
 - Les deux méthodes de surcoût ne coïncident pas. La différence de p95 est bruitée, surtout sous Firefox. La part de déchiffrement compte l'attente du lot, qui peut chevaucher la lecture OPFS.
 - Une seule machine. La référence en mémoire varie d'un passage à l'autre (×1,2 à 5 entre le §9.3 et le §9.5) : seules les colonnes d'un même passage se comparent finement.
+
+### 9.7 Banc 2 : TypeScript contre Rust sur le noyau du graphe (2026-12-16, Chromium 156 et Firefox 157)
+
+**Montage**
+- `rust/neuronedb-graph` porte ligne à ligne `bench/engines/traverse.ts` : même CSR temporel (recopié dans la mémoire du module), mêmes clés `sec * 1000 + ms` comparées en f64, même choix « pousser » / « tirer » (ALPHA = 14), mêmes allocations à chaque appel. 31 Ko de WASM, SIMD128 permis, sans dépendance.
+- `bench/banc2-*` (`npm run bench:banc2`) : mêmes tirages Q1 à Q3 que la suite « graph » (20 cas, 5 pour Q3), noyau seul sur ids entiers, la traduction des identifiants hors chronométrage. Chaque cas est répété pour durer environ 5 ms, en 3 tours alternés TS/Rust ; on garde la médiane des tours. Page isolée (COOP/COEP) : `performance.now()` est fin dans Firefox aussi.
+- **Justesse** : TS et Rust rendent les mêmes résultats, élément par élément, sur tous les cas. Les tailles de résultat sont celles de `2026-11-07-large-sqlite-csr-chromium.json`.
+- **Conditions** : machine partagée avec une autre session (tests Playwright en cours), charge de 3 à 5,7 sur 16 cœurs, relevée dans chaque fichier. Fichiers `bench/results/2026-12-15-*-banc2-*.json` (date UTC).
+
+**Résultats, jeu large** (5 M d'appels, CSR de 10 M d'entrées, 96 Mio) : p95 en ms, TS / Rust, et médiane par cas du rapport TS/Rust.
+
+| Requête | Chromium | Rapport | Firefox | Rapport |
+|---|---|---|---|---|
+| Q1 voisins communs | 0,065 / 0,004 | 17 | 0,035 / 0,003 | 9 |
+| Q2 2 sauts, 30 jours | 0,47 / 0,03 | 26 | 0,12 / 0,02 | 6 |
+| Q2 3 sauts, 30 jours | 0,50 / 0,18 | 23 | 0,26 / 0,19 | 5 |
+| **Q2 2 sauts, toute l'année** (seuil 100 ms) | 1,0 / 0,28 | 5 | 0,32 / 0,19 | 2,4 |
+| Q3 plus court chemin (seuil 500 ms) | 2,3 / 0,28 | 12 | 0,30 / 0,07 | 5 |
+| **Q2 depuis un numéro de service** (environ 67 000 nœuds atteints) | 5,4 / 4,1 | **1,37** | 4,3 / 3,1 | **1,38** |
+
+**Lecture**
+1. **TypeScript est loin de tous les seuils** du DESIGN §8 : Q2 sur l'année au plus 1 ms (seuil 100 ms), Q3 au plus 2,3 ms (seuil 500 ms). Le pire cas, le numéro de service, tient en 4 à 5 ms.
+2. **Sur le seul parcours lourd, Rust gagne 1,4 fois**, dans les deux navigateurs : c'est l'écart propre au langage.
+3. **Les grands rapports (5 à 26) portent sur des appels de quelques dizaines de µs**, où le coût fixe domine : TypeScript alloue et remplit à chaque appel un `Int32Array(n)` (800 Kio sur le jeu large). À travail égal, Chromium y est 4 à 6 fois plus lent que Firefox, signe d'un coût d'allocation plutôt que de parcours. Hypothèse non mesurée : des tampons réutilisés réduiraient l'écart côté TypeScript. Côté Rust, les fenêtres chronométrées y sont courtes (0,01 à 0,9 ms) : ces rapports ne valent qu'en ordre de grandeur.
+4. **Portée** : noyau en mémoire des prototypes, avec un CSR recopié dans le module (101 Mio de mémoire WASM en plus, recopie en 60 à 80 ms). Ce n'est pas le chemin paginé et chiffré de `src/`, où le déchiffrement pèse plus que le parcours (DESIGN §8) : AES-GCM passe par WebCrypto, natif, que Rust n'accélérerait pas.
+
+**Décision (2026-12-16)** : **TypeScript d'abord, confirmé** pour les parcours du graphe. Aucun parcours n'approche son seuil ; un gain de 1,4 fois sur le cas lourd ne paie ni une seconde chaîne de compilation, ni la copie du CSR, ni la frontière JS/WASM. `rust/neuronedb-graph` reste un module de banc, comme `rust/neuronedb-crypto`. À rejouer si un parcours de `src/` approche un seuil sur une base réelle.
 
 ## 10. Questions ouvertes
 

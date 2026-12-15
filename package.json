@@ -39,7 +39,10 @@
     "bench:crash": "tsx bench/crash-run.ts",
     "bench:ops": "tsx bench/ops-run.ts",
     "bench:recover": "tsx bench/recover-run.ts",
-    "test:browser": "npm run build && tsx tests/browser/run.ts"
+    "test:browser": "npm run build && tsx tests/browser/run.ts",
+    "bench:banc2": "tsx bench/banc2-run.ts",
+    "build:graph": "cargo build --release --target wasm32-unknown-unknown --config rust/neuronedb-graph/.cargo/config.toml --manifest-path rust/neuronedb-graph/Cargo.toml && cp rust/neuronedb-graph/target/wasm32-unknown-unknown/release/neuronedb_graph.wasm rust/neuronedb-graph/",
+    "test:graph": "cargo test --release --manifest-path rust/neuronedb-graph/Cargo.toml"
   },
   "devDependencies": {
     "@sqlite.org/sqlite-wasm": "3.53.4-build2",

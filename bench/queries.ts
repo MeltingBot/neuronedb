@@ -280,13 +280,13 @@ function kernelAlgorithms(k: GraphKernel): GraphAlgorithms {
 }
 
 /** Paramètres de Q1 à Q3, tirés dans cet ordre : la suite des tirages est celle des bancs P0. */
-interface GraphCases {
+export interface GraphCases {
   pairs: [string, string][];
   starts: string[];
   q3Pairs: [string, string][];
 }
 
-function drawGraphCases(p: Params, n: number, rng: () => number): GraphCases {
+export function drawGraphCases(p: Params, n: number, rng: () => number): GraphCases {
   const randomPersons = (k: number) => Array.from({ length: k }, () => pick(rng, p.persons));
   const pairs: [string, string][] = [[p.member0, p.member1], ...randomPersons(n - 1).map((a) => [a, pick(rng, p.persons)] as [string, string])];
   const starts = [p.member0, ...randomPersons(n - 1)];
