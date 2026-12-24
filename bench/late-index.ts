@@ -86,7 +86,7 @@ try {
   const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
   const label = values.label ? `-${values.label}` : '';
   writeFileSync(join(root, 'bench', 'results', `${date}-late-index-node${label}.json`), JSON.stringify({
-    date, machine, versions: { neuronedb: '0.0.0' }, params: { docs: N },
+    date, machine, versions: { neuronedb: '1.0.0' }, params: { docs: N },
     notes: [
       'Base chiffrée sur disque, cache par défaut. Collection remplie (chargement en masse puis 120 000 réécritures), rouverte, puis ensureIntervalIndex sur `t`.',
       'worstWaitMs : plus long intervalle sans pause pendant la construction (attente d’une lecture arrivée au pire moment). rss : mémoire du processus Node, échantillonnée toutes les 20 ms.',

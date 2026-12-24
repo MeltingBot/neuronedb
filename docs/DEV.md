@@ -4,7 +4,7 @@ Détail retiré de `CLAUDE.md` le 2026-11-09, recopié tel quel. Pour l'usage pa
 
 ## État du moteur
 
-- **Statut** : version 0.0.0, non diffusée. **P1 terminée** : le moteur de `src/` est écrit (documents JSON, `find`, graphe, `path`, points, périodes, plein texte, journal chiffré, mémoire bornée, compaction), testé sous Node (`npm run test`) et dans les navigateurs (`npm run test:browser`). Limites assumées : `docs/DESIGN.md` §10. Prochaine étape : intégration dans ZN (P4, depuis une session sur ZN) ; la migration de format est en place (DESIGN, décision 14). Prototypes des bancs dans `bench/engines/`.
+- **Statut** : version 1.0.0. **P1 terminée** : le moteur de `src/` est écrit (documents JSON, `find`, graphe, `path`, points, périodes, plein texte, journal chiffré, mémoire bornée, compaction), testé sous Node (`npm run test`) et dans les navigateurs (`npm run test:browser`). Limites assumées : `docs/DESIGN.md` §10. En cours : intégration dans ZN (P4, depuis une session sur ZN) ; la migration de format est en place (DESIGN, décision 14). Prototypes des bancs dans `bench/engines/`.
 **v0 = option B** (DESIGN §4, §5) : **segments immuables en colonnes**, écrits une fois puis publiés par un manifeste, et lus à travers un **cache borné de blocs déchiffrés** (64 Mio par défaut, réglable) ; chiffrement **AES-256-GCM via WebCrypto**, par blocs de 64 Kio **compressés avant d'être scellés** (depuis le format 9, DESIGN décision 18 ; format courant : 13, INTEGRATION §10) ; un petit **delta**, journal chiffré en ajout seul (notre code), rejoué en mémoire à l'ouverture, fusionné à la lecture puis vidé en segment. NeuroneDB est défini par **son API, pas par son stockage** : le format est versionné et peut évoluer derrière l'API.
 
 ## Ce qui facilite l'intégration future dans ZN
@@ -143,6 +143,7 @@ Seuil de référence validé : **2 sauts en moins de 100 ms (p95) sur 5 M d'év�
 npm run build         # paquet : dist/index.js, Worker, types (dist/types)
 npm run typecheck     # tsc --noEmit
 npm run test          # vitest (unitaires, Node) ; charge rust/neuronedb-crypto/neuronedb_crypto.wasm
+npx playwright install chromium firefox  # une fois, avant les tests navigateur et les bancs
 npm run test:browser  # paquet construit, onglets, coupures courtes, mémoire du Worker (Chromium), dans Chromium et Firefox (sans intervention ; -- --memory-out <fichier> garde les mesures)
 npm run build && npx tsx tests/browser/run.ts --only shared  # mode partagé entre onglets seulement (tests/browser/shared.ts)
 npx tsx bench/shared-idsets.ts --out bench/results/<date>-shared-idsets-chromium.json  # mémoire du Worker selon le nombre d'idSet en mode partagé (Chromium, paquet construit)

@@ -77,7 +77,7 @@ const date = new Date().toISOString().slice(0, 10);
 const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
 const label = values.label ? `-${values.label}` : '';
 writeFileSync(join(root, 'bench', 'results', `${date}-auto-compact-node${label}.json`), JSON.stringify({
-  date, machine, versions: { neuronedb: '0.0.0' }, params: { docs: N, batch: BATCH, deltaMaxRows: 50_000, maxSegments: 8 },
+  date, machine, versions: { neuronedb: '1.0.0' }, params: { docs: N, batch: BATCH, deltaMaxRows: 50_000, maxSegments: 8 },
   notes: [
     'Base chiffrée sur disque. slowestWriteMs : le putMany le plus long (celui dont le vidage fusionne les segments).',
     'worstWaitMs : plus long intervalle sans pause pendant ce putMany (attente d’une lecture arrivée au pire moment ; sans pause : toute l’écriture).',

@@ -121,7 +121,7 @@ if (values.case !== undefined) {
   const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
   const label = values.label ? `-${values.label}` : '';
   writeFileSync(join(root, 'bench', 'results', `${date}-vectors-node${label}.json`), JSON.stringify({
-    date, machine, versions: { neuronedb: '0.0.0' }, params: { runs: Number(values.runs), k: 10, decimals: 4 },
+    date, machine, versions: { neuronedb: '1.0.0' }, params: { runs: Number(values.runs), k: 10, decimals: 4 },
     notes: ['Base chiffrée sur disque (blocs compressés). vectorColumnMiB : taille théorique de la colonne int8 ((dims + 1) × N). Depuis le format 12 (décision 29), le vecteur n’est plus dans le corps du document : la colonne en garde la seule copie.', 'coldMs : base rouverte, première requête ; warmMedianMs : médiane des suivantes. retainedAfterMiB : tas + ArrayBuffer retenus après les requêtes, cache de blocs compris (64 Mio au plus).'],
     cases: out,
   }, null, 1) + '\n');

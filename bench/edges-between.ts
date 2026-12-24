@@ -131,7 +131,7 @@ try {
   const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
   const label = values.label ? `-${values.label}` : '';
   writeFileSync(join(root, 'bench', 'results', `${date}-edges-between-node${label}.json`), JSON.stringify({
-    date, machine, versions: { neuronedb: '0.0.0' }, params: { edges: N, peers: P, samples: SAMPLES, limit: LIMIT },
+    date, machine, versions: { neuronedb: '1.0.0' }, params: { edges: N, peers: P, samples: SAMPLES, limit: LIMIT },
     notes: [
       'Base chiffrée sur disque, cache par défaut (64 Mio). Un nœud dev porte toutes les arêtes ; trois arêtes par seconde.',
       'old : la lecture de ZN avant le contrat 5 (edgesAmong sur des fenêtres coupées en deux), ids seulement ; edgesBetween : une page, ids et dates. Depuis le format 13, chaque méthode est mesurée sur tous les échantillons à la suite (avant : alternées, l’une vidait le cache de l’autre).',

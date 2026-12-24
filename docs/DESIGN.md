@@ -1,6 +1,6 @@
 # NeuroneDB — Conception
 
-Statut : version 0.0.0, non diffusée. P0, bancs de validation et **P1 terminés** : le moteur de `src/` (documents JSON, graphe, points, périodes, plein texte, journal chiffré, compaction) est écrit, testé sous Node et dans Chromium et Firefox (§7, État de la P1) ; ses limites assumées sont au §10. Prochaine étape : l'intégration dans ZN (P4) ; la migration de format est en place (décision 14). Dernière mise à jour : 2026-11-18.
+Statut : version 1.0.0. P0, bancs de validation et **P1 terminés** : le moteur de `src/` (documents JSON, graphe, points, périodes, plein texte, journal chiffré, compaction) est écrit, testé sous Node et dans Chromium et Firefox (§7, État de la P1) ; ses limites assumées sont au §10. En cours : l'intégration dans ZN (P4) ; la migration de format est en place (décision 14). Dernière mise à jour : 2026-12-24.
 
 > **Décisions (2026-11-07)**, chacune appuyée sur un banc de BIGDATA.md :
 > 1. **Option B** : segments immuables en colonnes, plus un petit delta modifiable. La v0 sur SQLite (A′) est écartée : Q2 sur l'année en 164 à 528 ms, 1,5 Go sur disque, import en masse obligatoire (§7.1 ; BIGDATA §9.1 à §9.3, §9.5).
