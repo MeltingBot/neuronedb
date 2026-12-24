@@ -64,7 +64,7 @@ try {
   const date = new Date().toISOString().slice(0, 10);
   const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
   const label = values.label ? `-${values.label}` : '';
-  writeFileSync(join(root, 'bench', 'results', `${date}-similar-nodes-node${label}.json`), JSON.stringify({ date, machine, versions: { neuronedb: '0.0.0' }, params: { size: values.size, k: 20 }, result: out }, null, 1) + '\n');
+  writeFileSync(join(root, 'bench', 'results', `${date}-similar-nodes-node${label}.json`), JSON.stringify({ date, machine, versions: { neuronedb: '1.0.0' }, params: { size: values.size, k: 20 }, result: out }, null, 1) + '\n');
 } finally {
   rmSync(path, { recursive: true, force: true });
 }

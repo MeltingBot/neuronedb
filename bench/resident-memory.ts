@@ -178,7 +178,7 @@ if (values.case !== undefined) {
   const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
   const label = values.label ? `-${values.label}` : '';
   writeFileSync(join(root, 'bench', 'results', `${date}-resident-memory-node${label}.json`), JSON.stringify({
-    date, machine, versions: { neuronedb: '0.0.0' }, params: { cacheBudgetMiB: MiB(DEFAULT_CACHE_BYTES), delta: '20 000 éléments réécrits, 2 000 supprimés' },
+    date, machine, versions: { neuronedb: '1.0.0' }, params: { cacheBudgetMiB: MiB(DEFAULT_CACHE_BYTES), delta: '20 000 éléments réécrits, 2 000 supprimés' },
     notes: ['retained* : tas + ArrayBuffer après ramasse-miettes, moins la même mesure avant l’ouverture (modules chargés compris dans la base de référence).', 'engineResidentMiB : estimation du moteur (stats().residentBytes), hors miroir du delta et caches de noms.'],
     sizes: out,
   }, null, 1) + '\n');

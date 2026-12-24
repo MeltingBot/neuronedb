@@ -92,7 +92,7 @@ try {
   const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
   const label = values.label ? `-${values.label}` : '';
   writeFileSync(join(root, 'bench', 'results', `${date}-query-and-node${label}.json`), JSON.stringify({
-    date, machine, versions: { neuronedb: '0.0.0' }, params: { docs: N, runs: RUNS, page: 100_000 },
+    date, machine, versions: { neuronedb: '1.0.0' }, params: { docs: N, runs: RUNS, page: 100_000 },
     notes: ['Base chiffrée sur disque, rouverte pour chaque cas : coldMs est la première exécution, warmMedianMs la médiane des suivantes.'],
     cases: out,
   }, null, 1) + '\n');

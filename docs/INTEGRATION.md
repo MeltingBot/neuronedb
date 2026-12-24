@@ -5,7 +5,7 @@ décrit que l'API publique (`src/index.ts`) et les règles d'usage ; le pourquoi
 [DESIGN.md](DESIGN.md), les limites assumées dans son §10. L'adaptateur côté ZN vit dans ZN : on ne
 l'écrit pas ici, et NeuroneDB n'importe jamais rien de ZN.
 
-État au 2026-12-08 : format 13 (§10), version 0.0.0 du paquet.
+État au 2026-12-24 : format 13 (§10), version 1.0.0 du paquet.
 
 ## 1. Rôle
 

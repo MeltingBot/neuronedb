@@ -72,7 +72,7 @@ try {
   const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
   const label = values.label ? `-${values.label}` : '';
   writeFileSync(join(root, 'bench', 'results', `${date}-migrate-13-node${label}.json`), JSON.stringify({
-    date, machine, versions: { neuronedb: '0.0.0' }, params: { edges: N, peers: P },
+    date, machine, versions: { neuronedb: '1.0.0' }, params: { edges: N, peers: P },
     notes: ['Base chiffrée sur disque, une collection d’arêtes chargée en masse (un segment). migrateMs : ouverture avec upgrade, de 12 à 13. pageAfterMs : médiane de 10 premières pages (500 arêtes) entre le nœud dev et un correspondant.'],
     cases: out,
   }, null, 1) + '\n');

@@ -130,7 +130,7 @@ if (values.case !== undefined) {
     const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
     const label = values.label ? `-${values.label}` : '';
     writeFileSync(join(root, 'bench', 'results', `${date}-recover-node-${n}${label}.json`), JSON.stringify({
-      date, machine, versions: { neuronedb: '0.0.0' }, elements: n, buildMs,
+      date, machine, versions: { neuronedb: '1.0.0' }, elements: n, buildMs,
       notes: [
         'Base chiffrée (AES-GCM) sur disque, chargée en masse ; chaque cas récupère sa copie, dans un processus neuf.',
         'peakRssMiB : pointe du processus entier pendant recover, ramasse-miettes en retard compris.',

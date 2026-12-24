@@ -135,7 +135,7 @@ if (values.case !== undefined) {
   const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
   const label = values.label ? `-${values.label}` : '';
   writeFileSync(join(root, 'bench', 'results', `${date}-bulk-memory-node${label}.json`), JSON.stringify({
-    date, machine, versions: { neuronedb: '0.0.0' },
+    date, machine, versions: { neuronedb: '1.0.0' },
     defaults: { bulkChunkDocs: DEFAULT_BULK_CHUNK_DOCS, bulkChunkBytes: DEFAULT_BULK_CHUNK_BYTES },
     notes: [
       'Base chiffrée (AES-GCM) sur disque. peakRssMiB : pointe du processus entier, ramasse-miettes en retard compris.',

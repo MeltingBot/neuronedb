@@ -108,7 +108,7 @@ if (values.case === 'aucun') {
   const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
   const label = values.label ? `-${values.label}` : '';
   const result = {
-    date, machine, versions: { hyparquet: '1.31.5', neuronedb: '0.0.0' },
+    date, machine, versions: { hyparquet: '1.31.5', neuronedb: '1.0.0' },
     params: { rows, group, batch, codec: 'SNAPPY', source: 'Blob (fs.openAsBlob), lu par tranches' },
     notes: [
       'Lignes lues puis jetées : coût de la lecture et de la conversion en documents JSON, sans écriture dans le moteur.',

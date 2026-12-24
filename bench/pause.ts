@@ -67,7 +67,7 @@ const date = new Date().toISOString().slice(0, 10);
 const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
 const label = values.label ? `-${values.label}` : '';
 writeFileSync(join(root, 'bench', 'results', `${date}-pause-node${label}.json`), JSON.stringify({
-  date, machine, versions: { neuronedb: '0.0.0' }, params: { docs: N },
+  date, machine, versions: { neuronedb: '1.0.0' }, params: { docs: N },
   notes: ['Base chiffrée sur disque. worstWaitMs : plus long intervalle sans pause pendant la validation (attente d’une lecture arrivée au pire moment, sans crochet : toute la validation).', 'readsMs : temps passé dans les lectures servies aux pauses (un document par son id à chaque pause).'],
   cases: out,
 }, null, 1) + '\n');

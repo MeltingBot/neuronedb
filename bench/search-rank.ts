@@ -85,7 +85,7 @@ try {
   const machine = { cpu: cpus()[0]?.model ?? 'inconnu', cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30), os: `${platform()} ${release()}`, node: process.version };
   const label = values.label ? `-${values.label}` : '';
   writeFileSync(join(root, 'bench', 'results', `${date}-search-rank-node${label}.json`), JSON.stringify({
-    date, machine, versions: { neuronedb: '0.0.0' }, params: { size: values.size, messages: n, runs: RUNS, limit: 100, rankMax: 20_000 },
+    date, machine, versions: { neuronedb: '1.0.0' }, params: { size: values.size, messages: n, runs: RUNS, limit: 100, rankMax: 20_000 },
     notes: ['Base chiffrée sur disque, rouverte pour chaque mesure : coldMs première exécution, warmMedianMs médiane des suivantes (classement refait à chaque fois : une autre recherche classée entre deux).', 'occurrences : documents contenant le mot (début de mot : somme sur les mots complétés, un document peut compter plusieurs fois).'],
     cases: out,
   }, null, 1) + '\n');

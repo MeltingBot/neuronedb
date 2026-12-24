@@ -164,7 +164,7 @@ export class NeuroneDBEngine implements GraphEngine {
   info(): EngineInfo {
     return {
       name: this.name,
-      version: '0.0.0-p1-tranche1',
+      version: '1.0.0',
       notes: {
         model: `NeuroneDB (src/), segment d'arêtes, ${this.opts.key === null ? 'en clair' : 'AES-256-GCM'}, cache borné dans une arène fixe`,
         encrypted: this.opts.key !== null,
